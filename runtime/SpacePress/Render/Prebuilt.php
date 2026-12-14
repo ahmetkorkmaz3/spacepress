@@ -949,11 +949,25 @@ final class Prebuilt {
 	 *
 	 * @param list<string> $paths root-relative paths with their query, as purges name them
 	 */
-	public static function stale( array $paths ): void {
+	public static function stale( array $paths, ?callable $purge = null ): void {
+		$batch = self::invalidate( $paths );
+		try {
+			if ( null !== $purge ) {
+				$purge( $paths );
+			}
+		} finally {
+			// A pending job can finish during the host purge and lose its new Nginx
+			// file. Only reuse jobs still waiting after the purge.
+			self::schedule( $batch );
+		}
+	}
+
+	/** @return list<string> Prebuilt paths to regenerate after the host purge. */
+	private static function invalidate( array $paths ): array {
 		$plugin = self::$plugin;
 		$app    = $plugin?->schema->app();
 		if ( ! is_array( $app ) ) {
-			return;
+			return array();
 		}
 		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
 		$hit  = array();
@@ -974,7 +988,10 @@ final class Prebuilt {
 		}
 		if ( $all ) {
 			self::forget();
-			return;
+			return array();
+		}
+		if ( array() === $hit ) {
+			return array();
 		}
 		$marks = get_option( self::MARKS );
 		$marks = is_array( $marks ) ? array_filter( $marks, static fn ( float $at ): bool => $at + self::MAX_AGE > microtime( true ) ) : array();
@@ -984,11 +1001,35 @@ final class Prebuilt {
 			}
 			$marks[ $path ] = microtime( true );
 		}
-		if ( array() !== $hit ) {
-			update_option( self::MARKS, array_slice( $marks, -500, null, true ), false );
+		update_option( self::MARKS, array_slice( $marks, -500, null, true ), false );
+
+		return array_keys( $hit );
+	}
+
+	private static function schedule( array $batch ): void {
+		if ( array() === $batch || ! function_exists( 'as_enqueue_async_action' ) ) {
+			return;
 		}
-		if ( array() !== $hit && function_exists( 'as_enqueue_async_action' ) ) {
-			as_enqueue_async_action( self::ACTION, array( array_keys( $hit ) ), 'spacepress' );
+		// A pending batch will read the latest data. A running one may already have
+		// rendered an older value, so it must not suppress the next rebuild.
+		sort( $batch, SORT_STRING );
+		$args    = array( $batch );
+		$pending = as_get_scheduled_actions(
+			array(
+				'hook'     => self::ACTION,
+				'args'     => $args,
+				'group'    => 'spacepress',
+				'status'   => \ActionScheduler_Store::STATUS_PENDING,
+				'per_page' => 1,
+				'orderby'  => 'none',
+			)
+		);
+		// The store may use a case-insensitive collation for its arguments.
+		foreach ( $pending as $action ) {
+			if ( $action->get_args() === $args ) {
+				return;
+			}
 		}
+		as_enqueue_async_action( self::ACTION, $args, 'spacepress' );
 	}
 }

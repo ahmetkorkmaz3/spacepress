@@ -143,16 +143,67 @@ $out['forged'] = fetch( "$url/notes/hello/", array( 'X-SpacePress-Prerender: ' .
 
 // On-demand regeneration: an edit deletes the note's files at once, so the next visitor gets the
 // new title from WordPress; the action then writes the new files.
+// Two committed edits before the worker runs need just one pending rebuild.
 wp_set_current_user( 1 );
+\SpacePress\db()->update( 'notes', array( 'title' => 'Intermediate' ), array( 'id' => (int) $hello['id'] ) );
+$written();
 \SpacePress\db()->update( 'notes', array( 'title' => 'Hello again' ), array( 'id' => (int) $hello['id'] ) );
 $written();
 $site->actAs( null );
+$pending = static fn (): array => as_get_scheduled_actions(
+	array(
+		'hook'   => \SpacePress\Render\Prebuilt::ACTION,
+		'group'  => 'spacepress',
+		'status' => ActionScheduler_Store::STATUS_PENDING,
+	),
+	'ids'
+);
+$out['queued edits'] = count( $pending() );
 $after              = fetch( "$url/notes/hello/" );
 $out['after write'] = array( $after['prebuilt'], $text( $after, 'note' ) );
 $out['about kept']  = fetch( "$url/about/" )['prebuilt'];
+// Invalidate the same batch just after it writes its files but before the action completes.
+// Suppressing this follow-up would leave the note without a prebuilt page.
+$during = static function ( array $paths ) use ( &$during, &$out, $pending ): void {
+	remove_action( \SpacePress\Render\Prebuilt::ACTION, $during, 11 );
+	\SpacePress\Render\Prebuilt::stale( $paths );
+	$out['queued during rebuild'] = count( $pending() );
+};
+add_action( \SpacePress\Render\Prebuilt::ACTION, $during, 11 );
 $drain();
 $rebuilt        = fetch( "$url/notes/hello/" );
 $out['rebuilt'] = array( $rebuilt['prebuilt'], $text( $rebuilt, 'note' ) );
+// Order does not change a batch, but the case of a route parameter can.
+\SpacePress\Render\Prebuilt::stale( array( '/tags/Field', '/about' ) );
+\SpacePress\Render\Prebuilt::stale( array( '/about', '/tags/Field' ) );
+\SpacePress\Render\Prebuilt::stale( array( '/tags/field', '/about' ) );
+$out['distinct batches'] = count( $pending() );
+$drain();
+$out['lowercase rebuilt'] = fetch( "$url/tags/field/" )['prebuilt'];
+
+// Let the previous job finish during the next purge, before PageCaches removes the mirror.
+// A new job must replace the just-purged HTML even though the earlier one succeeded.
+add_filter( 'sp_nginx_static_mirror', '__return_true' );
+\SpacePress\Render\Prebuilt::build();
+\SpacePress\Wp\NginxStatic::purgePaths( array( '/about/' ) );
+$mirror = \SpacePress\Wp\NginxStatic::mirrorRoot() . '/c/about/index.html';
+$cached_about = static fn (): bool => is_file( $mirror ) && str_contains( file_get_contents( $mirror ), 'Written once.' );
+\SpacePress\Render\Prebuilt::stale( array( '/about' ) );
+$finish = static function () use ( $drain, $cached_about, &$out ): void {
+	$drain();
+	$out['mirror before purge'] = $cached_about();
+};
+add_action( 'sp_purge_urls', $finish, 1, 0 );
+add_action( 'sp_purge_urls', array( \SpacePress\Wp\PageCaches::class, 'purge' ) );
+\SpacePress\Wp\Purges::announce( array( '/about/' ) );
+$written();
+remove_action( 'sp_purge_urls', $finish, 1 );
+remove_action( 'sp_purge_urls', array( \SpacePress\Wp\PageCaches::class, 'purge' ) );
+$out['mirror purged'] = ! is_file( $mirror );
+$drain();
+$out['mirror restored'] = $cached_about();
+remove_filter( 'sp_nginx_static_mirror', '__return_true' );
+
 // A note published later gets its file from the same action, and unpublishing removes it.
 wp_set_current_user( 1 );
 $late = \SpacePress\db()->insert(
