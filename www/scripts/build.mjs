@@ -1,7 +1,9 @@
 // Builds what the SpacePress site (www/) needs beside its hand-written source:
 //
 //   sp/data/sources.ts      source listings for the guide and homepage (scripts/sources.mjs)
-//   public/site.js             browser/site.js bundled: the code and tree drawing, and <sp-play>
+//   public/site.js             navigation and widget loader
+//   public/interactive-*.js    editors, file trees and <sp-play>
+//   public/play-data-*.js      cacheable playground catalog
 //   public/compiler.wasm       the compiler built for the browser
 //   public/play-data-v2.json   the apps the playground can load (scripts/run-data.ts)
 //   public/play-data.json      the text-only catalog for older tabs
@@ -13,6 +15,7 @@
 import { readFileSync, writeFileSync, statSync, mkdirSync, copyFileSync, existsSync, readdirSync, rmSync, renameSync } from "node:fs";
 import { join, relative, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeCatalog, writeHashedModule } from "./catalog.mjs";
 import { generateAiAssets } from "./generate-ai-assets.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -48,6 +51,7 @@ const aiStats = await generateAiAssets();
 const runData = Bun.spawnSync(["node", join(here, "run-data.ts"), join(out, "play-data.json")], { cwd: site });
 if (runData.exitCode !== 0) throw new Error(`run-data.ts failed:\n${runData.stderr.toString()}`);
 writeFileSync(join(out, "play-data-v2.json"), runData.stdout);
+const catalog = writeCatalog(out, runData.stdout);
 copyFileSync(wasm, join(out, "compiler.wasm"));
 const mono = join(site, "node_modules", "@fontsource-variable", "jetbrains-mono");
 const monoFile = "jetbrains-mono-latin-wght-normal.woff2";
@@ -55,7 +59,7 @@ mkdirSync(join(out, "fonts"), { recursive: true });
 copyFileSync(join(mono, "files", monoFile), join(out, "fonts", monoFile));
 for (const slug of ["spacepress-runtime", "spacepress-identity", "spacepress-admin"]) copyFileSync(join(zips, `${slug}.zip`), join(out, "playground-plugins", `${slug}.zip`));
 
-// One script file. The highlighter ships 240 grammars and 70 themes, each behind its own
+// One file for all interactive widgets. The highlighter ships 240 grammars and 70 themes, each behind its own
 // `import()`; under `spacepress dev` every file costs a WordPress request, and 28 of them delayed the
 // code panes. So only the grammars these apps and their build output use, and their themes, are
 // kept, and without `splitting` Bun puts them in the same file. Any other language is shown as
@@ -80,10 +84,25 @@ const onlyKept = {
     });
   },
 };
-const play = await Bun.build({ entrypoints: [join(site, "browser", "site.js")], minify: true, target: "browser", format: "esm", plugins: [onlyKept] });
-if (!play.success) throw new AggregateError(play.logs, "the site script did not bundle");
-if (play.outputs.length !== 1) throw new Error(`the site's script came out as ${play.outputs.length} files, expected one`);
-writeFileSync(join(out, "site.js"), await play.outputs[0].text());
+async function script(name, define) {
+  const bundle = await Bun.build({
+    entrypoints: [join(site, "browser", name)],
+    minify: true,
+    target: "browser",
+    format: "esm",
+    plugins: [onlyKept],
+    define,
+  });
+  if (!bundle.success) throw new AggregateError(bundle.logs, `${name} did not bundle`);
+  if (bundle.outputs.length !== 1) throw new Error(`${name} came out as ${bundle.outputs.length} files, expected one`);
+  return bundle.outputs[0].text();
+}
+const interactive = writeHashedModule(out, "interactive", await script("interactive.js", {
+  SP_PLAY_CATALOG: JSON.stringify(catalog),
+}));
+writeFileSync(join(out, "site.js"), await script("site.js", {
+  SP_INTERACTIVE: JSON.stringify(interactive),
+}));
 
 // Load the isolated preview runtime on first interaction with a demo.
 const worker = await Bun.build({ entrypoints: [join(site, "browser", "preview-worker.js")], target: "browser", format: "esm", minify: true });
@@ -109,7 +128,7 @@ const wapuu = "Wapuu © Kazuko Kaneuchi, GPL-2.0-or-later\nhttps://github.com/ja
   "Blender source: https://github.com/spacefast/spacepress/blob/main/www/art/spacepress-wapuu.blend\n\n" +
   readFileSync(join(site, "..", "licenses", "GPL-2.0-or-later.txt"), "utf8");
 const fontLicense = readFileSync(join(mono, "LICENSE"), "utf8");
-writeFileSync(join(out, "third-party-licenses.txt"), `Libraries included in site.js and preview-worker.js\n\n${notice}\n\nJetBrains Mono\n\n${fontLicense}\n\n${wapuu}\n`);
+writeFileSync(join(out, "third-party-licenses.txt"), `Libraries included in site.js, ${interactive} and preview-worker.js\n\n${notice}\n\nJetBrains Mono\n\n${fontLicense}\n\n${wapuu}\n`);
 
 let ghStars = { repo: "spacefast/spacepress", public: false, stars: null };
 if (process.env.WWW_FETCH_GITHUB_STARS === "1") try {
@@ -127,4 +146,4 @@ writeFileSync(join(out, "gh-stars.json"), JSON.stringify(ghStars));
 console.log(`   generated llms.txt, llms-full.txt, search-index.json (${aiStats.searchItems} items), and ${aiStats.docs + aiStats.posts + 3} markdown twins`);
 
 const kb = (f) => `${String(Math.round(statSync(f).size / 1024)).padStart(7)} KB  ${relative(site, f)}`;
-for (const f of [join(site, "sp", "data", "sources.ts"), join(out, "site.js"), join(out, "play-data-v2.json"), join(out, "compiler.wasm"), join(out, "llms.txt"), join(out, "search-index.json")]) console.log(kb(f));
+for (const f of [join(site, "sp", "data", "sources.ts"), join(out, "site.js"), join(out, interactive), join(out, catalog), join(out, "play-data-v2.json"), join(out, "compiler.wasm"), join(out, "llms.txt"), join(out, "search-index.json")]) console.log(kb(f));

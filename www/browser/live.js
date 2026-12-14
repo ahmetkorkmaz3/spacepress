@@ -126,10 +126,18 @@ class LiveExample extends HTMLElement {
     this.addEventListener("click", this.clickDemo);
     this.addEventListener("change", this.delay);
     this.addEventListener("submit", this.submit);
-    if (this.chapter === "api") this.update();
+    if (this.chapter === "api") {
+      if (typeof IntersectionObserver === "undefined") return this.update();
+      this.approaching = new IntersectionObserver((entries, observer) => {
+        if (observer === this.approaching && entries.some((entry) => entry.isIntersecting)) this.update();
+      }, { rootMargin: "320px" });
+      this.approaching.observe(this.querySelector(".demo-api"));
+    }
   }
 
   disconnectedCallback() {
+    this.approaching?.disconnect();
+    this.approaching = null;
     clearTimeout(this.timer);
     this.revision++;
     for (const input of this.inputs) input.dispose();
@@ -162,6 +170,8 @@ class LiveExample extends HTMLElement {
   };
 
   update(edit = false, state = {}) {
+    this.approaching?.disconnect();
+    this.approaching = null;
     clearTimeout(this.timer);
     const revision = ++this.revision;
     if (edit) {

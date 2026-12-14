@@ -5,6 +5,8 @@ import { Part1Foundation } from "../../components/guide/Part1Foundation";
 import { Part2ServerAndUI } from "../../components/guide/Part2ServerAndUI";
 import { Part3Ecosystem } from "../../components/guide/Part3Ecosystem";
 
+export const prerender = true;
+
 export const metadata = {
   title: "Handbook",
   description: "See how SpacePress turns TypeScript into WordPress plugins. Explore an editorial app, edit schemas in the browser, and inspect the PHP and SQL that the compiler generates.",
