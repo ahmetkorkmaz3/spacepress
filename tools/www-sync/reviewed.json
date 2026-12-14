@@ -13,9 +13,9 @@
   },
   "content/docs/core/pages-and-islands.md": {
     "uid": "zr_8ef18da62562fe42af48",
-    "before": "sha256:536ea0f643dc05774af912bff6b355e44cd4a83928a8b9c0fd705f0d12dab833",
-    "after": "sha256:67d20cedfadb340c008232db7d95c01616b23e780a600c66a95bf9ef6caa1219",
-    "source": "sha256:ef5a6e11ef876a1804ce0f32da69b1e48cffa48143ccdf67a519dd8c5b019432"
+    "before": "sha256:67d20cedfadb340c008232db7d95c01616b23e780a600c66a95bf9ef6caa1219",
+    "after": "sha256:a9e408b89e9a2696f41ba2d3ec869acdc3b667cadfb2b8f03ea13092c6b7618a",
+    "source": "sha256:3eab101c93f75f23a8dbdd4dffb1f2b336a8fe1a455be20e033a7eb595ce6b96"
   },
   "content/docs/core/queries-and-access.md": {
     "uid": "zr_863af58e96e756fc5907",
@@ -55,9 +55,9 @@
   },
   "content/docs/integrations/docs-package.md": {
     "uid": "zr_6b4be474d059a9533797",
-    "before": "sha256:f5db3cccbdfd583a2e538529b1f4ea0ab975425d93cc77123fb58be2dfd2c995",
-    "after": "sha256:1c1743a5fd59d03221aa544baadba718c50fc8d2171710d9feac1eabf0a7b82c",
-    "source": "sha256:e126cdc754bc724708ee4d12bc489f48675368cbec18dcd6a03853e1cd253df9"
+    "before": "sha256:1c1743a5fd59d03221aa544baadba718c50fc8d2171710d9feac1eabf0a7b82c",
+    "after": "sha256:599801dfe7031d8c54a1710923178a7aad9838f962df0ac035507a90962e9bdf",
+    "source": "sha256:dfd84fe9734b70d26262b08e327f9f8bd91b74bec16a9f49aecc5fef05c347e0"
   },
   "content/docs/integrations/index.md": {
     "uid": "zr_4e2087ae3b5b429ccc1b",
