@@ -96,9 +96,12 @@ To use another port, set `SP_WWW_PORT` for the tests and use the same port in
 
 ## Serve the Playground ZIPs
 
-Publish both catalogs together. The current Playground loads `play-data-v2.json`
-with the original artwork. Tabs opened before the update still request
-`play-data.json`, which embeds images in the source text.
+Publish `site.js`, the hashed `interactive-*.js` and `play-data-*.js` modules,
+and both JSON catalogs together. The editor loads when a visitor approaches
+an interactive example or opens Playground. Playground imports its catalog
+as a module so the host can cache it like other static scripts. Keep
+`play-data-v2.json` and the text-only `play-data.json` available for older
+tabs and rollbacks.
 
 **Run in WordPress** fetches ZIPs from `/playground-plugins/` at the origin
 recorded in `public/play-data-v2.json`. Set `PLUGINS_URL` to the destination's

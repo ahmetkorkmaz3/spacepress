@@ -5,7 +5,7 @@ export default function ReferenceLayout({ children }: LayoutProps) {
   return (
     <section className="sp-reference" aria-label="SpacePress reference">
       {children}
-      <DocsEnhancements copyCode={false} />
+      <DocsEnhancements />
     </section>
   );
 }

@@ -12,6 +12,12 @@ export function loadCompiler() {
 }
 
 async function fetchCatalog() {
+  try {
+    const catalog = await import(new URL(SP_PLAY_CATALOG, base).href);
+    return catalog.default;
+  } catch {
+    // Older releases only have the JSON catalogs.
+  }
   let response = await fetch(new URL("play-data-v2.json", base));
   // A tab can outlive a rollback to a release with only the text catalog.
   if (response.status === 404) response = await fetch(new URL("play-data.json", base));
