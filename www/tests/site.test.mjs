@@ -52,9 +52,10 @@ test("handbook shows its contents and highlights the inline examples", async (t)
 
 test("the quick start and handbook examples compile as displayed", async (t) => {
   for (const path of ["/quick-start/", "/handbook/"]) {
-    const page = await open(t, path, { viewport: { width: 390, height: 500 } });
+    const page = await open(t, path, { viewport: { width: 390, height: 844 } });
+    await page.waitForLoadState("networkidle");
     const sandboxes = page.locator("sp-sandbox");
-    if (path === "/quick-start/") assert.deepEqual(await widgetRequests(page), []);
+    assert.deepEqual(await widgetRequests(page), [], path);
     assert.ok(await sandboxes.count() > 0, path);
     for (const widget of await sandboxes.all()) {
       await widget.scrollIntoViewIfNeeded();

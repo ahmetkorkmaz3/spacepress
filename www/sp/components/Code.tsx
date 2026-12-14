@@ -58,7 +58,6 @@ export function Sandbox({
   presets,
   base,
   baseFile,
-  eager,
   diff,
   playExample,
   defaultTab,
@@ -67,7 +66,6 @@ export function Sandbox({
   presets: SandboxPreset[];
   base?: string;
   baseFile?: string;
-  eager?: boolean;
   diff?: boolean;
   playExample?: string;
   defaultTab?: string;
@@ -77,7 +75,6 @@ export function Sandbox({
     <sp-sandbox
       data-key={key}
       title={title}
-      eager={eager ? "" : undefined}
       diff={diff ? "" : undefined}
       play-example={playExample}
       default-tab={defaultTab}

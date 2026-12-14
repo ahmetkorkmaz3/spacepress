@@ -116,7 +116,6 @@ export function Part1Foundation() {
           stores the count and enforces the unique article reference.
         </p>
         <Sandbox
-          eager
           title="Compile the article and clap schema"
           defaultTab="schema.php"
           presets={[{ label: "spacepress.config.ts", code: COMPILER_SANDBOX }]}

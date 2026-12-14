@@ -131,7 +131,7 @@ class Sandbox extends HTMLElement {
     this.buildChrome();
     this.renderSourceEditor();
 
-    if (this.hasAttribute("eager") || this.hasAttribute("open")) {
+    if (this.hasAttribute("open")) {
       this.bootCompiler();
     } else if ("IntersectionObserver" in window) {
       this.io = new IntersectionObserver((entries) => {

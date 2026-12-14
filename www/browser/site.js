@@ -37,12 +37,12 @@ function showWarning() {
 
 const nearby = typeof IntersectionObserver === "undefined" ? null : new IntersectionObserver((entries) => {
   if (entries.some((entry) => entry.isIntersecting && entry.target.isConnected)) loadWidgets();
-}, { rootMargin: "160px" });
+});
 
 const widgets = "sp-play, sp-sandbox, sp-live, sp-example, sp-diff, sp-tree, sp-code:not(.sp-cmd-code, sp-live sp-code), .sp-prose pre";
 function watchWidget(widget) {
   if (warning) showWarning();
-  else if (!nearby || widget.matches("sp-play, sp-sandbox[eager]")) loadWidgets();
+  else if (!nearby || widget.matches("sp-play")) loadWidgets();
   else if (!loading) nearby.observe(widget);
 }
 
