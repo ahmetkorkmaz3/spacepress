@@ -976,6 +976,9 @@ final class Prebuilt {
 			self::forget();
 			return;
 		}
+		if ( array() === $hit ) {
+			return;
+		}
 		$marks = get_option( self::MARKS );
 		$marks = is_array( $marks ) ? array_filter( $marks, static fn ( float $at ): bool => $at + self::MAX_AGE > microtime( true ) ) : array();
 		foreach ( array_keys( $hit ) as $path ) {
@@ -984,11 +987,31 @@ final class Prebuilt {
 			}
 			$marks[ $path ] = microtime( true );
 		}
-		if ( array() !== $hit ) {
-			update_option( self::MARKS, array_slice( $marks, -500, null, true ), false );
+		update_option( self::MARKS, array_slice( $marks, -500, null, true ), false );
+		if ( ! function_exists( 'as_enqueue_async_action' ) ) {
+			return;
 		}
-		if ( array() !== $hit && function_exists( 'as_enqueue_async_action' ) ) {
-			as_enqueue_async_action( self::ACTION, array( array_keys( $hit ) ), 'spacepress' );
+		// A pending batch will read the latest data. A running one may already have
+		// rendered an older value, so it must not suppress the next rebuild.
+		$batch = array_keys( $hit );
+		sort( $batch, SORT_STRING );
+		$args    = array( $batch );
+		$pending = as_get_scheduled_actions(
+			array(
+				'hook'     => self::ACTION,
+				'args'     => $args,
+				'group'    => 'spacepress',
+				'status'   => \ActionScheduler_Store::STATUS_PENDING,
+				'per_page' => 1,
+				'orderby'  => 'none',
+			)
+		);
+		// The store may use a case-insensitive collation for its arguments.
+		foreach ( $pending as $action ) {
+			if ( $action->get_args() === $args ) {
+				return;
+			}
 		}
+		as_enqueue_async_action( self::ACTION, $args, 'spacepress' );
 	}
 }
