@@ -180,6 +180,30 @@ $out['rebuilt'] = array( $rebuilt['prebuilt'], $text( $rebuilt, 'note' ) );
 $out['distinct batches'] = count( $pending() );
 $drain();
 $out['lowercase rebuilt'] = fetch( "$url/tags/field/" )['prebuilt'];
+
+// Let the previous job finish during the next purge, before PageCaches removes the mirror.
+// A new job must replace the just-purged HTML even though the earlier one succeeded.
+add_filter( 'sp_nginx_static_mirror', '__return_true' );
+\SpacePress\Render\Prebuilt::build();
+\SpacePress\Wp\NginxStatic::purgePaths( array( '/about/' ) );
+$mirror = \SpacePress\Wp\NginxStatic::mirrorRoot() . '/c/about/index.html';
+$cached_about = static fn (): bool => is_file( $mirror ) && str_contains( file_get_contents( $mirror ), 'Written once.' );
+\SpacePress\Render\Prebuilt::stale( array( '/about' ) );
+$finish = static function () use ( $drain, $cached_about, &$out ): void {
+	$drain();
+	$out['mirror before purge'] = $cached_about();
+};
+add_action( 'sp_purge_urls', $finish, 1, 0 );
+add_action( 'sp_purge_urls', array( \SpacePress\Wp\PageCaches::class, 'purge' ) );
+\SpacePress\Wp\Purges::announce( array( '/about/' ) );
+$written();
+remove_action( 'sp_purge_urls', $finish, 1 );
+remove_action( 'sp_purge_urls', array( \SpacePress\Wp\PageCaches::class, 'purge' ) );
+$out['mirror purged'] = ! is_file( $mirror );
+$drain();
+$out['mirror restored'] = $cached_about();
+remove_filter( 'sp_nginx_static_mirror', '__return_true' );
+
 // A note published later gets its file from the same action, and unpublishing removes it.
 wp_set_current_user( 1 );
 $late = \SpacePress\db()->insert(

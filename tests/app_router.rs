@@ -2219,6 +2219,9 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
     assert_eq!(seen["queued during rebuild"], 1);
     assert_eq!(seen["distinct batches"], 2);
     assert_eq!(seen["lowercase rebuilt"], true);
+    assert_eq!(seen["mirror before purge"], true);
+    assert_eq!(seen["mirror purged"], true);
+    assert_eq!(seen["mirror restored"], true);
     assert_eq!(seen["after write"], json!([false, "<h1>Hello again"]));
     assert_eq!(seen["about kept"], true);
     assert_eq!(seen["rebuilt"], json!([true, "<h1>Hello again"]));

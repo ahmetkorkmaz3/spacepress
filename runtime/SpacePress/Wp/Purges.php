@@ -383,10 +383,14 @@ final class Purges {
 		self::$everything = false;
 		if ( array() !== $paths && self::listening() ) {
 			$paths = $everything || count( $paths ) > self::PURGE_LIMIT ? array( '/*' ) : $paths;
-			\SpacePress\Render\Prebuilt::stale( $paths );
-			if ( has_action( 'sp_purge_urls' ) !== false ) {
-				do_action( 'sp_purge_urls', $paths );
-			}
+			\SpacePress\Render\Prebuilt::stale(
+				$paths,
+				static function ( array $urls ): void {
+					if ( has_action( 'sp_purge_urls' ) !== false ) {
+						do_action( 'sp_purge_urls', $urls );
+					}
+				}
+			);
 		}
 	}
 
