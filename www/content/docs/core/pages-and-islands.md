@@ -433,6 +433,12 @@ Put the island in its own `.tsx` file under `sp/components/`, start it with `"us
 
 Import standard React hooks (`useState`, `useEffect`, `useRef`) from `"react"`, SpacePress client hooks (`useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile`) from `"spacepress/react"`, and typed references (`api`) from `"#sp/api"`. For supported hooks, SpacePress renders the initial HTML in PHP and compiles the interactive logic into a WordPress Interactivity API store. This path runs without React in the browser. [Components that import React libraries](#react-islands-with-npm-packages) use a different runtime.
 
+The compiler renders static labels, attributes and children once. For example,
+a counter can show a long description without copying it into the browser's
+state. Props used by handlers, effects and reactive expressions still travel
+with the island. Inside `<Live>`, SpacePress also keeps server-rendered props
+so a change to the description can refresh the island.
+
 <Warning title="Server modules stay on the server">
 A `"use client"` file cannot import runtime values from `"spacepress/server"` or `"spacepress/server/*"`, even through another module. From `"spacepress/app"`, you can import types and the named [`Link`](#navigate-with-link) component. Importing `Link` as a value selects the React runtime. Keep helpers such as `notFound` in the server page. Use `api` to read and write data.
 </Warning>
@@ -715,10 +721,15 @@ export const blocks = ["Callout", "Steps", "Step"];
 ```
 
 A package exports a stylesheet like any other file, with an `exports` entry such
-as `"./styles.css": "./src/styles.css"`. A stylesheet that a block component
-file imports links on every route, because content can place the block on any
-page. The [documentation package](/docs/integrations/docs-package) in this
-repository uses this pattern.
+as `"./styles.css": "./src/styles.css"`. SpacePress links a block stylesheet on Markdown
+pages that name the block and on pages where WordPress renders it. The editor
+and pages with `<Live>` regions include all registered block styles because
+new blocks can appear without a full page load.
+
+If your site relied on a block stylesheet for shared layout styles, import
+that stylesheet in the layout too. For example, the
+[documentation package](/docs/integrations/docs-package) uses a layout
+import to style the navigation even on pages with no blocks.
 
 A package that calls `definePlugin()` can ship islands too. Each one is a
 `browser` entry in `sp/_generated/plugins.lock.json`, named by its path in the

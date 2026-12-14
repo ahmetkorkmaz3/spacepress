@@ -4,9 +4,16 @@ import { join } from "node:path";
 
 // The host caches JavaScript at the edge but revalidates JSON on every visit.
 // Keep example sources as data, including object keys such as "__proto__".
-export function writeCatalog(out, bytes) {
-  const source = `export default JSON.parse(${JSON.stringify(bytes.toString("utf8"))});\n`;
-  return writeHashedModule(out, "play-data", source);
+export function writeSplitCatalog(out, bytes) {
+  const data = JSON.parse(bytes.toString("utf8"));
+  const examples = {};
+  for (const [name, example] of Object.entries(data.examples)) {
+    const payload = JSON.stringify(example);
+    const source = `export default JSON.parse(${JSON.stringify(payload)});\n`;
+    const file = writeHashedModule(out, `play-data-${name}`, source);
+    examples[name] = { title: example.title, file };
+  }
+  return { plugins: data.plugins, platform: data.platform, examples };
 }
 
 export function writeHashedModule(out, name, source) {

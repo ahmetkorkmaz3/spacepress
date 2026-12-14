@@ -2,8 +2,9 @@
 //
 //   sp/data/sources.ts      source listings for the guide and homepage (scripts/sources.mjs)
 //   public/site.js             navigation and widget loader
-//   public/interactive-*.js    editors, file trees and <sp-play>
-//   public/play-data-*.js      cacheable playground catalog
+//   public/interactive-*.js    editors and <sp-play>
+//   public/trees-*.js          lazy file trees
+//   public/play-data-*.js      one module per Playground example
 //   public/compiler.wasm       the compiler built for the browser
 //   public/play-data-v2.json   the apps the playground can load (scripts/run-data.ts)
 //   public/play-data.json      the text-only catalog for older tabs
@@ -15,7 +16,7 @@
 import { readFileSync, writeFileSync, statSync, mkdirSync, copyFileSync, existsSync, readdirSync, rmSync, renameSync } from "node:fs";
 import { join, relative, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeCatalog, writeHashedModule } from "./catalog.mjs";
+import { writeHashedModule, writeSplitCatalog } from "./catalog.mjs";
 import { generateAiAssets } from "./generate-ai-assets.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -51,7 +52,7 @@ const aiStats = await generateAiAssets();
 const runData = Bun.spawnSync(["node", join(here, "run-data.ts"), join(out, "play-data.json")], { cwd: site });
 if (runData.exitCode !== 0) throw new Error(`run-data.ts failed:\n${runData.stderr.toString()}`);
 writeFileSync(join(out, "play-data-v2.json"), runData.stdout);
-const catalog = writeCatalog(out, runData.stdout);
+const playIndex = writeSplitCatalog(out, runData.stdout);
 copyFileSync(wasm, join(out, "compiler.wasm"));
 const mono = join(site, "node_modules", "@fontsource-variable", "jetbrains-mono");
 const monoFile = "jetbrains-mono-latin-wght-normal.woff2";
@@ -97,8 +98,10 @@ async function script(name, define) {
   if (bundle.outputs.length !== 1) throw new Error(`${name} came out as ${bundle.outputs.length} files, expected one`);
   return bundle.outputs[0].text();
 }
+const trees = writeHashedModule(out, "trees", await script("trees.js", {}));
 const interactive = writeHashedModule(out, "interactive", await script("interactive.js", {
-  SP_PLAY_CATALOG: JSON.stringify(catalog),
+  SP_PLAY_INDEX: JSON.stringify(playIndex),
+  SP_TREES: JSON.stringify(trees),
 }));
 writeFileSync(join(out, "site.js"), await script("site.js", {
   SP_INTERACTIVE: JSON.stringify(interactive),
@@ -128,7 +131,7 @@ const wapuu = "Wapuu © Kazuko Kaneuchi, GPL-2.0-or-later\nhttps://github.com/ja
   "Blender source: https://github.com/spacefast/spacepress/blob/main/www/art/spacepress-wapuu.blend\n\n" +
   readFileSync(join(site, "..", "licenses", "GPL-2.0-or-later.txt"), "utf8");
 const fontLicense = readFileSync(join(mono, "LICENSE"), "utf8");
-writeFileSync(join(out, "third-party-licenses.txt"), `Libraries included in site.js, ${interactive} and preview-worker.js\n\n${notice}\n\nJetBrains Mono\n\n${fontLicense}\n\n${wapuu}\n`);
+writeFileSync(join(out, "third-party-licenses.txt"), `Libraries included in site.js, ${interactive}, ${trees} and preview-worker.js\n\n${notice}\n\nJetBrains Mono\n\n${fontLicense}\n\n${wapuu}\n`);
 
 let ghStars = { repo: "spacefast/spacepress", public: false, stars: null };
 if (process.env.WWW_FETCH_GITHUB_STARS === "1") try {
@@ -145,5 +148,6 @@ if (process.env.WWW_FETCH_GITHUB_STARS === "1") try {
 writeFileSync(join(out, "gh-stars.json"), JSON.stringify(ghStars));
 console.log(`   generated llms.txt, llms-full.txt, search-index.json (${aiStats.searchItems} items), and ${aiStats.docs + aiStats.posts + 3} markdown twins`);
 
+const catalogFiles = Object.values(playIndex.examples).map(({ file }) => join(out, file));
 const kb = (f) => `${String(Math.round(statSync(f).size / 1024)).padStart(7)} KB  ${relative(site, f)}`;
-for (const f of [join(site, "sp", "data", "sources.ts"), join(out, "site.js"), join(out, interactive), join(out, catalog), join(out, "play-data-v2.json"), join(out, "compiler.wasm"), join(out, "llms.txt"), join(out, "search-index.json")]) console.log(kb(f));
+for (const f of [join(site, "sp", "data", "sources.ts"), join(out, "site.js"), join(out, interactive), join(out, trees), ...catalogFiles, join(out, "play-data-v2.json"), join(out, "compiler.wasm"), join(out, "llms.txt"), join(out, "search-index.json")]) console.log(kb(f));

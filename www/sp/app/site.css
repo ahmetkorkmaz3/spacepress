@@ -296,6 +296,7 @@ code, pre { font-family: var(--font-mono); font-variant-ligatures: none; }
 }
 .sp-nav a:hover { background: var(--fill); text-decoration: none; }
 .sp-nav a[aria-current="page"] { background: var(--fill); color: var(--ink); }
+.sp-feature-link { display: none; }
 
 .sp-nav-actions {
   display: flex;

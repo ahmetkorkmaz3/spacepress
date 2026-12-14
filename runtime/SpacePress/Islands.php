@@ -190,9 +190,13 @@ final class Islands {
 	 * the store reads with getContext(). Records that the page needs the namespace's store.
 	 *
 	 * @param array<string, mixed> $context
+	 * @param array<string, mixed> $server_props Props rendered once, also used to detect Live changes.
 	 */
-	public static function context( string $namespace, array $context ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Preserve the existing PHP parameter name.
+	public static function context( string $namespace, array $context, array $server_props = array() ): string { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.namespaceFound -- Preserve the existing PHP parameter name.
 		self::$used[ $namespace ] = true;
+		if ( array() !== $server_props && Render\Live::rendering() ) {
+			$context += $server_props;
+		}
 		return (string) Js::jsonStringify( new JsObject( $context ) );
 	}
 

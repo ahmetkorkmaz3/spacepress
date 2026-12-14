@@ -1,5 +1,7 @@
 import { Link, type PageProps } from "spacepress/app";
 
+export const prerender = true;
+
 export const metadata = {
   title: "Blog",
   description: "Engineering notes, announcements, and release updates from SpacePress.",

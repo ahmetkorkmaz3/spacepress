@@ -27,7 +27,7 @@ async function open(t, path, options = {}) {
 
 async function widgetRequests(page) {
   return (await page.requests()).map((request) => new URL(request.url()).pathname.split("/").pop())
-    .filter((name) => /^(?:interactive.*\.js|compiler\.wasm|preview-worker\.js|play-data.*\.(?:js|json))$/.test(name));
+    .filter((name) => /^(?:(?:interactive|trees).*\.js|compiler\.wasm|preview-worker\.js|play-data.*\.(?:js|json))$/.test(name));
 }
 
 const sandbox = "sp-sandbox[default-tab='migration.sql']";
@@ -764,9 +764,42 @@ test("Playground offers a reload if the editor bundle is no longer available", a
   assert.equal(await page.getByLabel("Example", { exact: true }).inputValue(), "tasks");
 });
 
+test("Playground keeps the active app after an example fails and can retry the catalog", async (t) => {
+  const page = await open(t, "/play/?example=tasks");
+  const play = page.locator("sp-play[data-ready]");
+  await play.waitFor();
+  const picker = play.getByLabel("Example", { exact: true });
+  const run = play.getByRole("button", { name: "Run in WordPress" });
+  const share = play.getByRole("button", { name: "Share", exact: true });
+  const summary = await play.locator(".sp-summary").textContent();
+  const catalog = Promise.withResolvers();
+  await page.route("**/play-data-todo-*.js", route => route.fulfill({ status: 404 }));
+  await page.route("**/play-data-v2.json", route => catalog.resolve(route), { times: 1 });
+  await picker.selectOption("todo");
+  const pending = await catalog.promise;
+  assert.equal(await run.isDisabled(), true);
+  assert.equal(await share.isDisabled(), true);
+  await pending.fulfill({ status: 503 });
+  await play.locator('.sp-status[data-state="failed"]').waitFor();
+  assert.equal(await picker.inputValue(), "tasks");
+  assert.equal(new URL(page.url()).searchParams.get("example"), "tasks");
+  assert.equal(await play.locator(".sp-summary").textContent(), summary);
+  assert.equal(await run.isEnabled(), true);
+  assert.equal(await share.isEnabled(), true);
+  await picker.selectOption("todo");
+  await play.locator('.sp-status[data-state="ok"]').waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("example"), "todo");
+  assert.notEqual(await play.locator(".sp-summary").textContent(), summary);
+});
+
 async function tasks(t) {
   const page = await open(t, "/play/?example=tasks");
   const play = page.locator("sp-play[data-ready]");
+  await focusTaskSchema(play);
+  return page;
+}
+
+async function focusTaskSchema(play) {
   const pane = play.locator(".sp-pane").first();
   await pane.getByRole("textbox").waitFor();
   await play.evaluate((element) => {
@@ -775,8 +808,25 @@ async function tasks(t) {
     element.editor.focus({ lineNumber: line + 1, character: lines[line].length });
   });
   await pane.locator('[role="textbox"]:focus').waitFor();
-  return page;
 }
+
+test("Playground can reset source edits before the compiler downloads", async (t) => {
+  const page = await open(t, "/docs/");
+  const download = Promise.withResolvers();
+  await page.route("**/compiler.wasm", route => download.resolve(route), { times: 1 });
+  await page.goto(base + "/play/?example=tasks");
+  const pending = await download.promise;
+  const play = page.locator("sp-play");
+  await focusTaskSchema(play);
+  const reset = play.getByRole("button", { name: "Reset", exact: true });
+  const original = await play.evaluate(element => element.files["sp/schema.ts"]);
+  await page.keyboard.insertText(" ((");
+  await reset.click();
+  await page.waitForFunction(source => document.querySelector("sp-play").files["sp/schema.ts"] === source, original);
+  assert.equal(await play.getByRole("button", { name: "Run in WordPress" }).isDisabled(), true);
+  await pending.continue();
+  await play.locator('.sp-status[data-state="ok"]').waitFor();
+});
 
 test("playground generates a migration and reopens a shared edit", async (t) => {
   const page = await tasks(t);
@@ -804,6 +854,14 @@ test("playground announces a syntax error with its source location", async (t) =
   const location = await page.locator("sp-play").evaluate((element) => element.lastDiagnostics[0].location);
   assert.equal(location.file, "sp/schema.ts");
   assert.ok(location.line > 0 && location.column > 0);
+
+  await page.getByRole("button", { name: "Share", exact: true }).click();
+  const url = new URL(await page.locator(".sp-shared a").getAttribute("href"), base);
+  const reopened = await open(t, url.pathname + url.search);
+  const play = reopened.locator("sp-play[data-ready]");
+  await play.locator('.sp-status[data-state="problems"]').waitFor();
+  await play.locator(".sp-out .sp-file diffs-container").first().waitFor();
+  assert.equal(await play.evaluate((element) => element.output), "sp/app/schema.php");
 });
 
 test("playground keeps hints and migration warnings out of the error alert", async (t) => {
@@ -844,7 +902,7 @@ test("seeded examples match the JSON API and open in the playground", async (t) 
   const catalogs = await page.evaluate(() => performance.getEntriesByType("resource")
     .map(entry => new URL(entry.name).pathname.split("/").pop()).filter(name => name.startsWith("play-data")));
   assert.equal(catalogs.length, 1);
-  assert.match(catalogs[0], /^play-data-[a-f0-9]{16}\.js$/);
+  assert.match(catalogs[0], /^play-data-website-[a-f0-9]{16}\.js$/);
   const picker = page.getByLabel("Example", { exact: true });
   assert.equal(await picker.inputValue(), "website");
   const options = await picker.locator("option").evaluateAll((items) => items.map((item) => item.value));
@@ -852,11 +910,61 @@ test("seeded examples match the JSON API and open in the playground", async (t) 
   const play = page.locator("sp-play");
   for (const name of options) {
     await picker.selectOption(name);
+    await page.waitForFunction((expected) => new URL(location.href).searchParams.get("example") === expected, name);
+    await play.locator('.sp-status[data-state="ok"]').waitFor();
     assert.equal(new URL(page.url()).searchParams.get("example"), name);
     assert.equal(await play.locator(".sp-status").getAttribute("data-state"), "ok", name);
     assert.match(await play.locator(".sp-status").textContent(), /^Built in \d+ ms: [1-9]\d* files/, name);
     assert.deepEqual(await play.locator(".sp-problems li, .sp-warnings li, .sp-hints li").allTextContents(), [], name);
   }
+});
+
+test("routes ship only their own stylesheets, lazy homepage art, lean handbook markup and per-example Playground data", async (t) => {
+  const stylesOn = (page) => page.evaluate(() => [...document.querySelectorAll('link[rel="stylesheet"]')]
+    .filter((link) => !link.disabled)
+    .map((link) => new URL(link.href).pathname.split("/").pop())
+    .filter((name) => /^(?:site|home|docs|icons)-[a-f0-9]+\.css$/.test(name)));
+
+  const home = await open(t, "/");
+  const homeStyles = await stylesOn(home);
+  assert.ok(homeStyles.some((s) => s.startsWith("site-")), homeStyles.join(","));
+  assert.ok(homeStyles.some((s) => s.startsWith("home-")), homeStyles.join(","));
+  assert.ok(!homeStyles.some((s) => s.startsWith("docs-") || s.startsWith("icons-")), `home should omit docs/icons CSS: ${homeStyles.join(",")}`);
+  const lazyJourney = await home.locator("#story img").evaluateAll((imgs) => imgs.every((img) => img.getAttribute("loading") === "lazy"));
+  assert.equal(lazyJourney, true, "below-the-fold Journey artwork should be lazy-loaded");
+
+  const handbook = await open(t, "/handbook/");
+  const handbookStyles = await stylesOn(handbook);
+  assert.ok(handbookStyles.some((s) => s.startsWith("site-")), handbookStyles.join(","));
+  assert.ok(!handbookStyles.some((s) => s.startsWith("home-") || s.startsWith("docs-") || s.startsWith("icons-")), `handbook should load only site CSS: ${handbookStyles.join(",")}`);
+  assert.equal(await handbook.locator(".sp-toc template").count(), 0, "HandbookContents renders static links without a data-wp-each template");
+  const secondTocLink = handbook.locator(".sp-toc ol a").nth(1);
+  await secondTocLink.click();
+  assert.equal(await secondTocLink.getAttribute("aria-current"), "location");
+  const copyContext = await handbook.locator(".sp-code-copy .sp-copy-btn").first().getAttribute("data-wp-context");
+  assert.ok(!copyContext || copyContext.length < 160, `CopyButton context should not duplicate code text: ${copyContext}`);
+
+  const docPage = await open(t, "/docs/core/pages-and-islands/");
+  const docStyles = await stylesOn(docPage);
+  assert.ok(docStyles.some((s) => s.startsWith("docs-")), docStyles.join(","));
+  assert.ok(!docStyles.some((s) => s.startsWith("home-")), `docs page should omit home CSS: ${docStyles.join(",")}`);
+
+  // Client-side <Link> navigation from /handbook/ (which draws <diffs-container><style> inside the
+  // router region) to / and /docs/ must insert and activate destination per-route stylesheets in <head>.
+  await handbook.getByRole("banner").getByRole("link", { name: "SpacePress", exact: true }).click();
+  await handbook.locator("div.home").waitFor();
+  const homeAfterNav = await handbook.evaluate(() => [...document.querySelectorAll('head link[rel="stylesheet"]')]
+    .filter((link) => link.sheet && !link.sheet.disabled)
+    .map((link) => new URL(link.href).pathname.split("/").pop()));
+  assert.ok(homeAfterNav.some((s) => s.startsWith("home-")), `home.css must load in <head> on client nav: ${homeAfterNav.join(",")}`);
+
+  const playPage = await open(t, "/play/");
+  await playPage.locator("sp-play[data-ready]").waitFor();
+  const initialCatalogs = await playPage.evaluate(() => performance.getEntriesByType("resource")
+    .map((entry) => new URL(entry.name).pathname.split("/").pop())
+    .filter((name) => name.startsWith("play-data")));
+  assert.equal(initialCatalogs.length, 1, initialCatalogs.join(","));
+  assert.match(initialCatalogs[0], /^play-data-tasks-[a-f0-9]{16}\.js$/);
 });
 
 test("the website opens in Playground with the original astronaut artwork", async (t) => {
@@ -874,6 +982,7 @@ test("the website opens in Playground with the original astronaut artwork", asyn
 
 test("the text-only Playground catalog still launches the site across a release change", async (t) => {
   const page = await open(t, "/");
+  await page.route("**/trees-*.js", route => route.fulfill({ status: 404 }));
   await page.route("**/play-data-*.js", route => route.fulfill({ status: 404 }));
   await page.route("**/play-data-v2.json", route => route.fulfill({ status: 404 }));
   await page.route("https://playground.wordpress.net/**", route => route.fulfill({ contentType: "text/html", body: "" }));
@@ -881,6 +990,12 @@ test("the text-only Playground catalog still launches the site across a release 
   await page.goto(base + "/play/?example=website");
   const { examples } = await (await legacy).json();
   assert.equal(examples.website.run.ledger.binary, undefined);
+  const play = page.locator("sp-play[data-ready]");
+  const source = play.getByLabel("Source file", { exact: true });
+  const other = "sp/app/page.tsx";
+  await source.selectOption(other);
+  assert.equal(new URL(page.url()).searchParams.get("file"), other);
+  assert.equal(await play.getByLabel("Output file", { exact: true }).inputValue(), "sp/app/schema.php");
   const opened = page.waitForEvent("framenavigated", frame => frame.url().startsWith("https://playground.wordpress.net/#"));
   await page.getByRole("button", { name: "Run in WordPress", exact: true }).click();
   const blueprint = JSON.parse(decodeURIComponent(new URL((await opened).url()).hash.slice(1)));

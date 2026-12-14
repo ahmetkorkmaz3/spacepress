@@ -1,5 +1,6 @@
 import type { LayoutProps } from "spacepress/app";
 import { DocsShell, searchEntries } from "@spacepress/docs";
+import "@spacepress/docs/docs.css";
 
 export const template = "blank";
 

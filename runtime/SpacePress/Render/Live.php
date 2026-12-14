@@ -15,6 +15,13 @@ use SpacePress\Html;
  */
 final class Live {
 
+	private static int $depth = 0;
+
+	/** The browser compares island contexts to decide whether to replace a live subtree. */
+	public static function rendering(): bool {
+		return self::$depth > 0;
+	}
+
 	/** @var ?array{id: string, html: ?string, reads: array, unseen: bool, found: bool} the region the endpoint asked for */
 	private static ?array $capture = null;
 
@@ -31,11 +38,19 @@ final class Live {
 	 * and uses the recorded kinds to react to later change notices.
 	 */
 	public static function region( string $id, \Closure $render ): Html {
-		if ( null !== self::$capture ) {
-			if ( self::$capture['found'] ) {
-				return Html::raw( '' );
-			}
+		if ( self::captured_found() ) {
+			return Html::raw( '' );
+		}
+		if ( null === self::$capture ) {
+			self::$rendered[] = $id;
+		}
+		++self::$depth;
+		try {
 			$html = Html::child( $render() );
+		} finally {
+			--self::$depth;
+		}
+		if ( null !== self::$capture ) {
 			if ( self::$capture['id'] === $id ) {
 				self::$capture['html']  = $html;
 				self::$capture['found'] = true;
@@ -43,8 +58,6 @@ final class Live {
 
 			return Html::element( 'div', array( 'data-sp-live' => $id ), Html::raw( $html ) );
 		}
-		self::$rendered[] = $id;
-		$html             = Html::child( $render() );
 		if ( null === self::$page ) {
 			return Html::element( 'div', array( 'data-sp-live' => $id ), Html::raw( $html ) );
 		}

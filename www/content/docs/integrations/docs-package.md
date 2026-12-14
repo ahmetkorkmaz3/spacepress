@@ -45,17 +45,17 @@ A file's name is its slug, its folder is its parent, and a folder's `index.md` i
 
 <Step title="Make the components blocks">
 ```tsx title="sp/components/docs.tsx"
-import "@spacepress/docs/docs.css";
 export * from "@spacepress/docs/blocks";
 ```
 
-Re-exporting the package's `blocks` list from a file in `sp/components/` lets Markdown pages write each component as a tag. The stylesheet links on every route, because a block can appear on any page.
+Re-exporting the package's `blocks` list from a file in `sp/components/` lets Markdown pages write each component as a tag. Import the theme in the layout that renders `DocsShell`. This also styles pages without Markdown blocks. On a mixed site, put the import in `sp/app/docs/layout.tsx` to keep it off other routes.
 </Step>
 
 <Step title="Wrap the site in DocsShell">
 ```tsx title="sp/app/layout.tsx"
 import type { LayoutProps } from "spacepress/app";
 import { DocsShell, searchEntries } from "@spacepress/docs";
+import "@spacepress/docs/docs.css";
 
 export const template = "blank";
 

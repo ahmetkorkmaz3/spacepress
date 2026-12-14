@@ -203,7 +203,7 @@ final class Nav {
 
 	/** The block markup as `the_content` shows it, so headings in nested blocks count too. */
 	private static function render( string $blocks ): string {
-		return '' === $blocks ? '' : do_blocks( $blocks );
+		return '' === $blocks ? '' : Code::without_highlight( static fn (): string => do_blocks( $blocks ) );
 	}
 
 	/**

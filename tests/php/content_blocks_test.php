@@ -14,6 +14,7 @@ require __DIR__ . '/../../runtime/SpacePress/bootstrap.php';
 require __DIR__ . '/harness.php';
 
 use SpacePress\Content\Blocks;
+use SpacePress\Content\Code;
 use SpacePress\JsArray;
 use SpacePress\JsObject;
 
@@ -172,5 +173,90 @@ eq( 'an object missing a required field does not fit', $call( 'fits', array( 'na
 eq( 'nor one whose required field is null', $call( 'fits', array( 'name' => 'Pro', 'price' => null ), $tier ), false );
 eq( 'a list item missing a required field does not fit', $call( 'fits', array( array( 'name' => 'Pro' ) ), array( 'type' => 'array', 'items' => $tier ) ), false );
 eq( 'what the object takes names its required fields', $call( 'takes', $tier ), 'an object with name, price, plan (name, price required)' );
+
+// The editor and live region updates can introduce a block that was absent at first render.
+$font      = array( 'file' => 'font.woff2', 'type' => 'font/woff2' );
+$card      = array(
+	'component'   => 'components/Card.tsx#Card',
+	'reactIsland' => 'demo/Card',
+	'styles'      => array( 'shared.css', 'card.css' ),
+	'preloads'    => array( $font ),
+);
+$badge     = array(
+	'component'   => 'components/Badge.tsx#Badge',
+	'reactIsland' => 'demo/Badge',
+	'styles'      => array( 'shared.css', 'badge.css' ),
+	'preloads'    => array( $font ),
+);
+$available = array( 'demo/card' => $card, 'demo/badge' => $badge );
+$render    = static fn ( array $spec ) => $call( 'render', $spec, array(), '<div data-sp-react-island="' . $spec['reactIsland'] . '"></div>' );
+
+Blocks::begin_style_capture();
+$render( $card );
+$render( $card );
+eq( 'ordinary pages use only rendered block styles and fonts', Blocks::end_style_capture( $available ), array( array( 'shared.css', 'card.css' ), array( $font ) ) );
+Blocks::begin_style_capture();
+$render( $card );
+Blocks::begin_style_capture();
+$render( $badge );
+eq( 'a nested render collects its own styles', Blocks::end_style_capture( $available ), array( array( 'shared.css', 'badge.css' ), array( $font ) ) );
+$all_styles = array( 'shared.css', 'card.css', 'badge.css' );
+eq( 'a containing render includes nested blocks and deduplicates dependencies', Blocks::end_style_capture( $available ), array( $all_styles, array( $font ) ) );
+Blocks::begin_style_capture();
+eq( 'a page without blocks starts empty', Blocks::end_style_capture( $available ), array( array(), array() ) );
+Blocks::begin_style_capture();
+\SpacePress\Render\Live::region( 'feed', static fn () => '' );
+eq( 'an empty live region can receive either block without preloading unused fonts', Blocks::end_style_capture( $available ), array( $all_styles, array() ) );
+
+// Simulate a persistent WordPress object cache and per-request esc_html filters.
+$code_cache      = array();
+$escape_prefix   = '';
+$enqueued_styles = array();
+function esc_html( string $text ): string {
+	global $escape_prefix;
+	return $escape_prefix . htmlspecialchars( $text, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+}
+function esc_attr( string $text ): string {
+	return htmlspecialchars( $text, ENT_QUOTES | ENT_HTML5, 'UTF-8' );
+}
+function wp_register_style( string $handle, string $url ): void {}
+function wp_enqueue_style( string $handle ): void {
+	global $enqueued_styles;
+	$enqueued_styles[] = $handle;
+}
+function plugins_url( string $path ): string {
+	return 'http://example.test/' . ltrim( $path, '/' );
+}
+function wp_cache_get( string $key, string $group = '' ): mixed {
+	global $code_cache;
+	return $code_cache[ $group ][ $key ]['value'] ?? false;
+}
+function wp_cache_set( string $key, mixed $data, string $group = '', int $expire = 0 ): bool {
+	global $code_cache;
+	$code_cache[ $group ][ $key ] = array( 'value' => $data, 'ttl' => $expire );
+	return true;
+}
+
+$raw_block = '<pre class="wp-block-code"><code>const answer = 42;</code></pre>';
+$block     = array( 'attrs' => array( 'className' => 'language-ts' ) );
+$skipped   = Code::without_highlight( static fn (): string => Code::render( $raw_block, $block ) );
+eq( 'heading scans leave code untouched without CSS or cache writes', array( $skipped, $enqueued_styles, $code_cache ), array( $raw_block, array(), array() ) );
+$highlighted = Code::render( $raw_block, $block );
+check( 'normal render highlights tokens and enqueues styles', str_contains( $highlighted, 'hljs-' ) && array( 'spacepress-code' ) === $enqueued_styles );
+$key = array_key_first( $code_cache['spacepress_code'] );
+check( 'highlighted HTML has an expiry', $code_cache['spacepress_code'][ $key ]['ttl'] > 0 );
+
+$cache_prop = new ReflectionProperty( Code::class, 'cache' );
+$cache_prop->setValue( null, array() );
+$code_cache['spacepress_code'][ $key ]['value'] = 'cached tokens';
+check( 'the next request uses the cached highlighted HTML', str_contains( Code::render( $raw_block, $block ), 'cached tokens' ) );
+
+$unknown = array( 'attrs' => array( 'className' => 'language-unknown-example' ) );
+foreach ( array( 'first-', 'second-' ) as $escape_prefix ) {
+	$cache_prop->setValue( null, array() );
+	$html = Code::render( '<pre><code>&lt;example&gt;</code></pre>', $unknown );
+	check( 'unknown language escapes in the current request', str_contains( $html, $escape_prefix . '&lt;example&gt;' ) );
+}
+eq( 'escaped fallbacks never enter the shared cache', array_keys( $code_cache['spacepress_code'] ), array( $key ) );
 
 finish( "content blocks" );

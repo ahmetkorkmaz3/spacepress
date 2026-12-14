@@ -3885,7 +3885,7 @@ fn without_directives(html: &str) -> String {
         rest = &rest[i..];
     }
     kept.push_str(rest);
-    let attr = regex::Regex::new(r#" data-wp-[a-z0-9-]+="[^"]*""#).unwrap();
+    let attr = regex::Regex::new(r#" data-wp-[a-z0-9-]+=(?:"[^"]*"|'[^']*')"#).unwrap();
     let span = regex::Regex::new(r#"<span data-wp-text="[^"]*" data-sp-text="">([^<]*)</span>"#).unwrap();
     let html = span.replace_all(&kept, "$1");
     attr.replace_all(&html, "").into_owned()
@@ -7608,7 +7608,7 @@ fn refused_helper_chain_stays_linear_on_speculative_retries() {
 }
 
 /// A component library that isn't a plugin: its server components are the app's Markdown blocks,
-/// its stylesheet export links on every route content renders on, and its `"use client"` component
+/// its stylesheet is associated with its block, and its `"use client"` component
 /// compiles to a store, though none of its `.tsx` sits in a `components/` folder.
 #[test]
 fn an_installed_component_library_supplies_blocks_styles_and_islands() {
@@ -7618,16 +7618,27 @@ fn an_installed_component_library_supplies_blocks_styles_and_islands() {
     let out = first().arg("build").arg(&project).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let app = project.join("sp/dist/wp-content/plugins/spacepress-app-pkgui/sp/app");
-    let schema = std::fs::read_to_string(app.join("schema.php")).unwrap();
-    assert!(schema.contains("'pkgui/callout' => ['tag' => 'Callout'"), "{schema}");
-    let styles: Vec<&str> = schema.lines().filter(|l| l.contains("'styles' => [")).collect();
-    assert!(!styles.is_empty(), "{schema}");
-    for line in styles {
-        assert!(
-            line.contains("'styles' => ['site-") && line.contains("styles-"),
-            "{line}"
-        );
-    }
+    let out = Command::new("php")
+        .args([
+            "-r",
+            r#"$s = require $argv[1]; echo json_encode([$s['blocks']['pkgui/callout'], $s['app']['routes']]);"#,
+        ])
+        .arg(app.join("schema.php"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let schema: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let block = &schema[0];
+    assert_eq!(block["tag"], "Callout");
+    let home = schema[1]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["pattern"] == "/")
+        .unwrap();
+    let styles = home["styles"].as_array().unwrap();
+    assert_eq!(styles.len(), 1);
+    assert!(styles[0].as_str().unwrap().starts_with("site-"));
     let assets: Vec<String> = std::fs::read_dir(app.join("assets"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -7636,6 +7647,7 @@ fn an_installed_component_library_supplies_blocks_styles_and_islands() {
         .iter()
         .find(|f| f.starts_with("styles-"))
         .expect("the package's stylesheet");
+    assert_eq!(block["styles"], serde_json::json!([sheet]));
     assert!(
         std::fs::read_to_string(app.join("assets").join(sheet))
             .unwrap()

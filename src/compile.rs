@@ -8432,7 +8432,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 out.push(v.php);
                 continue;
             };
-            let reactive = !ty_non_scalar_child(&v.ty) && ctx.reactive(child);
+            let reactive = !ty_non_scalar_child(&v.ty) && ctx.needs_binding(child);
             // Reactive text inside a template prints `''`, so the PHP that read its value never runs.
             if !(reactive && ctx.template) && ctx.template_read.is_none() {
                 ctx.template_read = read;
@@ -8628,11 +8628,11 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     // left to its directive: the server has no item to compute it from. A style
                     // object keeps the properties that don't change.
                     let value = match self.client.as_ref() {
-                        Some(ctx) if ctx.template && ctx.reactive(value) => match &value.kind {
+                        Some(ctx) if ctx.template && ctx.needs_binding(value) => match &value.kind {
                             ExprKind::Object(props) if name.eq_ignore_ascii_case("style") => {
                                 let fixed: Vec<Prop> = props
                                     .iter()
-                                    .filter(|p| !matches!(p, Prop::KV(PropKey::Static(_), v) if ctx.reactive(v)))
+                                    .filter(|p| !matches!(p, Prop::KV(PropKey::Static(_), v) if ctx.needs_binding(v)))
                                     .cloned()
                                     .collect();
                                 &Expr {
@@ -8640,9 +8640,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
                                     span: value.span,
                                 }
                             }
-                            // Non-literal `style={propStyle}` never changes on the client when it
-                            // reads only props/literals; keep it in PHP instead of skipping it.
-                            _ if name.eq_ignore_ascii_case("style") && !ctx.is_dynamic(value) => value,
                             _ => continue,
                         },
                         _ => value,
@@ -8718,7 +8715,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
             }
         }
-        entries.extend(self.client_directives(jsx)?);
+        let context_pos = entries.len() + 1;
+        let (client_root, client_extra) = self.client_directives(jsx)?;
+        entries.extend(client_extra);
         if let Some(action) = &form_action {
             if jsx.attrs.iter().any(|a| matches!(a, JsxAttr::Named { name, .. } if name.eq_ignore_ascii_case("method") || name.eq_ignore_ascii_case("encType")))
             {
@@ -8744,6 +8743,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 entries.push(format!("'data-wp-text' => {}", php_str(&r)));
             }
             client_children = Some(out);
+        }
+        if client_root {
+            entries.insert(context_pos, self.client_root_context()?);
         }
         let attrs = if spread {
             // A later attribute replaces an earlier spread key, as object spread does.

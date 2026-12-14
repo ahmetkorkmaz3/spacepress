@@ -30,7 +30,7 @@ export function StoreDemo({ planet }: { planet: string }) {
       <div className="demo-bar"><strong>Observatory shop</strong><span>Cart (1)</span></div>
       <div className="demo-content">
         <div className="demo-row">
-          <div className="demo-print"><img src={planet} alt="Saturn against the night sky" /><span>Saturn</span></div>
+          <div className="demo-print"><img src={planet} alt="Saturn against the night sky" loading="lazy" decoding="async" /><span>Saturn</span></div>
           <div>
             <strong>Saturn print</strong>
             <p>Archival paper · $24 each</p>

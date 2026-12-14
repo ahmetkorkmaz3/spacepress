@@ -37,6 +37,31 @@ final class Code {
 
 	private static ?Highlighter $highlighter = null;
 
+	/** Nesting depth for {@see without_highlight()}: skips syntax highlighting while scanning headings. */
+	private static int $suppress = 0;
+
+	/**
+	 * Bounded per-request cache of highlighted HTML by `v1:<xxh128(language\0source)>`.
+	 *
+	 * @var array<string, string>
+	 */
+	private static array $cache = array();
+
+	private const CACHE_GROUP = 'spacepress_code';
+	private const CACHE_MAX   = 256;
+	private const CACHE_BYTES = 262144;
+	private const CACHE_TTL   = 86400;
+
+	/** Run `$scan` without syntax-highlighting `core/code` blocks or enqueuing `code.css`. */
+	public static function without_highlight( callable $scan ): mixed {
+		++self::$suppress;
+		try {
+			return $scan();
+		} finally {
+			--self::$suppress;
+		}
+	}
+
 	/**
 	 * The options of every fence in a Markdown document, in order: a list with one entry per
 	 * code fence, each the attributes its info string sets beyond the language.
@@ -153,6 +178,9 @@ final class Code {
 
 	/** `render_block_core/code`: the block's code, highlighted, with its title and marked lines. */
 	public static function render( string $html, array $block ): string {
+		if ( self::$suppress > 0 ) {
+			return $html;
+		}
 		$attrs    = $block['attrs'] ?? array();
 		$class    = (string) ( $attrs['className'] ?? '' );
 		$language = preg_match( '/(?:^|\s)language-(\S+)/', $class, $m ) === 1 ? strtolower( $m[1] ) : null;
@@ -177,13 +205,42 @@ final class Code {
 
 	/** highlight.php's HTML for the code, or the code escaped when the language is plain or unknown. */
 	private static function highlight( string $source, ?string $language ): string {
+		$normalized = null === $language ? '' : ( self::ALIASES[ $language ] ?? $language );
+		if ( '' === $normalized ) {
+			return esc_html( $source );
+		}
+		$key = 'v1:' . hash( 'xxh128', $normalized . "\0" . $source );
+		if ( isset( self::$cache[ $key ] ) ) {
+			return self::$cache[ $key ];
+		}
+		if ( function_exists( 'wp_cache_get' ) ) {
+			$cached = wp_cache_get( $key, self::CACHE_GROUP );
+			if ( is_string( $cached ) ) {
+				if ( count( self::$cache ) < self::CACHE_MAX ) {
+					self::$cache[ $key ] = $cached;
+				}
+				return $cached;
+			}
+		}
 		self::$highlighter ??= new Highlighter();
 		try {
 			// A language highlight.php doesn't have (`text`, a typo) throws: the code shows as written.
-			return self::$highlighter->highlight( self::ALIASES[ $language ] ?? (string) $language, $source )->value;
+			$result = self::$highlighter->highlight( $normalized, $source )->value;
 		} catch ( \Throwable ) {
+			// WordPress filters esc_html per request. Never share that fallback across visitors.
 			return esc_html( $source );
 		}
+		if ( strlen( $result ) > self::CACHE_BYTES ) {
+			return $result;
+		}
+		if ( count( self::$cache ) < self::CACHE_MAX ) {
+			self::$cache[ $key ] = $result;
+		}
+		if ( function_exists( 'wp_cache_set' ) ) {
+			wp_cache_set( $key, $result, self::CACHE_GROUP, self::CACHE_TTL );
+		}
+
+		return $result;
 	}
 
 	/**

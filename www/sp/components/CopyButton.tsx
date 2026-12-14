@@ -5,17 +5,25 @@ import { useState } from "react";
 export function CopyButton({
   text, label, description, variant = "inline",
 }: {
-  text: string;
+  text?: string;
   label: string;
   description?: string;
   variant?: "inline" | "code";
 }) {
   const [feedback, setFeedback] = useState("");
   const style = variant === "code" ? "sp-copy-btn" : "sp-copy-inline";
-  const copy = async () => {
+  const copy = async (event: { currentTarget: EventTarget | null }) => {
     if (feedback !== "") return;
+    let content = text;
+    if (content === undefined && event.currentTarget instanceof HTMLElement) {
+      const code = event.currentTarget.parentElement?.querySelector("sp-code");
+      if (code instanceof HTMLElement) {
+        content = code.dataset.spSource ?? (code.textContent ?? "").replace(/^\n+|\n+$/g, "");
+      }
+    }
+    if (!content) return;
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(content);
       setFeedback("Copied");
     } catch {
       setFeedback("Copy failed");

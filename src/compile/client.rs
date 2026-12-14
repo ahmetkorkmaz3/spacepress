@@ -57,6 +57,11 @@ impl ClientCtx {
         self.analysis.reactive(e, &self.items)
     }
 
+    /// Immutable props can be rendered once. A binding also has to be computable in the browser.
+    pub(super) fn needs_binding(&self, e: &Expr) -> bool {
+        self.reactive(e) && self.is_dynamic(e)
+    }
+
     pub(super) fn is_dynamic(&self, e: &Expr) -> bool {
         self.analysis.is_dynamic(e, &self.items)
     }
@@ -170,44 +175,28 @@ impl Compiler<'_, '_> {
     }
 
     /// Directive attributes for one intrinsic element of a client component: `entries` already
-    /// holds the element's PHP attributes; `jsx` is its source. Returns extra PHP entries.
-    pub(super) fn client_directives(&mut self, jsx: &Jsx) -> Result<Vec<String>> {
+    /// holds the element's PHP attributes; `jsx` is its source. Returns `(is_root, extra)` — when
+    /// `is_root` is true, the caller emits `data-wp-context` via [`Compiler::client_root_context`]
+    /// after compiling the root element's children so unused props and derived getters are pruned.
+    pub(super) fn client_directives(&mut self, jsx: &Jsx) -> Result<(bool, Vec<String>)> {
         let Some(ctx) = self.client.as_mut() else {
-            return Ok(Vec::new());
+            return Ok((false, Vec::new()));
         };
         let mut extra = Vec::new();
-        if std::mem::take(&mut ctx.root_pending) {
+        let is_root = std::mem::take(&mut ctx.root_pending);
+        if is_root {
             extra.push(format!("'data-wp-interactive' => {}", php_str(&ctx.analysis.namespace)));
-            // The context: each useState value, each `useLive` answer and each prop, as the browser
-            // starts from them.
-            let mut fields = Vec::new();
             let mut reactive_names = Vec::new();
             for (name, _) in &ctx.analysis.state {
-                fields.push(name.clone());
                 reactive_names.push(name.clone());
             }
             for q in &ctx.analysis.live {
-                fields.push(q.field.clone());
                 reactive_names.push(q.field.clone());
             }
             for m in &ctx.analysis.mutations {
-                fields.push(m.field.clone());
                 reactive_names.push(m.field.clone());
             }
             reactive_names.extend(ctx.analysis.dynamic.iter().cloned());
-            for name in &ctx.analysis.props {
-                if !fields.contains(name) {
-                    fields.push(name.clone());
-                }
-            }
-            let mut parts = Vec::new();
-            for name in fields {
-                let local = match self.resolve(&name, Span::NONE)? {
-                    Resolved::Local(l) => l.php,
-                    _ => continue,
-                };
-                parts.push(format!("{} => {local}", php_str(&name)));
-            }
             let mut template_reactive = Vec::new();
             for name in reactive_names {
                 if let Resolved::Local(l) = self.resolve(&name, Span::NONE)? {
@@ -215,11 +204,6 @@ impl Compiler<'_, '_> {
                 }
             }
             self.client_mut().template_reactive = template_reactive;
-            extra.push(format!(
-                "'data-wp-context' => \\SpacePress\\Islands::context({}, [{}])",
-                php_str(&self.client().analysis.namespace),
-                parts.join(", ")
-            ));
             let ctx = self.client();
             if ctx.analysis.deferred() {
                 extra.push("'data-wp-init---sp-defer' => 'deferred.schedule'".into());
@@ -338,7 +322,9 @@ impl Compiler<'_, '_> {
             if name == "key" {
                 continue;
             }
-            if !ctx.reactive(value) {
+            if !ctx.reactive(value)
+                || (!ctx.is_dynamic(value) && !(name == "className" && matches!(value.kind, ExprKind::Object(_))))
+            {
                 continue;
             }
             match name.as_str() {
@@ -387,7 +373,7 @@ impl Compiler<'_, '_> {
                     };
                     for p in props {
                         match p {
-                            Prop::KV(PropKey::Static(property), v) if self.client().reactive(v) => {
+                            Prop::KV(PropKey::Static(property), v) if self.client().needs_binding(v) => {
                                 let r = self.client_reference(v)?;
                                 extra.push(format!(
                                     "{} => {}",
@@ -431,7 +417,52 @@ impl Compiler<'_, '_> {
                 }
             }
         }
-        Ok(extra)
+        Ok((is_root, extra))
+    }
+
+    /// Prune unused derived getters and emit the root element's `data-wp-context` with only
+    /// mutable state, live queries, mutations, and props actually read on the client.
+    pub(super) fn client_root_context(&mut self) -> Result<String> {
+        let used = self.client_mut().analysis.prune_unused_derived();
+        let ctx = self.client();
+        let mut fields = Vec::new();
+        for (name, _) in &ctx.analysis.state {
+            fields.push(name.clone());
+        }
+        for q in &ctx.analysis.live {
+            fields.push(q.field.clone());
+        }
+        for m in &ctx.analysis.mutations {
+            fields.push(m.field.clone());
+        }
+        let mut server_props = Vec::new();
+        for name in &ctx.analysis.props {
+            if fields.contains(name) {
+                continue;
+            }
+            if used.contains(name) {
+                fields.push(name.clone());
+            } else {
+                server_props.push(name.clone());
+            }
+        }
+        let mut args = vec![php_str(&ctx.analysis.namespace)];
+        for names in [fields, server_props] {
+            if names.is_empty() && args.len() > 1 {
+                continue;
+            }
+            let mut parts = Vec::new();
+            for name in names {
+                if let Resolved::Local(local) = self.resolve(&name, Span::NONE)? {
+                    parts.push(format!("{} => {}", php_str(&name), local.php));
+                }
+            }
+            args.push(format!("[{}]", parts.join(", ")));
+        }
+        Ok(format!(
+            "'data-wp-context' => \\SpacePress\\Islands::context({})",
+            args.join(", ")
+        ))
     }
 
     /// A reactive markup expression as one directive reference: a bare state/prop/derived/item
@@ -441,6 +472,9 @@ impl Compiler<'_, '_> {
         if let ExprKind::Ident(n) = &value.kind
             && let Some(r) = ctx.analysis.reference(n, &ctx.items)
         {
+            if !ctx.items.iter().any(|i| i == n) {
+                ctx.analysis.directive_refs.insert(n.clone());
+            }
             return Ok(r);
         }
         let name = format!("value{}", ctx.analysis.derived.len() + 1);
@@ -449,6 +483,7 @@ impl Compiler<'_, '_> {
             expr: value.clone(),
             items: ctx.items.iter().cloned().collect(),
         });
+        ctx.analysis.directive_refs.insert(name.clone());
         Ok(format!("state.{name}"))
     }
 
@@ -673,7 +708,7 @@ impl Compiler<'_, '_> {
                 }))
             }
             // Only markup makes a conditional structural; `{on ? "on" : "off"}` is reactive text.
-            ExprKind::Logical(LogOp::And, test, yes) if !chained && ctx.reactive(test) && has_jsx(yes) => {
+            ExprKind::Logical(LogOp::And, test, yes) if !chained && ctx.needs_binding(test) && has_jsx(yes) => {
                 if element(yes).is_none() {
                     return Err(refuse(
                         yes.span,
@@ -687,7 +722,7 @@ impl Compiler<'_, '_> {
                     no: None,
                 }))
             }
-            ExprKind::Cond(test, yes, no) if !chained && ctx.reactive(test) && (has_jsx(yes) || has_jsx(no)) => {
+            ExprKind::Cond(test, yes, no) if !chained && ctx.needs_binding(test) && (has_jsx(yes) || has_jsx(no)) => {
                 let branch = |b: &'e Expr| -> Result<Option<&'e Expr>> {
                     if nothing(b) {
                         return Ok(None);

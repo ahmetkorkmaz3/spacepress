@@ -3,9 +3,8 @@
 // artifact and diff, shares edits via /wp-json/spacepress/v1/actions/share, and boots it in WordPress Playground.
 import { File, FileDiff } from "@pierre/diffs";
 import { Editor } from "@pierre/diffs/edit";
-import { FileTree } from "@pierre/trees";
 import { editedBlueprint, migrationInputs, playgroundUrl, runRequest } from "../lib/blueprint.ts";
-import { loadAll } from "./compiler-shared.js";
+import { filePicker, getPlayIndex, loadCompiler, loadPlayExample, loadTrees } from "./compiler-shared.js";
 
 const theme = { light: "pierre-light", dark: "pierre-dark" };
 const fileOptions = { theme, themeType: "dark", overflow: "scroll" };
@@ -53,6 +52,7 @@ class Play extends HTMLElement {
     this.detach?.();
     this.detach = undefined;
     this.editor = undefined;
+    this.compiler = undefined;
     this.sourceView?.cleanUp();
     this.sourceView = undefined;
     this.outputView?.cleanUp();
@@ -96,35 +96,63 @@ class Play extends HTMLElement {
 
   async start() {
     const token = (this.startToken = (this.startToken ?? 0) + 1);
+    this.exampleToken = (this.exampleToken ?? 0) + 1;
     this.classList.add("sp-on");
     this.status = el("p", { className: "sp-status", role: "status" });
     this.status.setAttribute("aria-live", "polite");
-    this.say("loading", "Loading SpacePress WASM compiler (7 MB)…");
+    this.say("loading", "Loading SpacePress Playground…");
     this.append(this.status);
-    try {
-      const { compiler, data } = await loadAll();
-      if (!this.isConnected || this.startToken !== token) return;
-      this.compiler = compiler;
-      this.data = data;
-    } catch (error) {
-      if (this.isConnected && this.startToken === token) {
-        this.say("failed", `Could not load the compiler: ${error}`);
-      }
-      return;
-    }
-    this.build();
+
+    this.index = getPlayIndex();
+    const exampleNames = Object.keys(this.index.examples);
     const asked = this.hasFlag("picker") ? new URLSearchParams(location.search) : new URLSearchParams();
     const wanted = asked.get("example") ?? this.getAttribute("example");
+    const targetName = Object.hasOwn(this.index.examples, wanted) ? wanted : exampleNames[0];
+    const targetFile = asked.get("file") ?? this.getAttribute("file");
     let shared = null;
     try { shared = JSON.parse(this.getAttribute("shared") ?? "null"); } catch { shared = null; }
     this.keepAddress = shared !== null;
-    this.loadExample(wanted in this.data.examples ? wanted : Object.keys(this.data.examples)[0], asked.get("file") ?? this.getAttribute("file"));
-    if (shared && typeof shared === "object") {
-      for (const [file, text] of Object.entries(shared)) if (file in this.currentExample.files && typeof text === "string") this.files[file] = text;
-      this.source = this.currentExample.shown.find((file) => this.files[file] !== this.currentExample.files[file]) ?? this.source;
-      this.showSource();
-      this.rebuild();
+
+    // Fetch only the requested example (~6 KB gz for tasks), file tree bundle, and WASM compiler
+    // in parallel so source files render and become editable before WASM finishes downloading.
+    const examplePromise = loadPlayExample(targetName);
+    const treesPromise = loadTrees();
+    // Observe rejection immediately even if the example fails or the visitor navigates away.
+    const compilerPromise = loadCompiler().then(compiler => ({ compiler }), error => ({ error }));
+
+    let loaded;
+    try {
+      loaded = await examplePromise;
+      if (!this.isConnected || this.startToken !== token) return;
+    } catch (error) {
+      if (this.isConnected && this.startToken === token) {
+        this.say("failed", `Could not load the example: ${error}`);
+      }
+      return;
     }
+
+    this.plugins = loaded.plugins;
+    this.platform = loaded.platform;
+    this.build();
+    this.applyExample(targetName, loaded.example, targetFile, shared);
+    this.say("loading", "Loading SpacePress WASM compiler (7 MB)…");
+
+    treesPromise.then((trees) => {
+      if (!trees || !this.isConnected || this.startToken !== token) return;
+      this.FileTree = trees.FileTree;
+      if (this.compiler) this.trees();
+      else this.renderSourceTree();
+    });
+
+    const result = await compilerPromise;
+    if (!this.isConnected || this.startToken !== token) return;
+    if ("error" in result) {
+      this.say("failed", `Could not load the compiler: ${result.error}`);
+      return;
+    }
+    this.compiler = result.compiler;
+    this.runBtn.disabled = this.panes.inert;
+    this.compileCurrent();
     this.dataset.ready = "";
   }
 
@@ -134,19 +162,22 @@ class Play extends HTMLElement {
     const button = (text, onclick, className = "") => { const b = el("button", { type: "button", textContent: text, className }); b.onclick = onclick; return b; };
     this.pickerEl = el("select");
     this.pickerEl.setAttribute("aria-label", "Example");
-    this.pickerEl.append(...Object.entries(this.data.examples).map(([name, e]) => new Option(e.title, name)));
-    this.pickerEl.onchange = () => { this.keepAddress = false; this.loadExample(this.pickerEl.value); };
+    this.pickerEl.append(...Object.entries(this.index.examples).map(([name, e]) => new Option(e.title, name)));
+    this.pickerEl.onchange = () => this.loadExample(this.pickerEl.value);
     this.summary = el("span", { className: "sp-summary" });
     const bar = el("div", { className: "sp-bar" });
     if (this.hasFlag("picker")) bar.append(this.pickerEl);
-    this.resetBtn = button("Reset", () => { this.keepAddress = false; this.loadExample(this.name, this.source); });
+    this.resetBtn = button("Reset", () => this.loadExample(this.name, this.source));
     this.resetBtn.disabled = true;
     bar.append(this.summary, this.resetBtn);
-    if (this.hasFlag("share")) bar.append(button("Share", () => this.shareEdit()));
+    this.shareBtn = button("Share", () => this.shareEdit());
+    if (this.hasFlag("share")) bar.append(this.shareBtn);
     this.fullscreenBtn = button("Fullscreen", () => this.toggleFullscreen());
     this.fullscreenBtn.setAttribute("aria-pressed", "false");
     bar.append(this.fullscreenBtn);
-    bar.append(button("Run in WordPress", () => this.runInWordPress(), "sp-go"));
+    this.runBtn = button("Run in WordPress", () => this.runInWordPress(), "sp-go");
+    this.runBtn.disabled = true;
+    bar.append(this.runBtn);
     this.sharedNote = el("p", { className: "sp-shared", hidden: true });
 
     this.problems = el("ul", { className: "sp-problems" });
@@ -184,6 +215,7 @@ class Play extends HTMLElement {
     });
     divider.setAttribute("aria-orientation", "vertical");
     const panes = el("div", { className: "sp-panes" }, left.section, divider, right.section);
+    this.panes = panes;
     this.wireSplitDivider(panes, divider);
     this.append(bar, this.status, this.sharedNote, this.problems, this.warningsEl, this.hintsEl, this.wordpress, panes);
   }
@@ -266,31 +298,88 @@ class Play extends HTMLElement {
     history.replaceState(null, "", `?example=${this.name}${this.source === this.defaultFile() ? "" : `&file=${encodeURIComponent(this.source)}`}`);
   }
 
-  loadExample(name, file) {
-    this.name = name; this.currentExample = this.data.examples[name];
+  applyExample(name, example, file, shared = null) {
+    clearTimeout(this.pending);
+    this.name = name;
+    this.currentExample = example;
     this.pickerEl.value = name;
     this.files = { ...this.currentExample.files };
     this.summary.textContent = this.currentExample.summary;
     this.source = file && this.currentExample.shown.includes(file) ? file : this.defaultFile();
+    if (shared && typeof shared === "object") {
+      for (const [f, text] of Object.entries(shared)) if (f in this.currentExample.files && typeof text === "string") this.files[f] = text;
+      this.source = this.currentExample.shown.find((f) => this.files[f] !== this.currentExample.files[f]) ?? this.source;
+    }
     this.output = "sp/app/schema.php";
     this.showSourceDiff = false; this.showOutputDiff = false; this.picked = false;
     this.wordpress.hidden = true; this.frame.removeAttribute("src");
-    this.outputs = this.compile(this.currentExample.files).files;
-    this.previous = this.outputs;
-    this.original = this.outputs;
+    this.outputs = {};
+    this.previous = {};
+    this.original = {};
     this.remember();
     this.showSource();
-    this.rebuild(true);
+    this.renderSourceTree();
+  }
+
+  hasEdits() {
+    return Object.keys(this.files).some((file) => this.files[file] !== this.currentExample.files[file]);
+  }
+
+  compileCurrent() {
+    if (!this.compiler || !this.currentExample) return;
+    const edited = this.hasEdits();
+    // Only shared edits or edits made while WASM loaded need a separate baseline build.
+    if (edited) this.original = this.previous = this.outputs = this.compile(this.currentExample.files).files;
+    this.rebuild(!edited);
+  }
+
+  async loadExample(name, file) {
+    const loadToken = (this.exampleToken = (this.exampleToken ?? 0) + 1);
+    this.panes.inert = true;
+    this.shareBtn.disabled = this.runBtn.disabled = true;
+    this.say("loading", `Loading ${this.index.examples[name].title}…`);
+    let loaded;
+    try {
+      loaded = await loadPlayExample(name);
+    } catch (error) {
+      if (this.isConnected && this.exampleToken === loadToken) {
+        this.pickerEl.value = this.name;
+        this.say("failed", `Could not load ${name}: ${error}`);
+      }
+      return;
+    } finally {
+      if (this.isConnected && this.exampleToken === loadToken) {
+        this.panes.inert = false;
+        this.shareBtn.disabled = false;
+        this.runBtn.disabled = !this.compiler;
+      }
+    }
+    if (!this.isConnected || this.exampleToken !== loadToken) return;
+    this.keepAddress = false;
+    this.plugins = loaded.plugins;
+    this.platform = loaded.platform;
+    this.applyExample(name, loaded.example, file);
+    this.compileCurrent();
   }
 
   tree(host, paths, selected, statuses, onSelect) {
+    if (!this.FileTree) {
+      return filePicker(host, host === this.sourceTree ? "Source file" : "Output file", paths, selected, onSelect);
+    }
     host.replaceChildren();
-    const model = new FileTree({
+    const model = new this.FileTree({
       paths, initialExpansion: "open", flattenEmptyDirectories: true, density: "compact",
       icons: { set: "complete", colored: true }, initialSelectedPaths: [selected], gitStatus: statuses,
       onSelectionChange: (picked) => { if (picked.length === 1 && paths.includes(picked[0])) onSelect(picked[0]); },
     });
     model.render({ containerWrapper: host });
+  }
+
+  renderSourceTree() {
+    if (!this.currentExample) return;
+    const edited = Object.keys(this.files).filter((file) => this.files[file] !== this.currentExample.files[file]);
+    if (this.resetBtn) this.resetBtn.disabled = edited.length === 0;
+    this.tree(this.sourceTree, this.currentExample.shown, this.source, edited.map((path) => ({ path, status: "modified" })), (path) => { this.source = path; this.showSource(); this.remember(); });
   }
 
   renderInlineAnnotation(annotation) {
@@ -408,6 +497,10 @@ class Play extends HTMLElement {
     this.editor = new Editor("file", { onChange: ({ file }) => {
       if (file.name !== this.source || this.files[this.source] === file.contents) return;
       this.files[this.source] = file.contents;
+      if (!this.compiler) {
+        this.resetBtn.disabled = !this.hasEdits();
+        return;
+      }
       this.say("building", "Compiling…");
       clearTimeout(this.pending);
       this.pending = setTimeout(() => this.rebuild(), 150);
@@ -435,9 +528,7 @@ class Play extends HTMLElement {
   }
 
   trees() {
-    const edited = Object.keys(this.files).filter((file) => this.files[file] !== this.currentExample.files[file]);
-    if (this.resetBtn) this.resetBtn.disabled = edited.length === 0;
-    this.tree(this.sourceTree, this.currentExample.shown, this.source, edited.map((path) => ({ path, status: "modified" })), (path) => { this.source = path; this.showSource(); this.remember(); });
+    this.renderSourceTree();
     const paths = Object.keys(this.outputs);
     if (!paths.includes(this.output)) this.output = paths[0];
     const statuses = paths.filter((path) => this.outputs[path] !== this.previous[path]).map((path) => ({ path, status: path in this.previous ? "modified" : "added" }));
@@ -467,10 +558,14 @@ class Play extends HTMLElement {
       const n = result.check.diagnostics.length;
       this.say("problems", `${n} problem${n === 1 ? "" : "s"}. Showing output from the last passing build.`);
       this.trees();
+      // A shared edit can fail before the first output was drawn.
+      if (!this.outputView && this.output in this.outputs) this.showOutput();
       return;
     }
-    const same = Object.keys(result.files).length === Object.keys(this.outputs).length && Object.keys(result.files).every((file) => result.files[file] === this.outputs[file]);
-    if (!same) { this.previous = this.outputs; this.outputs = result.files; }
+    const same = !first && Object.keys(result.files).length === Object.keys(this.outputs).length &&
+      Object.keys(result.files).every((file) => result.files[file] === this.outputs[file]);
+    if (first) this.original = this.previous = this.outputs = result.files;
+    else if (!same) { this.previous = this.outputs; this.outputs = result.files; }
     const differ = Object.keys(this.outputs).filter((file) => this.outputs[file] !== this.previous[file]);
     const ms = Math.round(performance.now() - started);
     const lintWarnings = result.out.lintWarnings ?? [];
@@ -585,12 +680,13 @@ class Play extends HTMLElement {
   }
 
   runInWordPress() {
+    if (!this.compiler || !this.currentExample) return;
     const { output: out } = this.compiler.compile(runRequest(this.name, this.files, this.currentExample.run.ledger));
     this.wordpress.hidden = false;
     const refuse = (text) => { this.note.textContent = text; this.frame.hidden = true; this.tab.hidden = true; };
     if (!out) { refuse("Fix the compiler diagnostics first to run this app in WordPress."); return; }
-    const site = (this.getAttribute("plugins") ?? this.data.plugins).replace(/\/$/, "");
-    const built = editedBlueprint({ output: out, example: this.currentExample.run, site, platform: this.data.platform });
+    const site = (this.getAttribute("plugins") ?? this.plugins).replace(/\/$/, "");
+    const built = editedBlueprint({ output: out, example: this.currentExample.run, site, platform: this.platform });
     if ("refused" in built) { refuse(built.refused); return; }
     const url = playgroundUrl(built.blueprint);
     this.note.textContent = `Running your compiled SpacePress plugin inside WordPress Playground in this tab (~30 MB initial download).${!built.seeded && this.currentExample.run.seed ? " Your edit changed the schema, so sample seed data was skipped." : ""}`;

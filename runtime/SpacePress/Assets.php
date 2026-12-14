@@ -25,6 +25,8 @@ final class Assets {
 
 	private static bool $preload_hooked = false;
 
+	private static bool $boundary_hooked = false;
+
 	/** An imported file's URL: `import logo from "./compass.svg"` reads this. */
 	public static function url( string $file ): string {
 		$plugin = Wp\Runtime::plugin();
@@ -128,6 +130,7 @@ final class Assets {
 		if ( array() !== self::$preloads ) {
 			self::hook_preloads();
 		}
+		self::hook_style_boundary();
 		if ( ! did_action( 'wp_print_styles' ) ) {
 			// Include theme styles queued during wp_head before WordPress prints the queue.
 			add_action( 'wp_print_styles', static fn () => self::enqueue( $files ), PHP_INT_MAX );
@@ -149,6 +152,10 @@ final class Assets {
 		}
 		foreach ( $files as $file ) {
 			$handle = 'spacepress-app-' . sanitize_key( str_replace( '.', '-', $file ) );
+			// A theme template may also render a block whose inline style the page already added.
+			if ( wp_style_is( $handle, 'enqueued' ) ) {
+				continue;
+			}
 			if ( str_starts_with( $file, '/spacepress-styles/' ) || str_starts_with( $file, '/typedpress-styles/assets/' ) ) {
 				$href = null !== $plugin ? Wp\PublicFiles::url( $plugin, $file ) : null;
 				wp_enqueue_style( $handle, $href ?? home_url( $file ), array(), null );
@@ -192,6 +199,26 @@ final class Assets {
 				return 'url(' . $quote . self::url( $file ) . $suffix . $quote . ')';
 			},
 			$css,
+		);
+	}
+
+	/**
+	 * Anchor the end of `<head>` stylesheets so WordPress Interactivity Router's SCS style
+	 * merger always inserts incoming per-route stylesheets into `<head>` before this sentinel,
+	 * never into `<style>` tags injected inside `<body>` router regions (e.g. shadow/light DOM
+	 * widget containers) that get removed when the region swaps.
+	 */
+	private static function hook_style_boundary(): void {
+		if ( self::$boundary_hooked || ! function_exists( 'add_action' ) ) {
+			return;
+		}
+		self::$boundary_hooked = true;
+		add_action(
+			'wp_head',
+			static function (): void {
+				echo "<style id=\"spacepress-styles-end\"></style>\n";
+			},
+			PHP_INT_MAX
 		);
 	}
 

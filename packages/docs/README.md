@@ -26,7 +26,6 @@ export const docs = createDocsCollection({ sync: "content/docs/**/*.md" });
 
 ```tsx
 // sp/components/docs.tsx: the components become blocks Markdown pages can use as tags
-import "@spacepress/docs/docs.css";
 export * from "@spacepress/docs/blocks";
 ```
 
@@ -34,6 +33,7 @@ export * from "@spacepress/docs/blocks";
 // sp/app/layout.tsx
 import type { LayoutProps } from "spacepress/app";
 import { DocsShell, searchEntries } from "@spacepress/docs";
+import "@spacepress/docs/docs.css";
 
 export const metadata = { title: { default: "Acme Docs", template: "%s · Acme Docs" }, scripts: ["/theme.js"] };
 

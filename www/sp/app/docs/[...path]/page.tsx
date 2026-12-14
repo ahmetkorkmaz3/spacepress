@@ -3,6 +3,8 @@ import { headings, notFound } from "spacepress/app";
 import { docSources } from "../../../data/doc-sources";
 import type { PageProps } from "./$types";
 
+export const prerender = true;
+
 const site = {
   title: "SpacePress",
   url: "https://spacepress.dev",

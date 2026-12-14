@@ -7,7 +7,7 @@ export function Code({ code, file, lang, note }: { code: string; file?: string; 
       <sp-code file={file} lang={lang} note={note} data-sp-native-copy="">
         {code}
       </sp-code>
-      <CopyButton text={code.replace(/^\n+|\n+$/g, "")} label="Copy"
+      <CopyButton label="Copy"
         description={file ? `Copy ${file}` : "Copy code"} variant="code" />
     </div>
   );
@@ -19,7 +19,7 @@ export function Cmd({ command }: { command: string }) {
       <sp-code className="sp-cmd-code" lang="sh" data-sp-native-copy="">
         {command}
       </sp-code>
-      <CopyButton text={command} label="Copy" description="Copy command" variant="code" />
+      <CopyButton label="Copy" description="Copy command" variant="code" />
     </div>
   );
 }

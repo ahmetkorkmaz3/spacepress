@@ -1,7 +1,7 @@
-// Draws code blocks, diffs, file trees and multi-file projects with @pierre/diffs and @pierre/trees.
+// Draws code blocks, diffs, file trees and multi-file projects with @pierre/diffs and lazy @pierre/trees.
 // Adds one-click copy buttons to rendered code blocks.
 import { File, FileDiff } from "@pierre/diffs";
-import { FileTree } from "@pierre/trees";
+import { filePicker, loadTrees } from "./compiler-shared.js";
 
 const theme = { light: "pierre-light", dark: "pierre-dark" };
 const options = { theme, themeType: "dark", overflow: "scroll" };
@@ -105,23 +105,34 @@ function tree(host, paths, notes, selected, onSelect, fixedHeight = false) {
     }
     host.style.height = `${rows.size * 24 + 8}px`;
   }
-  const model = new FileTree({
-    paths,
-    initialExpansion: "open",
-    flattenEmptyDirectories: true,
-    density: "compact",
-    icons: { set: "complete", colored: true },
-    ...(selected ? { initialSelectedPaths: [selected] } : {}),
-    renderRowDecoration: ({ item }) => (notes[item.path] ? { text: notes[item.path] } : null),
-    onSelectionChange: (picked) => { if (picked.length === 1) onSelect?.(picked[0]); },
-  });
-  model.render({ containerWrapper: host });
-  if (!fixedHeight) {
-    requestAnimationFrame(() => {
-      const rows = host.querySelector("file-tree-container")?.shadowRoot?.querySelectorAll('[role="treeitem"]').length;
-      if (rows) host.style.height = `${rows * 24 + 8}px`;
+  loadTrees().then((trees) => {
+    if (!host.isConnected) return;
+    if (!trees) {
+      if (onSelect) return filePicker(host, "Example file", paths, selected, onSelect);
+      host.style.removeProperty("height");
+      host.classList.remove("sp-drawn");
+      host.textContent = host.dataset.spSource;
+      return;
+    }
+    host.replaceChildren();
+    const model = new trees.FileTree({
+      paths,
+      initialExpansion: "open",
+      flattenEmptyDirectories: true,
+      density: "compact",
+      icons: { set: "complete", colored: true },
+      ...(selected ? { initialSelectedPaths: [selected] } : {}),
+      renderRowDecoration: ({ item }) => (notes[item.path] ? { text: notes[item.path] } : null),
+      onSelectionChange: (picked) => { if (picked.length === 1) onSelect?.(picked[0]); },
     });
-  }
+    model.render({ containerWrapper: host });
+    if (!fixedHeight) {
+      requestAnimationFrame(() => {
+        const rows = host.querySelector("file-tree-container")?.shadowRoot?.querySelectorAll('[role="treeitem"]').length;
+        if (rows) host.style.height = `${rows * 24 + 8}px`;
+      });
+    }
+  });
 }
 
 function drawTree(node) {

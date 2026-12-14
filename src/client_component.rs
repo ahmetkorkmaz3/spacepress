@@ -190,6 +190,8 @@ pub struct Analysis {
     /// name (`const fetch = …`) is the module's, which the browser doesn't have, so it is refused
     /// rather than read as the global.
     pub module_names: BTreeSet<String>,
+    /// Component-level bindings (props, derived getters) referenced directly by emitted JSX directives.
+    pub directive_refs: BTreeSet<String>,
 }
 
 #[derive(Debug, serde::Serialize)]
@@ -1427,6 +1429,58 @@ impl Analysis {
     /// Whether any `useEffect(fn, [deps...])` uses shallow dependency equality tracking.
     pub fn has_dep_effects(&self) -> bool {
         self.watch.iter().any(|w| w.deps.is_some())
+    }
+
+    /// Component-level props and derived getters reachable from emitted directives, handlers,
+    /// effects, reactive live queries, and optimistic mutations (transitively through derived
+    /// getters). Unreachable props stay out of `data-wp-context` and unreachable derived getters
+    /// stay out of the generated store module.
+    pub fn prune_unused_derived(&mut self) -> BTreeSet<String> {
+        // Counting a shadowed identifier can retain an extra binding, never drop a needed one.
+        let mut used = std::mem::take(&mut self.directive_refs);
+        let mut collect = |e: &Expr| {
+            visit_deep(e, &mut |x| {
+                if let ExprKind::Ident(n) = &x.kind {
+                    used.insert(n.clone());
+                }
+            });
+        };
+        for action in &self.actions {
+            func_exprs(&action.func, &mut collect);
+        }
+        for effect in &self.watch {
+            func_exprs(&effect.func, &mut collect);
+            effect.deps.iter().flatten().for_each(&mut collect);
+        }
+        for (_, func) in &self.init {
+            func_exprs(func, &mut collect);
+        }
+        for q in self.live.iter().filter(|q| q.reactive) {
+            collect(&q.query);
+            collect(&q.enabled);
+            q.id.iter().for_each(&mut collect);
+        }
+        for mutation in &self.mutations {
+            if let Some(opt) = &mutation.optimistic {
+                func_exprs(opt, &mut collect);
+            }
+        }
+        // Walk dependencies from the emitted references. Cycles terminate on first visit.
+        let getters: BTreeMap<_, _> = self.derived.iter().map(|d| (&d.name, &d.expr)).collect();
+        let mut pending: Vec<_> = used.iter().cloned().collect();
+        while let Some(name) = pending.pop() {
+            if let Some(expr) = getters.get(&name) {
+                visit_deep(expr, &mut |x| {
+                    if let ExprKind::Ident(n) = &x.kind
+                        && used.insert(n.clone())
+                    {
+                        pending.push(n.clone());
+                    }
+                });
+            }
+        }
+        self.derived.retain(|d| used.contains(&d.name));
+        used
     }
 
     fn state_source(&self) -> Result<String> {
@@ -3004,7 +3058,13 @@ fn visit_direct_children(e: &Expr, go: &mut dyn FnMut(&Expr)) {
 /// Every expression a statement holds, including inside nested function bodies.
 fn stmt_exprs(s: &Stmt, f: &mut dyn FnMut(&Expr)) {
     match s {
-        Stmt::Decl { init: Some(e), .. } | Stmt::Expr(e) | Stmt::Return(Some(e), _) | Stmt::Throw(e) => f(e),
+        Stmt::Decl { pat, init, .. } => {
+            pattern_defaults(pat, f);
+            if let Some(e) = init {
+                f(e);
+            }
+        }
+        Stmt::Expr(e) | Stmt::Return(Some(e), _) | Stmt::Throw(e) => f(e),
         Stmt::If(c, t, e) => {
             f(c);
             t.iter().for_each(|s| stmt_exprs(s, f));
@@ -3022,7 +3082,8 @@ fn stmt_exprs(s: &Stmt, f: &mut dyn FnMut(&Expr)) {
             test.iter().chain(update).for_each(&mut *f);
             body.iter().for_each(|s| stmt_exprs(s, f));
         }
-        Stmt::ForOf { iter, body, .. } => {
+        Stmt::ForOf { pat, iter, body, .. } => {
+            pattern_defaults(pat, f);
             f(iter);
             body.iter().for_each(|s| stmt_exprs(s, f));
         }

@@ -10,6 +10,7 @@ import smallValley from "../art/valley-small.png";
 import stars from "../art/stars.png";
 import saturn from "../art/saturn.png";
 import moon from "../art/moon.png";
+import "./home.css";
 
 export const prerender = true;
 
@@ -56,16 +57,16 @@ export default function HomePage() {
         </p>
         <AgentPrompt command={scaffoldCommand} ideas={ideas} />
         <div className="launch-sky" aria-hidden="true">
-          <img className="sky-stars" src={stars} alt="" />
-          <img className="sky-saturn" src={saturn} alt="" />
-          <img className="sky-moon" src={moon} alt="" />
+          <img className="sky-stars" src={stars} alt="" decoding="async" />
+          <img className="sky-saturn" src={saturn} alt="" decoding="async" />
+          <img className="sky-moon" src={moon} alt="" decoding="async" />
           <picture>
             <source media="(max-width: 700px)" srcSet={smallPeaks} />
-            <img className="sky-peaks" src={peaks} alt="" />
+            <img className="sky-peaks" src={peaks} alt="" decoding="async" />
           </picture>
           <picture>
             <source media="(max-width: 700px)" srcSet={smallValley} />
-            <img className="sky-valley" src={valley} alt="" />
+            <img className="sky-valley" src={valley} alt="" decoding="async" />
           </picture>
         </div>
       </section>

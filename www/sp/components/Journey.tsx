@@ -198,11 +198,11 @@ export function Journey() {
       <h2 className="sp-sr-only" id="journey-title">SpacePress features</h2>
       <div className="journey-backdrop" aria-hidden="true">
         <div className="journey-sky">
-          <img className="journey-stars" src={stars} alt="" />
-          <img className="journey-moon" src={moon} alt="" />
-          <img className="journey-earth" src={earth} alt="" />
-          <img className="journey-range" src={mountains} alt="" />
-          <img className="journey-trees" src={trees} alt="" />
+          <img className="journey-stars" src={stars} alt="" loading="lazy" decoding="async" />
+          <img className="journey-moon" src={moon} alt="" loading="lazy" decoding="async" />
+          <img className="journey-earth" src={earth} alt="" loading="lazy" decoding="async" />
+          <img className="journey-range" src={mountains} alt="" loading="lazy" decoding="async" />
+          <img className="journey-trees" src={trees} alt="" loading="lazy" decoding="async" />
         </div>
       </div>
       <nav className="journey-route" id="features" aria-label="Feature chapters">
@@ -218,7 +218,7 @@ export function Journey() {
             <h3>Write React.<br />Zero client JS by default.</h3>
             <p>The form posts to a SpacePress mutation without JavaScript. Add <code>"use client"</code> to the button to update the seat count without reloading.</p>
           </div>
-          <div className="journey-scene"><img src={camp} alt="" /></div>
+          <div className="journey-scene"><img src={camp} alt="" loading="lazy" decoding="async" /></div>
         </div>
         <ComponentExample />
       </article>
@@ -230,8 +230,8 @@ export function Journey() {
               <p>{feature.copy}</p>
             </div>
             <div className="journey-scene">
-              <img src={feature.art} alt="" />
-              {feature.id === "jobs" ? <img className="journey-rocket" src={rocket} alt="" /> : null}
+              <img src={feature.art} alt="" loading="lazy" decoding="async" />
+              {feature.id === "jobs" ? <img className="journey-rocket" src={rocket} alt="" loading="lazy" decoding="async" /> : null}
             </div>
           </div>
           <sp-live className="feature-panel">
@@ -255,7 +255,7 @@ export function Journey() {
           <p><code>npm run dev</code> starts <a href="https://wordpress.studio/">WordPress Studio</a>, installs plugins and applies migrations. Save an edit to rebuild.</p>
         </div>
         <div className="journey-scene">
-          <img src={wapuu} alt="Wapuu in a SpacePress astronaut suit hugging the WordPress globe" />
+          <img src={wapuu} alt="Wapuu in a SpacePress astronaut suit hugging the WordPress globe" loading="lazy" decoding="async" />
         </div>
       </article>
     </sp-journey>

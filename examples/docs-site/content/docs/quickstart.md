@@ -39,7 +39,6 @@ export const docs = createDocsCollection();
 
 <Step title="Make the components blocks">
 ```tsx title="sp/components/docs.tsx"
-import "@spacepress/docs/docs.css";
 export * from "@spacepress/docs/blocks";
 ```
 </Step>
@@ -50,6 +49,7 @@ import { docs } from "spacepress/server/db";
 import type { PageProps } from "spacepress/app";
 import { headings, nav, pager } from "spacepress/content";
 import { DocPage } from "@spacepress/docs";
+import "@spacepress/docs/docs.css";
 
 export default async function Doc({ item, params }: PageProps<"docs/[...path]">) {
   const tree = await nav(docs, item);

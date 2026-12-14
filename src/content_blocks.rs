@@ -20,10 +20,9 @@ use crate::diag::{Diag, Span};
 use crate::types::Ty;
 use serde_json::{Map, Value, json};
 
-/// A component tag on its own line also requests its editor bundle when it is a
-/// React island. Only app source can opt a component in. Examples in code blocks
-/// and metadata are not declarations. The runtime validates the prop values.
-pub(crate) fn page_tags(program: &crate::loader::Program) -> std::collections::HashSet<&str> {
+/// Component tags on their own line in one Markdown document (ignoring front matter, HTML
+/// comments, indented code, and fenced code blocks).
+pub(crate) fn markdown_tags(text: &str) -> std::collections::HashSet<&str> {
     use std::sync::LazyLock;
     static TAG: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
@@ -32,41 +31,50 @@ pub(crate) fn page_tags(program: &crate::loader::Program) -> std::collections::H
         .unwrap()
     });
     let mut tags = std::collections::HashSet::new();
+    let mut lines = text.lines();
+    if text.starts_with("---\n") {
+        lines.next();
+        lines.find(|line| *line == "---");
+    }
+    // Like Content\Code::fence, recognize fences even immediately inside a
+    // component. CommonMark alone treats such a component as one raw HTML block.
+    let mut fence: Option<&str> = None;
+    let mut comment = false;
+    for line in lines {
+        if comment || (fence.is_none() && line.trim_start().starts_with("<!--")) {
+            comment = !line.contains("-->");
+            continue;
+        }
+        if line.starts_with("    ") {
+            continue;
+        }
+        let trimmed = line.trim_start_matches(' ');
+        if let Some(marker) = fence {
+            if trimmed.starts_with(marker) && trimmed.trim_end().trim_start_matches(&marker[..1]).is_empty() {
+                fence = None;
+            }
+        } else if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            let rest = trimmed.trim_start_matches(&trimmed[..1]);
+            if !trimmed.starts_with('`') || !rest.contains('`') {
+                fence = Some(&trimmed[..trimmed.len() - rest.len()]);
+            }
+        } else if let Some(found) = TAG.captures(line) {
+            tags.insert(found.get(1).unwrap().as_str());
+        }
+    }
+    tags
+}
+
+/// A component tag on its own line also requests its editor bundle when it is a
+/// React island. Only app source can opt a component in. Examples in code blocks
+/// and metadata are not declarations. The runtime validates the prop values.
+pub(crate) fn page_tags(program: &crate::loader::Program) -> std::collections::HashSet<&str> {
+    let mut tags = std::collections::HashSet::new();
     if program.components.is_empty() {
         return tags;
     }
     for text in program.page_sources.values() {
-        let mut lines = text.lines();
-        if text.starts_with("---\n") {
-            lines.next();
-            lines.find(|line| *line == "---");
-        }
-        // Like Content\Code::fence, recognize fences even immediately inside a
-        // component. CommonMark alone treats such a component as one raw HTML block.
-        let mut fence: Option<&str> = None;
-        let mut comment = false;
-        for line in lines {
-            if comment || (fence.is_none() && line.trim_start().starts_with("<!--")) {
-                comment = !line.contains("-->");
-                continue;
-            }
-            if line.starts_with("    ") {
-                continue;
-            }
-            let trimmed = line.trim_start_matches(' ');
-            if let Some(marker) = fence {
-                if trimmed.starts_with(marker) && trimmed.trim_end().trim_start_matches(&marker[..1]).is_empty() {
-                    fence = None;
-                }
-            } else if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-                let rest = trimmed.trim_start_matches(&trimmed[..1]);
-                if !trimmed.starts_with('`') || !rest.contains('`') {
-                    fence = Some(&trimmed[..trimmed.len() - rest.len()]);
-                }
-            } else if let Some(found) = TAG.captures(line) {
-                tags.insert(found.get(1).unwrap().as_str());
-            }
-        }
+        tags.extend(markdown_tags(text));
     }
     tags
 }
@@ -90,6 +98,10 @@ pub struct Block {
     pub children: bool,
     /// If the component is a Tier 3 React 19 island, its island namespace (`<app>/<Export>`).
     pub react_island: Option<String>,
+    /// Stylesheets imported by this block's component module, in import order.
+    pub styles: Vec<String>,
+    /// Font preloads referenced by those stylesheets.
+    pub preloads: Vec<crate::assets::FontPreload>,
 }
 
 /// `Callout` → `callout`, `CodeGroup` → `code-group`.
@@ -146,6 +158,8 @@ pub fn block(app: &str, component: &str, props: &Ty, span: Span) -> Result<Block
         required,
         children,
         react_island: None,
+        styles: Vec::new(),
+        preloads: Vec::new(),
     })
 }
 
@@ -332,8 +346,26 @@ pub fn schema_php(blocks: &[Block]) -> String {
             .as_ref()
             .map(|ns| format!(", 'reactIsland' => {}", php_str(ns)))
             .unwrap_or_default();
+        let styles = if b.styles.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ", 'styles' => [{}]",
+                b.styles.iter().map(|s| php_str(s)).collect::<Vec<_>>().join(", ")
+            )
+        };
+        let preloads = if b.preloads.is_empty() {
+            String::new()
+        } else {
+            let items: Vec<String> = b
+                .preloads
+                .iter()
+                .map(|p| format!("['file' => {}, 'type' => {}]", php_str(&p.file), php_str(p.mime)))
+                .collect();
+            format!(", 'preloads' => [{}]", items.join(", "))
+        };
         out.push_str(&format!(
-            "        {} => ['tag' => {}, 'component' => {}, 'attributes' => {}, 'fields' => {}, 'required' => {}, 'children' => {}{react_island}],\n",
+            "        {} => ['tag' => {}, 'component' => {}, 'attributes' => {}, 'fields' => {}, 'required' => {}, 'children' => {}{react_island}{styles}{preloads}],\n",
             php_str(&b.name),
             php_str(&b.tag),
             php_str(&b.component),

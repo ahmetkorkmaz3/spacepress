@@ -1,5 +1,7 @@
 import { Link, type PageProps } from "spacepress/app";
 
+export const prerender = true;
+
 export const metadata = {
   title: "Reference",
   description: "Find SpacePress APIs and working examples for WordPress pages, data, permissions, integrations and deployment.",

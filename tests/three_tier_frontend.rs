@@ -1515,3 +1515,221 @@ fn explicit_block_lists_win_and_ambiguous_page_components_need_an_owner() {
     assert_eq!(built.schema.blocks.len(), 1);
     assert_eq!(built.schema.blocks[0].component, "components/One.tsx#Card");
 }
+
+#[test]
+fn block_stylesheets_stay_off_unrelated_tsx_routes_and_attach_to_block_specs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root, "spacepress.config.ts", r#"export default { name: "site" };"#);
+    write(
+        root,
+        "sp/components/callout.css",
+        ".callout { border: 1px solid #ccc; }\n",
+    );
+    write(
+        root,
+        "sp/components/Callout.tsx",
+        r#"import "./callout.css";
+export const blocks = ["Callout"];
+export function Callout({ title }: { title: string }) {
+  return <aside className="callout">{title}</aside>;
+}
+"#,
+    );
+    write(
+        root,
+        "sp/app/page.tsx",
+        r#"export default function Home() { return <main><h1>Home</h1></main>; }
+"#,
+    );
+    write(
+        root,
+        "sp/app/guide/page.md",
+        "# Guide\n\n<Callout title=\"Heads up\" />\n",
+    );
+    let built = compile_ok(root);
+    let app = built.schema.app.as_ref().unwrap();
+    let home = app.routes.iter().find(|r| r.pattern == "/").unwrap();
+    let guide = app.routes.iter().find(|r| r.pattern == "/guide").unwrap();
+    assert!(
+        home.styles.is_empty(),
+        "unrelated TSX route should not inherit block CSS: {:?}",
+        home.styles
+    );
+    assert_eq!(
+        guide.styles.len(),
+        1,
+        "Markdown page naming <Callout> should keep its CSS: {:?}",
+        guide.styles
+    );
+    let block = built.schema.blocks.iter().find(|b| b.tag == "Callout").unwrap();
+    assert_eq!(
+        block.styles, guide.styles,
+        "block spec must carry its stylesheets for runtime attachment"
+    );
+}
+
+#[test]
+fn client_components_omit_unused_props_static_directives_and_dead_derived_getters() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    write(root, "spacepress.config.ts", r#"export default { name: "lean" };"#);
+    write(
+        root,
+        "sp/components/Counter.tsx",
+        r#""use client";
+import { useState } from "react";
+import type { ReactNode } from "spacepress/app";
+
+export function Counter({
+  initial,
+  step,
+  label,
+  prefix,
+  showBadge,
+  children,
+}: {
+  initial: number;
+  step: number;
+  label: string;
+  prefix: string;
+  showBadge: boolean;
+  children?: ReactNode;
+}) {
+  const [count, setCount] = useState(initial);
+  const staticHeading = `${label}!`;
+  const dynamicSummary = `${prefix}${count}`;
+  const inc = () => setCount(count + step);
+  return (
+    <section aria-label={label}>
+      <h2>{staticHeading}</h2>
+      {showBadge && <span className="badge">PRO</span>}
+      <button type="button" onClick={inc}>{dynamicSummary}</button>
+      <div className="slot">{children}</div>
+    </section>
+  );
+}
+"#,
+    );
+    write(
+        root,
+        "sp/app/page.tsx",
+        r#"import { Counter } from "../components/Counter";
+export default function Page() {
+  return <Counter initial={3} step={2} label="Clicks" prefix="Total: " showBadge={true}><em>Inner</em></Counter>;
+}
+"#,
+    );
+    let built = compile_ok(root);
+    let island = built.schema.islands.values().next().expect("compiled Counter island");
+    // Execute the compiled PHP page function in real PHP and inspect the rendered DOM + context JSON.
+    let runtime = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime/SpacePress/bootstrap.php");
+    let fn_file = tmp.path().join("functions.php");
+    std::fs::write(&fn_file, &built.functions_php).unwrap();
+    let page_fn = built
+        .schema
+        .app
+        .as_ref()
+        .unwrap()
+        .files
+        .values()
+        .find_map(|f| f.component.as_deref())
+        .expect("page component");
+    let php_script = format!(
+        r#"
+require {runtime:?};
+require {fn_file:?};
+$render = fn () => \SpacePressApp\{page_fn}(new \SpacePress\JsObject([]));
+$live = new DOMDocument();
+$live->loadHTML(\SpacePress\Html::child(\SpacePress\Render\Live::region('counter', $render)), LIBXML_NOERROR);
+$liveRoot = $live->getElementsByTagName('section')->item(0);
+$html = \SpacePress\Html::child($render());
+$doc = new DOMDocument();
+$doc->loadHTML('<!doctype html><meta charset="utf-8"><body>' . $html, LIBXML_NOERROR);
+$section = $doc->getElementsByTagName('section')->item(0);
+$h2 = $doc->getElementsByTagName('h2')->item(0);
+$btn = $doc->getElementsByTagName('button')->item(0);
+$templates = $doc->getElementsByTagName('template')->length;
+echo json_encode([
+  'context' => json_decode($section->getAttribute('data-wp-context'), true, 512, JSON_THROW_ON_ERROR),
+  'liveContext' => json_decode($liveRoot->getAttribute('data-wp-context'), true, 512, JSON_THROW_ON_ERROR),
+  'sectionAria' => $section->getAttribute('aria-label'),
+  'sectionBindAria' => $section->hasAttribute('data-wp-bind--aria-label'),
+  'h2Text' => $h2->textContent,
+  'h2Directive' => $h2->hasAttribute('data-wp-text'),
+  'btnText' => $btn->textContent,
+  'btnDirective' => $btn->getAttribute('data-wp-text'),
+  'templates' => $templates,
+  'badge' => $doc->getElementsByTagName('span')->item(0)?->textContent,
+  'slot' => $doc->getElementsByTagName('em')->item(0)?->textContent,
+]);
+"#,
+        runtime = runtime.to_str().unwrap(),
+        fn_file = fn_file.to_str().unwrap(),
+    );
+    let output = std::process::Command::new("php")
+        .arg("-r")
+        .arg(&php_script)
+        .output()
+        .expect("php must run");
+    assert!(
+        output.status.success(),
+        "php failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let observed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        observed["context"],
+        serde_json::json!({ "count": 3, "step": 2, "prefix": "Total: " }),
+        "only mutable state and props read on the client belong in data-wp-context: {observed}"
+    );
+    // Live compares contexts when a server-only label changes without any change to the counter.
+    assert_eq!(observed["liveContext"]["label"], "Clicks");
+    assert_eq!(observed["liveContext"]["count"], 3);
+    assert_eq!(observed["sectionAria"], "Clicks");
+    assert_eq!(observed["sectionBindAria"], false);
+    assert_eq!(observed["h2Text"], "Clicks!");
+    assert_eq!(observed["h2Directive"], false);
+    assert_eq!(observed["btnText"], "Total: 3");
+    assert_eq!(observed["btnDirective"], "state.dynamicSummary");
+    assert_eq!(observed["templates"], 0);
+    assert_eq!(observed["badge"], "PRO");
+    assert_eq!(observed["slot"], "Inner");
+    // Execute the compiled store module in Node against a minimal Interactivity store stub
+    // to verify only live derived getters exist and actions + derived state work end-to-end.
+    let store_path = tmp.path().join("store.mjs");
+    let stub = r#"
+let ctx = { count: 3, step: 2, prefix: "Total: " };
+let registered = null;
+const store = (_ns, def) => { registered = def; return def; };
+const getContext = () => ctx;
+const getElement = () => ({ ref: null });
+const getConfig = () => ({});
+const withScope = (fn) => fn;
+const withSyncEvent = (fn) => fn;
+"#;
+    let body = island
+        .source
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("import "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let harness = format!(
+        "{stub}\n{body}\nconst stateKeys = Object.keys(registered.state);\nconst before = registered.state.dynamicSummary;\nregistered.actions.inc();\nconst after = registered.state.dynamicSummary;\nconsole.log(JSON.stringify({{ stateKeys, before, after, count: ctx.count }}));\n"
+    );
+    std::fs::write(&store_path, harness).unwrap();
+    let js_out = std::process::Command::new("node")
+        .arg(&store_path)
+        .output()
+        .expect("node must run");
+    assert!(
+        js_out.status.success(),
+        "node failed: {}",
+        String::from_utf8_lossy(&js_out.stderr)
+    );
+    let js_observed: serde_json::Value = serde_json::from_slice(&js_out.stdout).unwrap();
+    assert_eq!(js_observed["stateKeys"], serde_json::json!(["dynamicSummary"]));
+    assert_eq!(js_observed["before"], "Total: 3");
+    assert_eq!(js_observed["after"], "Total: 5");
+    assert_eq!(js_observed["count"], 5);
+}

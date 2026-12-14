@@ -996,11 +996,11 @@ fn bind_canonical_routes(
     Ok(())
 }
 
-pub fn register(
+pub(super) fn register(
     program: &loader::Program,
     ev: &mut eval::Evaluator,
     ext: &mut extract::Extracted,
-    block_modules: &[usize],
+    blocks: &[super::BlockRoot],
     diagnostics: &mut Vec<Diag>,
 ) {
     if program.app.routes.is_empty() && program.app.not_found.is_none() && program.app.login.is_none() {
@@ -1298,8 +1298,9 @@ pub fn register(
         .iter()
         .filter_map(|(name, c)| c.url.clone().map(|u| (name.clone(), u)))
         .collect();
-    // A page's stylesheets: what its layouts (root first) and the page itself import, then the
-    // block components content may render on it.
+    // A page's stylesheets: what its layouts (root first) and the page itself import, plus any
+    // block components a Markdown `page.md` names statically. Dynamic content blocks attach their
+    // stylesheets at render time via `Content\Blocks`.
     // Which pages serve a kind depends on every kind's `url`, unknown when binding failed.
     if let Err(d) = prebuilt(
         program,
@@ -1311,12 +1312,24 @@ pub fn register(
     }
     let output = ext.schema.output;
     let route = |r: &app::Route| {
+        let page_blocks: Vec<usize> = program
+            .page_sources
+            .get(&r.file)
+            .map(|text| {
+                let tags = crate::content_blocks::markdown_tags(text);
+                blocks
+                    .iter()
+                    .filter(|block| tags.contains(block.tag.as_str()))
+                    .map(|block| block.module)
+                    .collect()
+            })
+            .unwrap_or_default();
         let roots: Vec<usize> = r
             .layouts
             .iter()
             .chain((r.kind == RouteKind::Page).then_some(&r.file))
             .filter_map(|f| module_of(f))
-            .chain(block_modules.iter().copied())
+            .chain(page_blocks)
             .collect();
         AppRoute {
             plan: None,

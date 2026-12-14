@@ -57,6 +57,45 @@ final class Blocks {
 	 */
 	private static array $kses_tokens = array();
 
+	/** @var list<array<string, array>> Rendered block specs by component, one set per nested page render. */
+	private static array $style_captures = array();
+
+	public static function begin_style_capture(): void {
+		self::$style_captures[] = array();
+	}
+
+	/**
+	 * Live updates replace region HTML without fetching a new document head. A later update
+	 * can introduce any registered block, but only preload fonts used in the initial render.
+	 *
+	 * @return array{list<string>, list<array{file: string, type: string}>}
+	 */
+	public static function end_style_capture( array $available ): array {
+		$blocks = array_pop( self::$style_captures );
+		$parent = array_key_last( self::$style_captures );
+		if ( null !== $parent ) {
+			self::$style_captures[ $parent ] += $blocks;
+		}
+		$fonts = array();
+		foreach ( $blocks as $spec ) {
+			foreach ( $spec['preloads'] ?? array() as $font ) {
+				$fonts[ $font['file'] ] = $font;
+			}
+		}
+		return array( self::styles( \SpacePress\Render\Live::used() ? $available : $blocks ), array_values( $fonts ) );
+	}
+
+	/** @return list<string> Stylesheets in import order, shared dependencies included once. */
+	public static function styles( array $blocks ): array {
+		$files = array();
+		foreach ( $blocks as $spec ) {
+			foreach ( $spec['styles'] ?? array() as $file ) {
+				$files[ $file ] = true;
+			}
+		}
+		return array_keys( $files );
+	}
+
 	/** @return array<string, array{tag: string, component: string, attributes: array<string, array>}> by block name */
 	public static function all(): array {
 		return Runtime::plugin()?->schema->contentBlocks() ?? array();
@@ -288,6 +327,15 @@ final class Blocks {
 
 	/** The component, called with the block's attributes as props and its rendered inner blocks as `children`. */
 	private static function render( array $spec, array $attrs, string $content ): string {
+		if ( ! empty( $spec['styles'] ) ) {
+			$capture = array_key_last( self::$style_captures );
+			if ( null === $capture ) {
+				// A theme template may render blocks outside the app page.
+				\SpacePress\Assets::enqueue( $spec['styles'], $spec['preloads'] ?? array() );
+			} else {
+				self::$style_captures[ $capture ][ $spec['component'] ] = $spec;
+			}
+		}
 		// Tier 3 React 19 island block: when Gutenberg's `save()` already serialized static SSR HTML
 		// into `post_content` (`data-sp-react-island="<namespace>"`), serve that HTML directly with
 		// zero Node in production and enqueue the frontend hydration bundle (`hydrateRoot`).

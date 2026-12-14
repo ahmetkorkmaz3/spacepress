@@ -4,7 +4,6 @@ import { MobileNav } from "../components/MobileNav";
 import { Link, type LayoutProps } from "spacepress/app";
 import wapuuLogo from "../art/wapuu-logo.webp";
 import "./site.css";
-import "./home.css";
 
 export const template = "blank";
 
