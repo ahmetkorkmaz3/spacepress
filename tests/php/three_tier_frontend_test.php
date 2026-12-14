@@ -23,6 +23,22 @@ use SpacePress\Render\Ui;
 
 // ------------------------------------------------------------------ Tier 2B: @spacepress/ui SSR
 
+// Read the values a browser sees, including character references and both quote types.
+function island_attribute( string $html, string $name ): array {
+	$doc = new DOMDocument();
+	$doc->loadHTML( '<!doctype html><meta charset="utf-8"><body>' . $html, LIBXML_NOERROR );
+	$element = $doc->getElementsByTagName( 'body' )->item( 0 )->firstChild;
+	return json_decode( $element->getAttribute( $name ), true, 512, JSON_THROW_ON_ERROR );
+}
+
+foreach ( array( 'data-wp-context', 'data-sp-props' ) as $attribute ) {
+	$payload = array( 'text' => "It's \"ready\" &quot; <tag> & café", 'items' => array( 1, 2 ) );
+	$json    = json_encode( $payload, JSON_THROW_ON_ERROR );
+	$html    = Html::child( Html::element( 'div', array( $attribute => $json ) ) );
+	eq( "$attribute preserves the complete JSON value", island_attribute( $html, $attribute ), $payload );
+	check( "$attribute is smaller than fully escaped JSON", strlen( $html ) < strlen( '<div ' . $attribute . '="' . Html::escape( $json ) . '"></div>' ) );
+}
+
 Ui::reset();
 check( 'Ui starts unused', ! Ui::used() );
 
@@ -55,7 +71,7 @@ $tabs = Html::child(
 );
 check( 'Tabs marks Ui used', Ui::used() );
 check( 'Tabs sets interactivity namespace', str_contains( $tabs, 'data-wp-interactive="spacepress/ui"' ) );
-check( 'Tabs sets default active context', str_contains( $tabs, 'data-wp-context="{&quot;active&quot;:&quot;two&quot;}"' ) );
+eq( 'Tabs sets default active context', island_attribute( $tabs, 'data-wp-context' ), array( 'active' => 'two' ) );
 check( 'Tabs marks active tab aria-selected=true', str_contains( $tabs, 'id="demo-tabs-tab-two" aria-controls="demo-tabs-panel-two" aria-selected="true" tabindex="0"' ) );
 check( 'Tabs hides inactive panel on SSR', str_contains( $tabs, 'id="demo-tabs-panel-one" aria-labelledby="demo-tabs-tab-one" data-sp-tab-panel="one" data-wp-bind--hidden="state.isTabHidden" hidden=""' ) );
 check( 'Tabs renders panel content SSR', str_contains( $tabs, '<p>Panel Two</p>' ) );
@@ -160,7 +176,7 @@ check( 'Dynamic React island records namespace', in_array( 'demo/Drawer', Island
 check( 'Dynamic React island omits data-sp-ssr', ! str_contains( $dynamic_html, 'data-sp-ssr=' ) );
 check( 'Dynamic React island preserves server children in sp-slot', str_contains( $dynamic_html, 'data-sp-has-children="1"' ) && str_contains( $dynamic_html, '<sp-slot style="display:contents"><ul><li>Server Item</li></ul></sp-slot>' ) );
 check( 'Dynamic React island emits loading policy', str_contains( $dynamic_html, 'data-sp-loading="visible"' ) );
-check( 'Dynamic React island excludes children from data-sp-props', str_contains( $dynamic_html, 'data-sp-props="{&quot;title&quot;:&quot;Nav&quot;}"' ) );
+eq( 'Dynamic React island excludes children from data-sp-props', island_attribute( $dynamic_html, 'data-sp-props' ), array( 'title' => 'Nav' ) );
 
 // With build-time renderToString SSR HTML: sets data-sp-ssr="1" and splices live PHP children into <sp-slot>.
 $ssr_template = '<aside class="drawer"><h2>Nav</h2><sp-slot style="display:contents" data-sp-slot=""></sp-slot></aside>';
@@ -209,7 +225,7 @@ $scalar_children = Html::child(
 	)
 );
 check( 'Scalar children omit data-sp-has-children and sp-slot', ! str_contains( $scalar_children, 'data-sp-has-children' ) && ! str_contains( $scalar_children, '<sp-slot' ) );
-check( 'Scalar children preserved in data-sp-props', str_contains( $scalar_children, 'data-sp-props="{&quot;children&quot;:&quot;hello&quot;}"' ) );
+eq( 'Scalar children preserved in data-sp-props', island_attribute( $scalar_children, 'data-sp-props' ), array( 'children' => 'hello' ) );
 
 // Gutenberg block render preserves Gutenberg save() SSR HTML directly with zero Node,
 // and does NOT mistake a child React island inside `$content` for the parent's own saved wrapper.

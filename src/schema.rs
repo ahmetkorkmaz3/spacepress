@@ -1445,6 +1445,8 @@ pub struct Island {
     pub actions: Vec<String>,
     /// Private file buckets uploaded to via `uploadFile(bucket, file, opts?)`.
     pub uploads: Vec<String>,
+    /// Register the typed client in the import map without preloading it.
+    pub lazy_client: bool,
     /// Static assets imported by this client component, passed via `wp_interactivity_config`.
     pub assets: std::collections::BTreeMap<String, IslandAsset>,
     /// The store keeps `useLive` reads current: the page also loads `@spacepress/live`.

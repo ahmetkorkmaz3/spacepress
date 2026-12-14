@@ -5,6 +5,7 @@
 // serves its development build), that clicks run the compiled stores, and that a CSS module's
 // classes style the element, and that
 // reactive lists and conditionals re-render from their templates. Prints JSON.
+import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { checkDeferredIslands } from "./deferred-islands.mjs";
 import { chromiumPath } from "./chromium.mjs";
@@ -212,6 +213,19 @@ try {
     me: await signedIn.evaluate(async () => (await (await import("@spacepress/client")).createClient().auth.me())?.name ?? null),
   };
   await signedIn.close();
+  // An action-only page has no live query that needs the typed client on mount.
+  const action = await browser.newPage();
+  const clientRequests = [];
+  action.on("request", (request) => {
+    if (new URL(request.url()).pathname.endsWith("/spacepress-client.js")) clientRequests.push(request.url());
+  });
+  await action.goto(new URL("action/", url).href, { waitUntil: "networkidle" });
+  assert.deepEqual(clientRequests, []);
+  assert.equal(await action.locator('[id="wp-script-module-data-@spacepress/client"]').count(), 1);
+  await action.getByRole("button").click();
+  await action.getByRole("button", { name: "♥ 141 likes" }).waitFor();
+  assert.equal(clientRequests.length, 1);
+  await action.close();
   await checkDeferredIslands(browser, url);
   const liveRequests = requests.filter((r) => decodeURIComponent(r).replace(/[?&].*$/, "").endsWith("/_live") || decodeURIComponent(r).includes("rest_route=/spacepress/v1/_live")).length;
   process.stdout.write(JSON.stringify({ abilityRuns, refused, signed, live: { before: liveBefore, loading: loadingAttr, write: write.status, after: liveAfter, polled: liveRequests > 0 }, client, before, after, hydration, output, items, seen, ref, relay, later, toggleBefore, toggleAfter, shelfSteps, kept, warnings, responses }));

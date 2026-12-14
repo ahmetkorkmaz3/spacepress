@@ -7,9 +7,27 @@
 /// that doesn't parse is returned unchanged (the build would have refused it already).
 #[cfg(feature = "minify")]
 pub fn module(source: &str) -> String {
+    minify(source, oxc_minifier::CompressOptions::safest())
+}
+
+/// Generated stores have a closed set of bindings. Drop unused helpers without
+/// changing compression assumptions for runtime modules or the public client.
+#[cfg(feature = "minify")]
+pub fn store(source: &str) -> String {
+    minify(
+        source,
+        oxc_minifier::CompressOptions {
+            unused: oxc_minifier::CompressOptionsUnused::Remove,
+            ..oxc_minifier::CompressOptions::safest()
+        },
+    )
+}
+
+#[cfg(feature = "minify")]
+fn minify(source: &str, compress: oxc_minifier::CompressOptions) -> String {
     use oxc_allocator::Allocator;
     use oxc_codegen::{Codegen, CodegenOptions};
-    use oxc_minifier::{CompressOptions, MangleOptions, Minifier, MinifierOptions};
+    use oxc_minifier::{MangleOptions, Minifier, MinifierOptions};
     use oxc_parser::Parser;
     use oxc_span::SourceType;
     let allocator = Allocator::default();
@@ -23,7 +41,7 @@ pub fn module(source: &str) -> String {
             keep_names: oxc_minifier::MangleOptionsKeepNames::all_true(),
             ..MangleOptions::default()
         }),
-        compress: Some(CompressOptions::safest()),
+        compress: Some(compress),
         ..MinifierOptions::default()
     };
     let minified = Minifier::new(options).minify(&allocator, &mut program);
@@ -40,8 +58,19 @@ pub fn module(source: &str) -> String {
     source.to_string()
 }
 
+#[cfg(not(feature = "minify"))]
+pub use module as store;
+
 #[cfg(all(test, feature = "minify"))]
 mod tests {
+    #[test]
+    fn generated_stores_drop_unused_bindings() {
+        let source = r#"import { store, getContext, withScope, withSyncEvent } from "@wordpress/interactivity";
+            const unused = () => withScope(() => getContext());
+            store("test/button", { actions: { click() { getContext().count++; } } });"#;
+        assert!(super::store(source).len() < super::module(source).len());
+    }
+
     #[test]
     fn a_module_keeps_its_exports_and_names_and_loses_its_spaces() {
         let source = "// a comment\nimport { a } from \"x\";\nexport class SpacePressError extends Error {\n  constructor(message) {\n    super(message);\n    this.name = \"SpacePressError\";\n  }\n}\nexport function call(longName) {\n  const another = longName + a;\n  return another;\n}\n";

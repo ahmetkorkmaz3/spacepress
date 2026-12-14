@@ -685,6 +685,20 @@ final class Html {
 					continue;
 				}
 			}
+			// JSON uses double quotes for every key and string. Single-quote the
+			// hydration payload so those bytes survive without an entity per quote.
+			if ( ( 'data-wp-context' === $name || 'data-sp-props' === $name ) && is_string( $value ) ) {
+				$out .= ' ' . $name . "='" . strtr(
+					$value,
+					array(
+						'&' => '&amp;',
+						'<' => '&lt;',
+						'>' => '&gt;',
+						"'" => '&#x27;',
+					)
+				) . "'";
+				continue;
+			}
 			$out .= $custom ? self::custom_attribute( $name, $value ) : self::attribute( $name, $value, $tag );
 		}
 		return $out;

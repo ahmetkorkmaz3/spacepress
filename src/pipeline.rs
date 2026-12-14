@@ -527,7 +527,7 @@ pub(crate) fn build_with_options(
             .to_ascii_lowercase();
         let (shipped, file) = if options.emit {
             // Named by the bytes the app plugin serves, which are immutable under that name.
-            let shipped = crate::minify::module(&source);
+            let shipped = crate::minify::store(&source);
             let file = format!("{stem}.{}.js", digest(&shipped));
             (shipped, file)
         } else {
@@ -536,7 +536,7 @@ pub(crate) fn build_with_options(
         let entry = match analysis.deferred_entry(&format!("@spacepress/islands/{file}")) {
             Ok(entry) => entry.map(|source| {
                 if options.emit {
-                    let js = crate::minify::module(&source);
+                    let js = crate::minify::store(&source);
                     (format!("{stem}-entry.{}.js", digest(&js)), js)
                 } else {
                     (format!("{stem}-entry.js"), String::new())
@@ -555,6 +555,7 @@ pub(crate) fn build_with_options(
                 source,
                 shipped,
                 actions: analysis.server_actions.iter().cloned().collect(),
+                lazy_client: analysis.lazy_client(),
                 uploads: analysis.file_uploads.iter().cloned().collect(),
                 assets: analysis.assets.clone(),
                 live: !analysis.live.is_empty(),

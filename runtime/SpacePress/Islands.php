@@ -486,7 +486,13 @@ final class Islands {
 			// action's Ability (`client.actions.<name>()`) with the nonce the page prints for it.
 			$viaClient = ( $island['client'] ?? false ) === true; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			if ( $viaClient && self::registerClient() ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				$deps[] = self::CLIENT;
+				// Dynamic dependencies still get an import map entry and module data.
+				$deps[] = ( $island['lazyClient'] ?? false )
+					? array(
+						'id'     => self::CLIENT,
+						'import' => 'dynamic',
+					)
+					: self::CLIENT;
 				self::useClient();
 			}
 			$file = $island['file'];

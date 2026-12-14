@@ -654,6 +654,8 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
                 if island.live { ", 'live' => true" } else { "" },
                 if island.actions.is_empty() && island.uploads.is_empty() {
                     ""
+                } else if island.lazy_client {
+                    ", 'client' => true, 'lazyClient' => true"
                 } else {
                     ", 'client' => true"
                 }
