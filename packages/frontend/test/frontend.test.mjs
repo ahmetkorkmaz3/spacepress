@@ -58,6 +58,30 @@ test('builds browser entries and native Tailwind utilities with route-level asse
   assert.equal(second.other.scripts[0], first.other.scripts[0]);
 });
 
+test('preloads shared static imports for each entry and leaves dynamic imports on demand', async (t) => {
+  const root = await fixture(t);
+  const file = (name, content) => writeFile(path.join(root, 'browser', name), content);
+  await file('shared.ts', 'export const label = document.title;');
+  await file('lazy.ts', 'document.title = "lazy";');
+  await file('main.ts', 'import { label } from "./shared"; document.title = label + " main"; onclick = () => import("./lazy");');
+  await file('other.ts', 'import { label } from "./shared"; document.title = label + " other";');
+  const { main, other } = await buildFrontend({ root, entries: { main: 'browser/main.ts', other: 'browser/other.ts' } });
+  const emitted = await readdir(path.join(root, 'public/spacepress-assets/assets'));
+  const asset = (name) => {
+    const files = emitted.filter((file) => file.startsWith(name + '-') && file.endsWith('.js'));
+    assert.equal(files.length, 1, JSON.stringify(emitted));
+    return '/spacepress-assets/assets/' + files[0];
+  };
+  const shared = asset('shared');
+  const lazy = asset('lazy');
+  for (const [name, entry] of Object.entries({ main, other })) {
+    const urls = entry.links.filter(({ rel }) => rel === 'modulepreload').map(({ href }) => href);
+    assert.equal(urls[0], asset(name));
+    assert.deepEqual(urls.slice(1), [shared]);
+    assert.ok(!urls.includes(lazy));
+  }
+});
+
 test('a build stopped before it cleaned up does not block the next one', async (t) => {
   const root = await fixture(t);
   await writeFile(path.join(root, 'browser/index.ts'), 'document.title = "after";');
