@@ -3,6 +3,8 @@ import { Cmd, Sandbox } from "../../components/Code";
 import { PageActions } from "../../components/PageActions";
 import { scaffoldCommand, starterMutation } from "../../data/scaffold";
 
+export const prerender = true;
+
 export const metadata = {
   title: "Quick Start",
   description: "Start a local WordPress site, change a form handler in TypeScript and inspect the PHP that SpacePress generates.",
@@ -35,7 +37,7 @@ export default function QuickStartPage() {
             <h2>Change the greeting</h2>
           </div>
           <p>The form in <code>sp/app/page.tsx</code> calls <code>greet</code> on the server. Replace <code>Hello</code> with <code>Welcome</code> below to see the generated PHP change.</p>
-          <Sandbox eager title="Greeting" defaultTab="functions.php" presets={[
+          <Sandbox title="Greeting" defaultTab="functions.php" presets={[
             { label: "Greeting", file: "sp/server.ts", code: starterMutation },
           ]} />
           <p>Make the same edit in your local <code>sp/server.ts</code>. Save, wait for the rebuild and submit the form again.</p>

@@ -25,6 +25,11 @@ async function open(t, path, options = {}) {
   return page;
 }
 
+async function widgetRequests(page) {
+  return (await page.requests()).map((request) => new URL(request.url()).pathname.split("/").pop())
+    .filter((name) => /^(?:interactive.*\.js|compiler\.wasm|preview-worker\.js|play-data.*\.(?:js|json))$/.test(name));
+}
+
 const sandbox = "sp-sandbox[default-tab='migration.sql']";
 
 test("handbook shows its contents and highlights the inline examples", async (t) => {
@@ -47,8 +52,9 @@ test("handbook shows its contents and highlights the inline examples", async (t)
 
 test("the quick start and handbook examples compile as displayed", async (t) => {
   for (const path of ["/quick-start/", "/handbook/"]) {
-    const page = await open(t, path);
+    const page = await open(t, path, { viewport: { width: 390, height: 500 } });
     const sandboxes = page.locator("sp-sandbox");
+    if (path === "/quick-start/") assert.deepEqual(await widgetRequests(page), []);
     assert.ok(await sandboxes.count() > 0, path);
     for (const widget of await sandboxes.all()) {
       await widget.scrollIntoViewIfNeeded();
@@ -384,9 +390,13 @@ test("the feature tour previews permissions, cart totals, scheduling and a publi
   await page.getByRole("button", { name: "Toggle navigation" }).click();
   const features = page.getByRole("link", { name: "Features", exact: true });
   assert.equal(await features.getAttribute("aria-current"), null);
+  assert.deepEqual(await widgetRequests(page), []);
   await features.click();
   await page.waitForURL("**/#features");
   const tour = page.getByRole("region", { name: "SpacePress features" });
+  await tour.locator("#react sp-live").scrollIntoViewIfNeeded();
+  await tour.locator("#react sp-code.sp-drawn:visible").waitFor();
+  assert.match((await widgetRequests(page)).join(","), /^interactive-[0-9a-f]{16}\.js$/);
   const heights = () => tour.getByRole("article").evaluateAll((els) => els.map((el) => el.offsetHeight));
   const initial = await heights();
   const visibleCode = tour.locator("sp-code:visible");
@@ -421,9 +431,14 @@ test("the feature tour previews permissions, cart totals, scheduling and a publi
   await tour.getByRole("combobox").selectOption("60");
   await tour.getByText("7:00 PM").waitFor();
   const api = tour.locator(".demo-api");
+  const path = "/wp-json/spacepress/v1/posts?limit=3";
+  const endpoint = "**" + path;
+  const requests = async () => (await page.requests()).filter((r) => r.url().endsWith(path));
+  assert.equal((await requests()).length, 0);
+  await api.scrollIntoViewIfNeeded();
   await api.getByText("200", { exact: true }).waitFor();
+  assert.equal((await requests()).length, 1);
   const firstResult = JSON.parse(await api.locator("pre").textContent());
-  const endpoint = "**/wp-json/spacepress/v1/posts?limit=3";
   const send = api.getByRole("button", { name: "Send request" });
   await page.route(endpoint, (route) => route.fulfill({ status: 503 }), { times: 1 });
   await send.click();
@@ -448,6 +463,7 @@ test("the feature tour previews permissions, cart totals, scheduling and a publi
 test("editing the tour compiles locally, updates the previews and recovers from errors", async (t) => {
   const page = await open(t, "/#publishing", { reducedMotion: "reduce" });
   const cms = page.locator("#publishing sp-live");
+  await cms.getByRole("textbox").waitFor();
   const note = cms.locator(".demo-private");
   const height = await cms.evaluate(el => el.offsetHeight);
   const replace = async (name, from, to) => {
@@ -486,6 +502,7 @@ test("editing the tour compiles locally, updates the previews and recovers from 
 test("edits to the form, client button and mutation run together without posting", async (t) => {
   const page = await open(t, "/#react", { reducedMotion: "reduce" });
   const chapter = page.locator("#react");
+  await chapter.getByRole("textbox").waitFor();
   const requests = [];
   page.on("request", r => { if (r.method() === "POST") requests.push(r.url()); });
   for (const [tab, before, after] of [
@@ -576,6 +593,7 @@ test("the RSVP form and client button share one mutation across source views", a
 
 test("visitors can correct a query in the browser compiler", async (t) => {
   const page = await open(t, "/", { viewport: { width: 390, height: 844 } });
+  await page.locator(sandbox).scrollIntoViewIfNeeded();
   const editorTop = () => page.locator(".try-check .sp-sb-grid").evaluate((el) => el.offsetTop);
   const initialTop = await editorTop();
   await page.getByRole("button", { name: "Missing field" }).click();
@@ -663,7 +681,13 @@ test("reference navigation opens synced Markdown and its code examples", async (
   assert.ok(reference && header && Math.abs(reference.y - (header.y + header.height)) <= 1);
   assert.ok(await page.getByRole("navigation", { name: "Reference", exact: true }).locator("a").count() > 1);
   assert.ok(await page.getByRole("navigation", { name: "On this page" }).locator("a").count() > 0);
-  await page.locator(".sd-prose sp-code.sp-drawn").first().waitFor();
+  const snippet = page.locator(".sd-prose figure.wp-block-code").filter({ hasText: 'extend("posts"' }).first();
+  await snippet.getByRole("button", { name: "Copy", exact: true }).click();
+  await snippet.getByRole("button", { name: "Copied" }).waitFor();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  assert.match(copied, /import \{ extend \} from "spacepress"/);
+  assert.equal(copied, (await snippet.locator("code").textContent()).trimEnd());
+  assert.deepEqual(await widgetRequests(page), []);
   assert.ok(await page.getByRole("navigation", { name: "Breadcrumbs" }).getByRole("link", { name: "Core Framework" }).count());
   assert.ok(await page.getByRole("navigation", { name: "Previous and next pages" }).locator("a").count());
 
@@ -691,19 +715,18 @@ test("reference navigation opens synced Markdown and its code examples", async (
   await page.waitForFunction(async (value) => await navigator.clipboard.readText() === value, anchorUrl);
 });
 
-test("reference pages reached by navigation draw their own code and close the page menu", async (t) => {
+test("reference navigation keeps server-rendered code and loads the editor only on entering Playground", async (t) => {
   const page = await open(t, "/docs/core/pages-and-islands/", { viewport: { width: 1400, height: 900 } });
-  // What each code block shows: its highlighted code, or "" when nothing was drawn into it.
-  const shown = () => page.evaluate(() => [...document.querySelectorAll(".sd-prose sp-code")].map((node) =>
-    (node.querySelector("diffs-container")?.shadowRoot?.querySelector("pre")?.textContent ?? "").replace(/\s+/g, " ").trim()));
-  const served = async (path) => [...(await (await fetch(base + path)).text()).matchAll(/<pre[^>]*>/g)].length;
-  // The page at `path` is in once its title is, with as many blocks drawn as it serves.
+  const shown = () => page.locator(".sd-prose pre code").allTextContents();
   const arrived = async (path) => {
     await page.waitForURL(`**${path}`);
-    const title = (await (await fetch(base + path)).text()).match(/<h1>([^<]*)<\/h1>/)[1].replace(/&amp;/g, "&");
+    const html = await (await fetch(base + path)).text();
+    const title = html.match(/<h1>([^<]*)<\/h1>/)[1].replace(/&amp;/g, "&");
+    const count = [...html.matchAll(/<pre[^>]*>/g)].length;
+    assert.ok(count > 0);
     await page.waitForFunction(([heading, count]) => document.querySelector("h1")?.textContent === heading &&
-      [...document.querySelectorAll(".sd-prose sp-code")].filter((n) => n.querySelector("diffs-container")?.shadowRoot?.querySelector("pre")).length === count,
-      [title, await served(path)]);
+      document.querySelectorAll(".sd-prose pre code").length === count &&
+      document.querySelectorAll(".sd-prose .sd-copy-code").length === count, [title, count]);
   };
   const visit = async (path) => {
     await page.locator(`.sd-desktop-nav a[href$="${path}"]`).click();
@@ -718,11 +741,26 @@ test("reference pages reached by navigation draw their own code and close the pa
   await page.getByLabel("More page actions").click();
   const other = await visit("/docs/core/actions-jobs-routes/");
   assert.notDeepEqual(other, first);
-  // Back to a page the router has shown before: the same code as on the first load, drawn again.
+  // Back to a page the router has shown before, with the same code as on the first load.
   assert.deepEqual(await visit("/docs/core/pages-and-islands/"), first);
   await page.goBack();
   await arrived("/docs/core/actions-jobs-routes/");
   assert.deepEqual(await shown(), other);
+  assert.deepEqual(await widgetRequests(page), []);
+  const origin = await page.evaluate(() => performance.timeOrigin);
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Playground" }).click();
+  await page.locator("sp-play[data-ready]").waitFor();
+  assert.equal(await page.evaluate(() => performance.timeOrigin), origin);
+  assert.equal((await widgetRequests(page)).filter((name) => /^interactive-[0-9a-f]{16}\.js$/.test(name)).length, 1);
+});
+
+test("Playground offers a reload if the editor bundle is no longer available", async (t) => {
+  const page = await open(t, "/docs/");
+  await page.route("**/interactive-*.js", route => route.fulfill({ status: 404 }), { times: 1 });
+  await page.goto(base + "/play/?example=tasks");
+  await page.getByRole("alert").getByRole("button", { name: "Reload page" }).click();
+  await page.locator("sp-play[data-ready]").waitFor();
+  assert.equal(await page.getByLabel("Example", { exact: true }).inputValue(), "tasks");
 });
 
 async function tasks(t) {
@@ -802,6 +840,10 @@ test("seeded examples match the JSON API and open in the playground", async (t) 
   assert.equal(await cards.first().getByRole("link", { name: /Source/ }).getAttribute("href"), examples[0].githubUrl);
   await cards.first().getByRole("link", { name: /Open in Playground/ }).click();
   await page.locator("sp-play[data-ready]").waitFor();
+  const catalogs = await page.evaluate(() => performance.getEntriesByType("resource")
+    .map(entry => new URL(entry.name).pathname.split("/").pop()).filter(name => name.startsWith("play-data")));
+  assert.equal(catalogs.length, 1);
+  assert.match(catalogs[0], /^play-data-[a-f0-9]{16}\.js$/);
   const picker = page.getByLabel("Example", { exact: true });
   assert.equal(await picker.inputValue(), "website");
   const options = await picker.locator("option").evaluateAll((items) => items.map((item) => item.value));
@@ -831,6 +873,7 @@ test("the website opens in Playground with the original astronaut artwork", asyn
 
 test("the text-only Playground catalog still launches the site across a release change", async (t) => {
   const page = await open(t, "/");
+  await page.route("**/play-data-*.js", route => route.fulfill({ status: 404 }));
   await page.route("**/play-data-v2.json", route => route.fulfill({ status: 404 }));
   await page.route("https://playground.wordpress.net/**", route => route.fulfill({ contentType: "text/html", body: "" }));
   const legacy = page.waitForResponse("**/play-data.json");

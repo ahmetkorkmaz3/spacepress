@@ -2,6 +2,8 @@ import { Link } from "spacepress/app";
 import { PageActions } from "../../components/PageActions";
 import { releases } from "../../data/changelog";
 
+export const prerender = true;
+
 export const metadata = {
   title: "Changelog",
   description: "SpacePress release notes with upgrade steps and examples for developers, editors and hosts.",

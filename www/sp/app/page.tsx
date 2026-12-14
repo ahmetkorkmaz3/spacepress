@@ -11,6 +11,8 @@ import stars from "../art/stars.png";
 import saturn from "../art/saturn.png";
 import moon from "../art/moon.png";
 
+export const prerender = true;
+
 export const metadata = {
   title: "Build WordPress apps in TypeScript",
   description: "Build full-stack apps, content sites and online stores on WordPress with the SpacePress toolkit. Start with one prompt and preview locally in WordPress Studio.",
