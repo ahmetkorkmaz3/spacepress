@@ -42,7 +42,8 @@ const nearby = typeof IntersectionObserver === "undefined" ? null : new Intersec
 const widgets = "sp-play, sp-sandbox, sp-live, sp-example, sp-diff, sp-tree, sp-code:not(.sp-cmd-code, sp-live sp-code), .sp-prose pre";
 function watchWidget(widget) {
   if (warning) showWarning();
-  else if (!nearby || widget.matches("sp-play")) loadWidgets();
+  // The Playground page starts open. The handbook embeds a closed example far below the fold.
+  else if (!nearby || widget.matches("sp-play[data-open], sp-play[open]")) loadWidgets();
   else if (!loading) nearby.observe(widget);
 }
 
