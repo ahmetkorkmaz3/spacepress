@@ -189,10 +189,13 @@ async function entryMetadata(manifest, name, source, output, directory = assetDi
   if (!entry?.isEntry) throw new Error(`Vite did not emit the "${name}" entry (${source}).`);
   const url = (file) => `/${directory}/${file}`;
   const visited = new Set();
+  const modules = new Set();
   const styles = new Set();
   function visit(chunk) {
     if (visited.has(chunk)) return;
     visited.add(chunk);
+    // Keep the entry first. Only static dependencies are needed on this navigation.
+    if (chunk.file.endsWith('.js')) modules.add(chunk.file);
     for (const dependency of chunk.imports ?? []) visit(manifest[dependency]);
     for (const style of chunk.css ?? []) styles.add(style);
   }
@@ -205,7 +208,7 @@ async function entryMetadata(manifest, name, source, output, directory = assetDi
   // WordPress versions the launcher. Every import of the Vite entry uses its bare hashed URL.
   const launcher = `entrypoints/${path.posix.basename(entry.file)}`;
   await writeFile(path.join(output, launcher), `import ${JSON.stringify(`../${entry.file}`)};\n`);
-  links.push({ rel: 'modulepreload', href: url(entry.file) });
+  for (const file of modules) links.push({ rel: 'modulepreload', href: url(file) });
   return { scripts: [url(launcher)], links };
 }
 

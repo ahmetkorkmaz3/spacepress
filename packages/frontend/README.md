@@ -180,9 +180,10 @@ export default defineConfig({
 });
 ```
 
-A CSS entry emits stylesheet metadata. A JavaScript entry emits a launcher, a
-preload for the hashed module, and the styles reachable through static imports. Vite splits shared imports and
-loads dynamic chunks as needed. Each page can select entries in its
+A CSS entry emits stylesheet metadata. A JavaScript entry emits a launcher,
+module preloads for the hashed entry and its static JavaScript dependencies,
+and the styles reachable through static imports. Dynamic imports still load
+on demand. Each page can select entries in its
 `metadata`. A layout's entries load on every page it wraps.
 
 Native server components compile to PHP. React components run when the
