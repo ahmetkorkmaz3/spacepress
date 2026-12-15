@@ -817,10 +817,14 @@ final class Staged {
 		$state = self::state( $posts, $spec, $collection, $id, $rid );
 		// Whatever is staged, a caller the rule doesn't cover gets the same 404, even from a rule
 		// that throws on the staged data.
-		$permits = static function ( ?array $data ) use ( $db, $collection, $id, $viewer ): bool {
+		$permits = static function ( ?array $data ) use ( $db, $collection, $id, $viewer, $locked_revision ): bool {
 			try {
 				return $db->permits( $collection, 'update', $id, $viewer, $data );
-			} catch ( \Throwable ) {
+			} catch ( \Throwable $error ) {
+				// Cron can retry a blocked rule without disclosing the item to a caller.
+				if ( null !== $locked_revision && $error instanceof DbError && $error->is_lock_conflict() ) {
+					throw $error;
+				}
 				return false;
 			}
 		};

@@ -104,6 +104,9 @@ $functions = file_get_contents( dirname( __DIR__ ) . '/fixtures/blog/functions.p
 function riddles__access__update(\SpacePress\JsObject $ctx)
 {
     $data = \SpacePress\Js::prop($ctx, 'data');
+    if ($data !== null && \SpacePress\Js::prop($data, 'bio') === 'Scheduled' && doing_action('publish_future_post')) {
+        throw new \SpacePress\Wp\DbError('Lock timeout checking the update rule', 1205);
+    }
     if ($data !== null && \SpacePress\Js::prop($data, 'bio') === 'boom') {
         throw new \RuntimeException('the rule could not read this data');
     }
@@ -120,6 +123,9 @@ function posts__afterUpdate(\SpacePress\JsObject $ctx)
     $user = \SpacePress\Js::prop($ctx, 'user');
     \SpacePress\db()->insert('comments', ['postId' => $row->p['id'], 'name' => 'afterUpdate',
         'body' => $previous->p['title'] . ' -> ' . $row->p['title'] . ' by ' . ($user === null ? 'nobody' : \SpacePress\Js::prop($user, 'name'))]);
+    if (isset($GLOBALS['staged_update_errno'])) {
+        throw new \SpacePress\Wp\DbError('Database failure during promotion', $GLOBALS['staged_update_errno']);
+    }
 }
 PHP;
 $site      = wpSite(
@@ -692,14 +698,11 @@ $retry = wp_next_scheduled( 'publish_future_post', array( $due['id'] ) );
 eq( 'the retry is queued for the same unpromoted revision', array( is_int( $retry ), $staged_posts( $pid ) ), array( true, array( $due['id'] ) ) );
 // A database failure inside the promotion must roll the update back before the next attempt.
 $fail_update = static function ( int $errno ) use ( $dispatch, $pid ): array {
-	$fail = static function () use ( $errno ): void {
-		throw new DbError( 'Database failure during promotion', $errno );
-	};
-	add_action( 'rest_insert_sp_posts', $fail );
+	$GLOBALS['staged_update_errno'] = $errno;
 	try {
 		$dispatch();
 	} finally {
-		remove_action( 'rest_insert_sp_posts', $fail );
+		unset( $GLOBALS['staged_update_errno'] );
 	}
 	return api( 'GET', "/posts/$pid/staged", as: 'ed' )[1];
 };
@@ -1485,6 +1488,17 @@ isProblem( 'a data-dependent update rule still checks the schedule token', api( 
 isProblem( '… and the promote token', api( 'POST', "$path/promote", $stale, 'ed' ), 409, 'stale_revision', '/_rev' );
 isProblem( '… and the discard token', api( 'DELETE', $path, as: 'ed', query: $stale ), 409, 'stale_revision', '/_rev' );
 eq( 'the current review still promotes the latest bio', api( 'POST', "$path/promote", array( '_rev' => $changed['_rev'] ), 'ed' )[1]['bio'] ?? null, 'Second' );
+
+// A timeout evaluating the scheduler's update rule is not a permanent denial.
+api( 'PATCH', $path, array( 'bio' => 'Scheduled' ), 'ed' );
+[, $pending_rule] = api( 'POST', "$path/promote", array( 'at' => $at ), 'ed' );
+$rule_args = array( $pending_rule['id'] );
+wp_unschedule_event( strtotime( $at ), 'publish_future_post', $rule_args );
+putenv( 'SP_NOW=' . gmdate( 'Y-m-d\TH:i:s.000\Z', strtotime( $at ) + 1 ) );
+do_action( 'publish_future_post', $pending_rule['id'] );
+putenv( 'SP_NOW' );
+[, $pending_rule] = api( 'GET', $path, as: 'ed' );
+eq( 'cron retries a lock conflict in the access rule', array( $pending_rule['promoteAt'], $pending_rule['error'] ?? null, is_int( wp_next_scheduled( 'publish_future_post', $rule_args ) ) ), array( $at, null, true ) );
 
 // 5. A promote fires the REST hooks an API update fires.
 $rest_seen = array();
