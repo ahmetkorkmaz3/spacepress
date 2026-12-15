@@ -522,6 +522,33 @@ final class Html {
 	}
 
 	/**
+	 * Use small candidates only when the image has a slot to fit. Otherwise browsers
+	 * assume 100vw and an icon's extra markup would usually select the original.
+	 *
+	 * @param array<string, mixed> $attributes
+	 * @param array{width: int, variants?: array<int, string>} $meta
+	 */
+	private static function image_candidates( array &$attributes, array $meta ): void {
+		// A static srcset would override later changes to a bound src.
+		if ( empty( $meta['variants'] ) || array_key_exists( 'data-wp-bind--src', $attributes ) || array_key_exists( 'srcSet', $attributes ) || array_key_exists( 'srcset', $attributes ) ) {
+			return;
+		}
+		if ( $meta['width'] <= 480 && ! array_key_exists( 'sizes', $attributes ) ) {
+			$slot = $attributes['width'] ?? null;
+			if ( array_key_exists( 'data-wp-bind--width', $attributes ) || ! is_numeric( $slot ) || (int) $slot < 1 || (int) $slot > array_key_last( $meta['variants'] ) ) {
+				return;
+			}
+			$attributes['sizes'] = (int) $slot . 'px';
+		}
+		$candidates = array();
+		foreach ( $meta['variants'] as $width => $file ) {
+			$candidates[] = Assets::url( $file ) . ' ' . $width . 'w';
+		}
+		$candidates[]         = $attributes['src'] . ' ' . $meta['width'] . 'w';
+		$attributes['srcSet'] = implode( ', ', $candidates );
+	}
+
+	/**
 	 * An intrinsic element: `$attributes` are the props in source order (spreads already applied
 	 * by the caller), `$children` the rendered children. Tags with React's own rules (input,
 	 * textarea, select, option, pre) are handled here; anything React would hoist or preload
@@ -622,14 +649,7 @@ final class Html {
 					$attributes['width']  = $meta['width'];
 					$attributes['height'] = $meta['height'];
 				}
-				if ( ! empty( $meta['variants'] ) && ! array_key_exists( 'srcSet', $attributes ) && ! array_key_exists( 'srcset', $attributes ) ) {
-					$candidates = array();
-					foreach ( $meta['variants'] as $width => $file ) {
-						$candidates[] = Assets::url( $file ) . ' ' . $width . 'w';
-					}
-					$candidates[]         = $src . ' ' . $meta['width'] . 'w';
-					$attributes['srcSet'] = implode( ', ', $candidates );
-				}
+				self::image_candidates( $attributes, $meta );
 			}
 			$fp = $attributes['fetchPriority'] ?? $attributes['fetchpriority'] ?? null;
 			if ( is_string( $fp ) && strtolower( $fp ) === 'high' ) {

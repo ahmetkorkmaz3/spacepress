@@ -51,11 +51,36 @@ fn has_transparency(source: &DynamicImage) -> bool {
     }
 }
 
+/// Filter color weighted by opacity so invisible pixels cannot darken the edge of a logo.
+/// The float buffer is limited to small inputs, and WebP receives straight alpha again.
+#[cfg(feature = "responsive-images")]
+fn resize_transparent(source: &DynamicImage, width: u32, height: u32) -> DynamicImage {
+    let mut pixels = source.to_rgba32f();
+    for pixel in pixels.pixels_mut() {
+        let alpha = pixel[3];
+        for channel in &mut pixel.0[..3] {
+            *channel *= alpha;
+        }
+    }
+    let mut resized = image::imageops::resize(&pixels, width, height, FilterType::Triangle);
+    for pixel in resized.pixels_mut() {
+        let alpha = pixel[3];
+        if alpha > 0.0 {
+            for channel in &mut pixel.0[..3] {
+                *channel /= alpha;
+            }
+        }
+    }
+    DynamicImage::ImageRgba8(DynamicImage::ImageRgba32F(resized).into_rgba8())
+}
+
 #[cfg(feature = "responsive-images")]
 pub(crate) fn generate(file: &str, bytes: &[u8], meta: &ImageMeta) -> Option<Vec<Variant>> {
     // Never upscale. Bound decoded memory even if a small compressed input describes a huge bitmap.
     let pixels = u64::from(meta.width) * u64::from(meta.height);
-    if meta.width <= 480 || pixels > 24_000_000 {
+    let small = meta.width <= 480;
+    // Small display slots rarely justify extra URLs for tiny files or tall, narrow strips.
+    if pixels > 24_000_000 || (small && (meta.width <= 48 || meta.height > 480 || bytes.len() < 1024)) {
         return None;
     }
     let input = Cursor::new(bytes);
@@ -90,20 +115,27 @@ pub(crate) fn generate(file: &str, bytes: &[u8], meta: &ImageMeta) -> Option<Vec
         return None;
     }
     let source = DynamicImage::from_decoder(decoder).ok()?;
-    // Resizing filters assume premultiplied alpha; straight-alpha PNG and WebP would grow dark
-    // edges around transparent pixels. Keep the original for any image with real transparency.
-    if has_transparency(&source) {
+    let transparent = has_transparency(&source);
+    if transparent && !small {
         return None;
     }
     let stem = file.rsplit_once('.')?.0;
     let is_jpeg = meta.format == "jpeg";
     let mut variants = Vec::new();
-    // Progressive downscale (1600 -> 960 -> 480) avoids resampling from full resolution three times.
+    let widths: &[u32] = if small { &[80, 48] } else { &[1600, 960, 480] };
     let mut current = source;
-    for width in [1600, 960, 480].into_iter().filter(|w| *w < meta.width) {
+    let mut limit = bytes.len();
+    for &width in widths {
+        if width >= meta.width {
+            continue;
+        }
         let height = ((u64::from(meta.height) * u64::from(width) + u64::from(meta.width) / 2) / u64::from(meta.width))
             .max(1) as u32;
-        let resized = current.resize_exact(width, height, FilterType::Triangle);
+        let resized = if transparent {
+            resize_transparent(&current, width, height)
+        } else {
+            current.resize_exact(width, height, FilterType::Triangle)
+        };
         let mut encoded = Vec::new();
         let ext = if is_jpeg {
             resized
@@ -116,8 +148,15 @@ pub(crate) fn generate(file: &str, bytes: &[u8], meta: &ImageMeta) -> Option<Vec
                 .ok()?;
             "webp"
         };
-        current = resized;
-        if encoded.len() < bytes.len() {
+        // Downscale large images progressively. For small icons preserve detail by always
+        // sampling the original, and leave room for the srcset markup in the byte savings.
+        if !small {
+            current = resized;
+        }
+        if encoded.len() < limit && (!small || limit - encoded.len() >= 512) {
+            if small {
+                limit = encoded.len();
+            }
             variants.push(Variant {
                 width,
                 file: format!("{stem}-{width}-{}.{ext}", hash(&encoded)),
@@ -165,6 +204,41 @@ mod tests {
     fn transparent_images_keep_only_the_original() {
         let bytes = png(1200, 40, |x| if x % 2 == 0 { 0 } else { 255 });
         assert!(generate("a.png", &bytes, &meta(1200, 40)).is_none());
+    }
+
+    #[test]
+    fn small_webp_preserves_edge_color_and_only_ships_useful_candidates() {
+        // Transparent black next to a red shape with a textured interior. Straight-alpha
+        // downsampling would blend black into the partially covered pixels at the boundary.
+        let source = image::RgbaImage::from_fn(192, 96, |x, y| match x {
+            0..=45 => image::Rgba([0, 0, 0, 0]),
+            46..=70 => image::Rgba([255, 0, 0, 255]),
+            _ => image::Rgba([(x * y) as u8, (x ^ y) as u8, (x + 23 * y) as u8, 255]),
+        });
+        let mut bytes = Vec::new();
+        source
+            .write_with_encoder(WebPEncoder::new_lossless(&mut bytes))
+            .unwrap();
+        let info = super::super::probe_image("webp", &bytes).unwrap();
+        let variants = generate("icon.webp", &bytes, &info).unwrap();
+        assert_eq!(variants.iter().map(|v| v.width).collect::<Vec<_>>(), [48, 80]);
+        let mut larger = bytes.len();
+        for candidate in variants.iter().rev() {
+            assert!(candidate.bytes.len() + 512 <= larger);
+            larger = candidate.bytes.len();
+            let decoded = image::load_from_memory(&candidate.bytes).unwrap().to_rgba8();
+            assert_eq!(decoded.dimensions(), (candidate.width, candidate.width / 2));
+            assert_eq!(decoded.get_pixel(0, 0)[3], 0);
+            let edge = decoded.pixels().find(|p| p[3] > 0 && p[3] < 255).unwrap();
+            assert_eq!(&edge.0[..3], &[255, 0, 0]);
+        }
+    }
+
+    #[test]
+    fn tiny_icons_do_not_acquire_srcset_overhead() {
+        let bytes = png(192, 96, |_| 255);
+        assert!(bytes.len() < 1024);
+        assert!(generate("flat.png", &bytes, &meta(192, 96)).is_none());
     }
 
     #[test]
