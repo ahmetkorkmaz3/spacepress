@@ -69,6 +69,7 @@ foreach ( $xpath->query( '//link[@rel="preload"]' ) as $p ) {
 		'type'          => $p->getAttribute( 'type' ),
 		'crossorigin'   => $p->getAttribute( 'crossorigin' ),
 		'srcset'        => $p->getAttribute( 'imagesrcset' ),
+		'sizes'         => $p->getAttribute( 'imagesizes' ),
 		'fetchpriority' => $p->getAttribute( 'fetchpriority' ),
 		'file'          => basename( (string) parse_url( $p->getAttribute( 'href' ), PHP_URL_PATH ) ),
 		'status'        => fetchUrl( (string) $p->getAttribute( 'href' ) )['status'],
@@ -81,6 +82,7 @@ foreach ( $xpath->query( '//img' ) as $img ) {
 	$imgs[ $img->getAttribute( 'class' ) ] = array(
 		'src'           => $src,
 		'srcset'        => $img->getAttribute( 'srcset' ),
+		'sizes'         => $img->getAttribute( 'sizes' ),
 		'width'         => $img->getAttribute( 'width' ),
 		'height'        => $img->getAttribute( 'height' ),
 		'loading'       => $img->getAttribute( 'loading' ),
@@ -134,6 +136,7 @@ echo json_encode(
 		'externalStyles'     => $externalStyles,
 		'preloads'           => $preloads,
 		'variantStatus'      => fetchUrl( explode( ' ', $imgs['priority-img']['srcset'] )[0] )['status'],
+		'logoStatus'         => fetchUrl( explode( ' ', $imgs['logo']['srcset'] )[0] )['status'],
 		'imgs'               => $imgs,
 		'raw'                => $rawNode instanceof DOMElement ? $rawNode->getAttribute( 'data-raw' ) : null,
 		'cssUrlStatus'       => '' !== $cssUrlHref ? fetchUrl( $cssUrlHref )['status'] : 0,

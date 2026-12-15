@@ -230,6 +230,14 @@ test("Wapuu identifies the site in the header, footer and browser tab", async (t
     const header = page.getByRole("banner").getByRole("link", { name: "SpacePress", exact: true });
     const footer = page.getByRole("contentinfo").getByRole("link", { name: "SpacePress", exact: true });
     const src = await header.locator("img").getAttribute("src");
+    const selected = await header.locator("img").evaluate(async (img) => {
+      await img.decode();
+      return img.currentSrc;
+    });
+    assert.match(selected, /-48-[a-f0-9]+\.webp$/);
+    const small = await page.request.get(selected);
+    assert.equal(small.status(), 200);
+    assert.ok((await small.body()).length < logo.length);
     assert.equal(await footer.locator("img").getAttribute("src"), src);
     const icons = await page.locator('link[rel="icon"]').evaluateAll((links) => links.map((link) => link.href));
     assert.ok(icons.length > 0, "WordPress advertises the configured site icon");

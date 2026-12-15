@@ -307,7 +307,7 @@ You can also pass a `string[]` from your own data source. Only pass paths intend
 
 ### Responsive imported images
 
-Import a local JPEG, PNG, or WebP and pass its URL to `<Image>` or `<img>`. When packaging the plugin, SpacePress can produce smaller WebP files at widths of 480, 960, and 1600 pixels. The generated `srcset` includes only widths below the original that save bytes. Set `sizes` to match your layout. A priority image's preload uses the same candidates as the image. On a plain `<img>`, an explicit `srcSet` takes precedence.
+Import a local JPEG, PNG, or WebP and pass its URL to `<Image>` or `<img>`. When packaging the plugin, SpacePress can produce smaller versions at widths of 480, 960, and 1600 pixels. JPEG inputs produce JPEG files. PNG and WebP inputs produce lossless WebP files. The generated `srcset` includes only widths below the original that save bytes. Set `sizes` to match your layout. A priority image's preload uses the same candidates as the image. On a plain `<img>`, an explicit `srcSet` takes precedence.
 
 ```tsx
 // sp/app/page.tsx
@@ -325,9 +325,17 @@ and asynchronous decoding. SpacePress fills in dimensions from the imported
 image. Rebuilding the same inputs keeps the generated asset URLs stable so
 returning visitors can reuse cached files.
 
-The original file stays available. SpacePress skips resizing for images with
-animation, transparency, rotation, high bit depth, or an embedded color
-profile. It also skips images larger than 24 megapixels. WordPress media attachments keep the sizes produced by the media library.
+For small images such as logos, SpacePress tries widths of 80 and 48 pixels.
+The source must fit within 480 × 480 pixels and weigh at least 1 KiB.
+Each smaller version must save at least 512 bytes over the next larger one.
+For a fixed display width that fits a generated size, `<img src={logo} width={36} height={36} alt="Acme" />`
+gets `sizes="36px"` automatically. If CSS changes the width, supply `sizes`
+yourself, for example `sizes="(max-width: 700px) 40px, 48px"`.
+
+The original file stays available. SpacePress preserves transparency in
+small images and skips resizing larger transparent images. It also skips
+images with animation, rotation, high bit depth, an embedded color profile,
+or more than 24 megapixels. WordPress media attachments keep the sizes produced by the media library.
 
 ### Forms that post to an action
 
