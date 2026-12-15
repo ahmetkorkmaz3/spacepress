@@ -131,9 +131,21 @@ final class ThemeStyles {
 		}
 	}
 
-	/** The theme layer with the project's settings and styles over it. */
-	public static function merge( \WP_Theme_JSON_Data $theme ): \WP_Theme_JSON_Data {
-		return null === self::$layer ? $theme : $theme->update_with( self::$layer );
+	/**
+	 * The theme layer with the project's settings and styles over it.
+	 *
+	 * Accepts core's `WP_Theme_JSON_Data` as well as Gutenberg's `WP_Theme_JSON_Data_Gutenberg`
+	 * (which does not extend `WP_Theme_JSON_Data`).
+	 *
+	 * @param mixed $theme Theme JSON data instance passed to `wp_theme_json_data_theme`.
+	 * @return mixed
+	 */
+	public static function merge( mixed $theme ): mixed {
+		if ( null === self::$layer || ! is_object( $theme ) || ! method_exists( $theme, 'update_with' ) ) {
+			return $theme;
+		}
+
+		return $theme->update_with( self::$layer );
 	}
 
 	/** Current theme and owner styles, available to app CSS and the generated Tailwind utilities. */
