@@ -669,24 +669,49 @@ check( '… and find it by its new text', str_contains( $live['api search'], 'St
 api( 'PATCH', "/posts/$pid/staged", array( 'title' => 'Promoted by cron' ), 'ed' );
 [, $due] = api( 'POST', "/posts/$pid/staged/promote", array( 'at' => $at ), 'ed' );
 putenv( 'SP_NOW=' . gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 7201 ) );
-// WordPress consumes the one-shot event before dispatch. A failed lock needs a fresh event.
-wp_unschedule_event( strtotime( $at ), 'publish_future_post', array( $due['id'] ) );
+// WordPress consumes each one-shot event before dispatch.
+$dispatch = static function () use ( $due ): void {
+	$args = array( $due['id'] );
+	$next = wp_next_scheduled( 'publish_future_post', $args );
+	if ( false !== $next ) {
+		wp_unschedule_event( $next, 'publish_future_post', $args );
+	}
+	do_action( 'publish_future_post', $due['id'] );
+};
 Connection::$observer = static function ( string $sql ): void {
 	if ( str_ends_with( $sql, ' FOR UPDATE' ) ) {
 		throw new DbError( 'Lock wait timeout exceeded', 1205 );
 	}
 };
 try {
-	do_action( 'publish_future_post', $due['id'] );
+	$dispatch();
 } finally {
 	Connection::$observer = null;
 }
 $retry = wp_next_scheduled( 'publish_future_post', array( $due['id'] ) );
 eq( 'the retry is queued for the same unpromoted revision', array( is_int( $retry ), $staged_posts( $pid ) ), array( true, array( $due['id'] ) ) );
-if ( $retry ) {
-	wp_unschedule_event( $retry, 'publish_future_post', array( $due['id'] ) );
-}
-do_action( 'publish_future_post', $due['id'] );
+// A database failure inside the promotion must roll the update back before the next attempt.
+$fail_update = static function ( int $errno ) use ( $dispatch, $pid ): array {
+	$fail = static function () use ( $errno ): void {
+		throw new DbError( 'Database failure during promotion', $errno );
+	};
+	add_action( 'rest_insert_sp_posts', $fail );
+	try {
+		$dispatch();
+	} finally {
+		remove_action( 'rest_insert_sp_posts', $fail );
+	}
+	return api( 'GET', "/posts/$pid/staged", as: 'ed' )[1];
+};
+$duplicate_key = $fail_update( 1062 );
+eq( 'a duplicate key ends the schedule with an error', array( $duplicate_key['promoteAt'], $duplicate_key['error']['code'] ?? null, wp_next_scheduled( 'publish_future_post', array( $due['id'] ) ) ), array( null, 'internal', false ) );
+putenv( 'SP_NOW' );
+api( 'POST', "/posts/$pid/staged/promote", array( 'at' => $at ), 'ed' );
+putenv( 'SP_NOW=' . gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 7201 ) );
+$waiting = $fail_update( 1213 );
+$retry   = wp_next_scheduled( 'publish_future_post', array( $due['id'] ) );
+eq( 'a deadlock during the update preserves the schedule and queues a retry', array( $waiting['promoteAt'], is_int( $retry ), get_post( $pid )->post_title ), array( $at, true, 'Staged title' ) );
+$dispatch();
 putenv( 'SP_NOW' );
 eq( 'a due scheduled promote makes the staged version live', array( $db->findFirst( 'posts', array( 'where' => array( 'id' => $pid ) ) )['title'], $staged_posts( $pid ), get_current_user_id() ), array( 'Promoted by cron', array(), 0 ) );
 eq( '… as an update by its scheduler, hooks included', array_slice( $notes( $pid ), -1 ), array( 'Staged title -> Promoted by cron by ' . $users['ed']['name'] ) );

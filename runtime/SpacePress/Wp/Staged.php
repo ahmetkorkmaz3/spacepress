@@ -461,8 +461,8 @@ final class Staged {
 
 	/**
 	 * `publish_future_post` for a staged revision: its scheduled promote is due. It runs as the user
-	 * who scheduled it, as a request of theirs would now. A promote that is refused or fails is not
-	 * retried: the reason is kept on the staged version for its editors to read.
+	 * who scheduled it, as a request of theirs would now. Lock conflicts retry after rollback. Other
+	 * promotion failures stay on the staged version for its editors to read.
 	 */
 	public static function due( mixed $revision ): void {
 		$plugin = Plugin::instance();
@@ -501,7 +501,7 @@ final class Staged {
 				}
 			);
 		} catch ( DbError | HttpError $error ) {
-			if ( $error instanceof HttpError && 409 !== $error->status ) {
+			if ( $error instanceof DbError ? ! $error->is_lock_conflict() : 409 !== $error->status ) {
 				throw $error;
 			}
 			// Core consumed this event. Retry after rollback, rechecking the same revision under lock.
@@ -531,6 +531,9 @@ final class Staged {
 			}
 			self::apply( $collection, (int) $post->post_parent, $viewer, null, false, $post->ID );
 		} catch ( \Throwable $e ) {
+			if ( $e instanceof DbError && $e->is_lock_conflict() ) {
+				throw $e;
+			}
 			$problem = \SpacePress\App::problem( $e );
 			self::write_meta(
 				$post->ID,
