@@ -728,7 +728,6 @@ pub(crate) struct Compiled {
 
 /// The line of a sync file that sets `key`: `key:` in front matter, `"key"` in JSON. Line 1 when
 /// the file doesn't name it (a missing field).
-#[cfg(feature = "host")]
 fn field_line(text: &str, key: &str) -> usize {
     let quoted = format!("\"{key}\"");
     text.lines()
@@ -1426,7 +1425,6 @@ pub fn validate_column_value(
 /// nested `group`/`repeater`/`blocks`). References (`ref` / `refList`) are resolved and checked in
 /// Pass 2 of [`seed_records`]; custom JS `validate` functions and any kind with a `beforeCreate`
 /// or `beforeUpdate` hook stay for the runtime, which runs the hook before checking values.
-#[cfg(feature = "host")]
 fn seed_field_problem(
     collection: &crate::schema::Collection,
     fields: &serde_json::Map<String, serde_json::Value>,
@@ -1504,7 +1502,6 @@ fn seed_field_problem(
 /// A body that holds serialized blocks (`<!-- wp:`) is read by WordPress's own parser, and one
 /// that writes a component's tag (`<Callout>`, when the app has components content may use) is
 /// split around its tags and judged by what it reads back as: the runtime decides both.
-#[cfg(feature = "host")]
 fn markdown_html_block(body: &str, components: bool) -> Option<(usize, String)> {
     use pulldown_cmark::{Event, Parser, Tag};
     if body.contains("<!-- wp:")
@@ -1539,7 +1536,6 @@ fn markdown_html_block(body: &str, components: bool) -> Option<(usize, String)> 
     None
 }
 
-#[cfg(feature = "host")]
 fn seed_diagnostic(path: &Path, text: &str, line: usize, message: String) -> Diag {
     let file = crate::diag::register_file(path, text);
     let start = text
@@ -1557,7 +1553,6 @@ fn seed_diagnostic(path: &Path, text: &str, line: usize, message: String) -> Dia
     )
 }
 
-#[cfg(feature = "host")]
 struct PendingRecord {
     uid: String,
     fields: serde_json::Map<String, serde_json::Value>,
@@ -1567,7 +1562,6 @@ struct PendingRecord {
     text: String,
 }
 
-#[cfg(feature = "host")]
 struct PendingCollection<'a> {
     name: String,
     collection: &'a crate::schema::Collection,
@@ -1576,14 +1570,12 @@ struct PendingCollection<'a> {
     records: Vec<PendingRecord>,
 }
 
-#[cfg(feature = "host")]
 struct CollectionIndex {
     uids: BTreeSet<String>,
     /// Present when the collection has a `slug` column; maps slug -> canonical uid(s).
     slugs: Option<BTreeMap<String, Vec<String>>>,
 }
 
-#[cfg(feature = "host")]
 fn collection_slug_column(collection: &crate::schema::Collection) -> Option<&Column> {
     collection
         .slug
@@ -1593,7 +1585,6 @@ fn collection_slug_column(collection: &crate::schema::Collection) -> Option<&Col
 }
 
 /// ASCII slug derivation matching PHP `Db::slugify()` for pure-ASCII strings.
-#[cfg(feature = "host")]
 fn ascii_slugify(s: &str) -> String {
     let mut out = String::new();
     let mut prev_dash = false;
@@ -1611,7 +1602,6 @@ fn ascii_slugify(s: &str) -> String {
     capped.trim_end_matches('-').to_string()
 }
 
-#[cfg(feature = "host")]
 fn record_slug(
     collection: &crate::schema::Collection,
     fields: &serde_json::Map<String, serde_json::Value>,
@@ -1634,7 +1624,6 @@ fn record_slug(
     None
 }
 
-#[cfg(feature = "host")]
 fn resolve_ref_string(
     raw: &str,
     target_name: &str,
@@ -1708,7 +1697,6 @@ fn resolve_ref_string(
     Ok(None)
 }
 
-#[cfg(feature = "host")]
 fn resolve_record_references(
     collection: &crate::schema::Collection,
     nested: bool,
@@ -1871,7 +1859,6 @@ fn resolve_record_references(
 /// field ([`seed_field_problem`], [`markdown_html_block`]): what a project built from disk gets,
 /// where the author can fix the file. A captured source bundle is compiled without it, as before:
 /// the site answers for each record there, and one it already has is kept whatever its file says.
-#[cfg(feature = "host")]
 pub(crate) fn seed_records(
     fs: &dyn Fs,
     root: &Path,
@@ -2105,7 +2092,6 @@ pub(crate) fn seed_records(
 
 /// Seed records of a single-file (`AGENTS.md`) or folder-per-record (`skills/*/SKILL.md`) sync,
 /// each with the uid `spacepress sync` gives it: from its front matter, else from its place.
-#[cfg(feature = "host")]
 fn placed_seed_records(
     fs: &dyn Fs,
     root: &Path,

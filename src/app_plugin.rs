@@ -14,6 +14,35 @@
 
 use crate::{pipeline::Built, platform, schema};
 
+pub(crate) fn seed_files(
+    fs: &dyn crate::loader::Fs,
+    project: &std::path::Path,
+    schema: &schema::Schema,
+) -> Result<Vec<(String, Vec<u8>)>, crate::diag::Diag> {
+    if !schema.ships_seed() {
+        return Ok(Vec::new());
+    }
+    let seeds = crate::bundle::seed_records(fs, project, schema, true)?;
+    use sha2::{Digest, Sha256};
+    let mut hashes = serde_json::Map::new();
+    let mut files = Vec::new();
+    // The plugin directory is public; product seeds can contain paid download URLs.
+    for (name, records) in seeds {
+        let php = format!("<?php\nreturn {};\n", crate::compile::php_json(&records));
+        hashes.insert(format!("{name}.php"), crate::hex(Sha256::digest(php.as_bytes())).into());
+        files.push((
+            format!("spacepress-app-{}/sp/app/seed/{name}.php", schema.name),
+            php.into_bytes(),
+        ));
+    }
+    let manifest = crate::compile::php_json(&serde_json::Value::Object(hashes));
+    files.push((
+        format!("spacepress-app-{}/sp/app/seed-version.php", schema.name),
+        format!("<?php return {manifest};\n").into_bytes(),
+    ));
+    Ok(files)
+}
+
 /// Minimal WordPress plugin bootstrap shim delegating to `SpacePress\Wp\Runtime::app`.
 /// Emits a `License:` header only when `schema.license` is explicitly configured.
 fn render_bootstrap(vars: &[(&'static str, String)], license: Option<&str>) -> String {
