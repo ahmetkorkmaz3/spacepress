@@ -13,6 +13,8 @@ declare(strict_types=1);
 use SpacePress\App;
 use SpacePress\HttpError;
 use SpacePress\Viewer;
+use SpacePress\Wp\Connection;
+use SpacePress\Wp\DbError;
 use SpacePress\Wp\Facade;
 use SpacePress\Wp\Staged;
 
@@ -667,6 +669,23 @@ check( '… and find it by its new text', str_contains( $live['api search'], 'St
 api( 'PATCH', "/posts/$pid/staged", array( 'title' => 'Promoted by cron' ), 'ed' );
 [, $due] = api( 'POST', "/posts/$pid/staged/promote", array( 'at' => $at ), 'ed' );
 putenv( 'SP_NOW=' . gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 7201 ) );
+// WordPress consumes the one-shot event before dispatch. A failed lock needs a fresh event.
+wp_unschedule_event( strtotime( $at ), 'publish_future_post', array( $due['id'] ) );
+Connection::$observer = static function ( string $sql ): void {
+	if ( str_ends_with( $sql, ' FOR UPDATE' ) ) {
+		throw new DbError( 'Lock wait timeout exceeded', 1205 );
+	}
+};
+try {
+	do_action( 'publish_future_post', $due['id'] );
+} finally {
+	Connection::$observer = null;
+}
+$retry = wp_next_scheduled( 'publish_future_post', array( $due['id'] ) );
+eq( 'the retry is queued for the same unpromoted revision', array( is_int( $retry ), $staged_posts( $pid ) ), array( true, array( $due['id'] ) ) );
+if ( $retry ) {
+	wp_unschedule_event( $retry, 'publish_future_post', array( $due['id'] ) );
+}
 do_action( 'publish_future_post', $due['id'] );
 putenv( 'SP_NOW' );
 eq( 'a due scheduled promote makes the staged version live', array( $db->findFirst( 'posts', array( 'where' => array( 'id' => $pid ) ) )['title'], $staged_posts( $pid ), get_current_user_id() ), array( 'Promoted by cron', array(), 0 ) );
@@ -1420,6 +1439,22 @@ $path = "/riddles/$riddle/staged";
 [, $reviewed] = api( 'PATCH', $path, array( 'bio' => 'First' ), 'ed' );
 [, $changed] = api( 'PATCH', $path, array( 'bio' => 'Second' ), 'admin' );
 $stale = array( '_rev' => $reviewed['_rev'] );
+// Change the row between the snapshot and the lock. The transaction rolls this update back.
+$change_at_lock = static function ( string $sql ) use ( $riddle ): void {
+	if ( str_ends_with( $sql, ' FOR UPDATE' ) ) {
+		Connection::$observer = null;
+		global $wpdb;
+		$wpdb->update( $wpdb->posts, array( 'post_title' => 'Changed while opening' ), array( 'ID' => $riddle ) );
+	}
+};
+try {
+	Connection::$observer = $change_at_lock;
+	isProblem( 'a reader cannot learn about a concurrent change', api( 'POST', "$path/promote", $stale, 'sub' ), 404, 'not_found' );
+	Connection::$observer = $change_at_lock;
+	isProblem( 'an authorized editor sees the concurrent change', api( 'POST', "$path/promote", $stale, 'ed' ), 409, 'conflict' );
+} finally {
+	Connection::$observer = null;
+}
 isProblem( 'a reader cannot probe the revision', api( 'POST', "$path/promote", $stale, 'sub' ), 404, 'not_found' );
 isProblem( 'a data-dependent update rule still checks the schedule token', api( 'POST', "$path/promote", $stale + array( 'at' => $at ), 'ed' ), 409, 'stale_revision', '/_rev' );
 isProblem( '… and the promote token', api( 'POST', "$path/promote", $stale, 'ed' ), 409, 'stale_revision', '/_rev' );

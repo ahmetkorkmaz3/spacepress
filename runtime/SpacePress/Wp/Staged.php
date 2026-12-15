@@ -481,33 +481,32 @@ final class Staged {
 		// Cron can already be running when an editor cancels, replaces or discards this revision.
 		// Hold the item lock through both the promotion and any failure recorded against it.
 		[$db, $posts] = self::kind( $collection );
-		$db->transaction(
-			static function () use ( $posts, $collection, $post ): void {
-				try {
+		try {
+			$db->transaction(
+				static function () use ( $posts, $collection, $post ): void {
 					$rid = $posts->stagedLock( (int) $post->post_parent );
-				} catch ( HttpError $error ) {
-					if ( 409 !== $error->status ) {
-						throw $error;
+					if ( $rid !== $post->ID ) {
+						return;
 					}
-					// A concurrent write won the lock. Recheck the schedule on a fresh snapshot.
-					wp_schedule_single_event( time() + 60, self::CRON, array( $post->ID ) );
-					return;
+					$meta = self::read_meta( $rid );
+					$at   = is_string( $meta['promoteAt'] ?? null ) ? strtotime( $meta['promoteAt'] ) : false;
+					if ( false === $at ) {
+						return;
+					}
+					if ( $at > self::now() ) {
+						wp_schedule_single_event( $at, self::CRON, array( $rid ) );
+						return;
+					}
+					self::run_due( $collection, $post, $meta );
 				}
-				if ( $rid !== $post->ID ) {
-					return;
-				}
-				$meta = self::read_meta( $rid );
-				$at   = is_string( $meta['promoteAt'] ?? null ) ? strtotime( $meta['promoteAt'] ) : false;
-				if ( false === $at ) {
-					return;
-				}
-				if ( $at > self::now() ) {
-					wp_schedule_single_event( $at, self::CRON, array( $rid ) );
-					return;
-				}
-				self::run_due( $collection, $post, $meta );
+			);
+		} catch ( DbError | HttpError $error ) {
+			if ( $error instanceof HttpError && 409 !== $error->status ) {
+				throw $error;
 			}
-		);
+			// Core consumed this event. Retry after rollback, rechecking the same revision under lock.
+			wp_schedule_single_event( time() + 60, self::CRON, array( $post->ID ) );
+		}
 	}
 
 	private static function run_due( string $collection, \WP_Post $post, array $meta ): void {
@@ -801,9 +800,17 @@ final class Staged {
 	 * @return array{array, ?array}
 	 */
 	private static function open( Db $db, WpPostStore $posts, array $spec, string $collection, int|string $pk, ?Viewer $viewer, bool $write = false, ?int $locked_revision = null ): array {
-		$live  = self::item( $db, $spec, $collection, $pk );
-		$id    = (int) $pk;
-		$rid   = $locked_revision ?? ( $write ? $posts->stagedLock( $id ) : $posts->stagedId( $id ) );
+		$live = self::item( $db, $spec, $collection, $pk );
+		$id   = (int) $pk;
+		try {
+			$rid = $locked_revision ?? ( $write ? $posts->stagedLock( $id ) : $posts->stagedId( $id ) );
+		} catch ( HttpError $conflict ) {
+			if ( 409 !== $conflict->status ) {
+				throw $conflict;
+			}
+			// Only a viewer allowed to open the snapshot may learn that it changed.
+			$rid = $posts->stagedId( $id );
+		}
 		$state = self::state( $posts, $spec, $collection, $id, $rid );
 		// Whatever is staged, a caller the rule doesn't cover gets the same 404, even from a rule
 		// that throws on the staged data.
@@ -820,6 +827,9 @@ final class Staged {
 		// WordPress's own posts: staging is editing, so core's edit_post decides first.
 		if ( ( $spec['native'] ?? false ) && ! NativePosts::allows( $viewer, 'update', $id ) ) {
 			throw self::missing( $spec, $collection, $pk );
+		}
+		if ( isset( $conflict ) ) {
+			throw $conflict;
 		}
 
 		return array( $live, $state );
