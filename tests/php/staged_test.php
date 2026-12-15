@@ -548,6 +548,14 @@ $same = array( 'authorId' => $profile['id'], 'excerpt' => 'Staged excerpt' );
 api( 'PATCH', "/posts/$pid/staged", $same, 'admin' );
 $unscheduled   = get_post_meta( $staged['id'] );
 $at            = gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 7200 );
+$refuse_event = static fn ( $pre, $event ) => 'publish_future_post' === $event->hook ? false : $pre;
+add_filter( 'pre_schedule_event', $refuse_event, 10, 2 );
+try {
+	isProblem( 'a refused cron event fails the schedule request', api( 'POST', "/posts/$pid/staged/promote", array( 'at' => $at ), 'admin' ), 503, 'unavailable' );
+} finally {
+	remove_filter( 'pre_schedule_event', $refuse_event );
+}
+eq( 'a failed enqueue leaves no promotion time', api( 'GET', "/posts/$pid/staged", as: 'admin' )[1]['promoteAt'], null );
 [, $scheduled] = api( 'POST', "/posts/$pid/staged/promote", array( 'at' => $at ), 'admin' );
 eq( 'an admin schedules the promote', array( $scheduled['promoteAt'], wp_next_scheduled( 'publish_future_post', array( $staged['id'] ) ) ), array( $at, strtotime( $at ) ) );
 eq( 'scheduling changed nothing live', $db->findFirst( 'posts', array( 'where' => array( 'id' => $pid ) ) )['title'], 'Live title' );
@@ -711,9 +719,41 @@ eq( 'a duplicate key ends the schedule with an error', array( $duplicate_key['pr
 putenv( 'SP_NOW' );
 api( 'POST', "/posts/$pid/staged/promote", array( 'at' => $at ), 'ed' );
 putenv( 'SP_NOW=' . gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 7201 ) );
+// A vetoed retry must identify the affected revision without writing to an unlocked draft.
+add_filter( 'pre_schedule_event', $refuse_event, 10, 2 );
+try {
+	$waiting = $fail_update( 1205 );
+} finally {
+	remove_filter( 'pre_schedule_event', $refuse_event );
+}
+eq(
+	'a rejected retry is logged and preserves the reviewed draft',
+	array( $waiting['promoteAt'], wp_next_scheduled( 'publish_future_post', array( $due['id'] ) ), str_contains( $site->debugLog(), 'could not schedule promotion for revision ' . $due['id'] ) ),
+	array( $at, false, true )
+);
+putenv( 'SP_NOW' );
+api( 'POST', "/posts/$pid/staged/promote", array( 'at' => $at ), 'ed' );
+putenv( 'SP_NOW=' . gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 7201 ) );
 $waiting = $fail_update( 1213 );
 $retry   = wp_next_scheduled( 'publish_future_post', array( $due['id'] ) );
 eq( 'a deadlock during the update preserves the schedule and queues a retry', array( $waiting['promoteAt'], is_int( $retry ), get_post( $pid )->post_title ), array( $at, true, 'Staged title' ) );
+// Simulate wpdb replacing the transaction's primary handle just before commit.
+$disconnect = static function () use ( $site ): void {
+	$connection = $site->connection();
+	$connection->beforeCommit(
+		static function () use ( $connection ): void {
+			( new ReflectionProperty( Connection::class, 'handle' ) )->setValue( $connection, new stdClass() );
+		}
+	);
+};
+add_action( 'rest_insert_sp_posts', $disconnect );
+try {
+	$dispatch();
+} finally {
+	remove_action( 'rest_insert_sp_posts', $disconnect );
+}
+$retry = wp_next_scheduled( 'publish_future_post', array( $due['id'] ) );
+eq( 'a lost primary at commit rolls back and requeues the original revision', array( get_post( $pid )->post_title, $staged_posts( $pid ), is_int( $retry ), get_current_user_id() ), array( 'Staged title', array( $due['id'] ), true, 0 ) );
 // A failed delivery cannot undo publication or prevent later callbacks from running.
 $delivered = null;
 $delivery = static function () use ( &$delivered, $site ): void {

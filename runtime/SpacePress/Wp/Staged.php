@@ -461,7 +461,7 @@ final class Staged {
 
 	/**
 	 * `publish_future_post` for a staged revision: its scheduled promote is due. It runs as the user
-	 * who scheduled it, as a request of theirs would now. Lock conflicts retry after rollback. Other
+	 * who scheduled it, as a request of theirs would now. Transient failures retry after rollback. Other
 	 * promotion failures stay on the staged version for its editors to read.
 	 */
 	public static function due( mixed $revision ): void {
@@ -474,7 +474,7 @@ final class Staged {
 			return;
 		}
 		if ( null !== $plugin->unavailable() ) {
-			wp_schedule_single_event( time() + 60, self::CRON, array( $post->ID ) );
+			self::enqueue( $post->ID, time() + 60 );
 			return;
 		}
 
@@ -492,7 +492,7 @@ final class Staged {
 				return;
 			}
 			if ( $at > self::now() ) {
-				wp_schedule_single_event( $at, self::CRON, array( $rid ) );
+				self::enqueue( $rid, $at );
 				return;
 			}
 			self::run_due( $collection, $post, $meta );
@@ -506,11 +506,11 @@ final class Staged {
 				static fn () => $db->transaction( $promote )
 			);
 		} catch ( DbError | HttpError $error ) {
-			if ( $error instanceof DbError ? ! $error->is_lock_conflict() : 409 !== $error->status ) {
+			if ( $error instanceof DbError ? ! $error->is_transient() : 409 !== $error->status ) {
 				throw $error;
 			}
 			// Core consumed this event. Retry after rollback, rechecking the same revision under lock.
-			wp_schedule_single_event( time() + 60, self::CRON, array( $post->ID ) );
+			self::enqueue( $post->ID, time() + 60 );
 		} finally {
 			wp_set_current_user( $previous );
 		}
@@ -537,7 +537,7 @@ final class Staged {
 			}
 			self::apply( $collection, (int) $post->post_parent, $viewer, null, false, $post->ID );
 		} catch ( \Throwable $e ) {
-			if ( $e instanceof DbError && $e->is_lock_conflict() ) {
+			if ( $e instanceof DbError && $e->is_transient() ) {
 				throw $e;
 			}
 			$problem = \SpacePress\App::problem( $e );
@@ -822,8 +822,8 @@ final class Staged {
 			try {
 				return $db->permits( $collection, 'update', $id, $viewer, $data );
 			} catch ( \Throwable $error ) {
-				// Cron can retry a blocked rule without disclosing the item to a caller.
-				if ( null !== $locked_revision && $error instanceof DbError && $error->is_lock_conflict() ) {
+				// Cron can retry a failed database read without disclosing the item to a caller.
+				if ( null !== $locked_revision && $error instanceof DbError && $error->is_transient() ) {
 					throw $error;
 				}
 				return false;
@@ -1023,9 +1023,24 @@ final class Staged {
 		}
 		Plugin::instance()?->connection()->touchOption( 'cron' ); // a rollback must not leave the cached schedule behind
 		wp_clear_scheduled_hook( self::CRON, array( $rid ) );
-		if ( false !== $at ) {
-			wp_schedule_single_event( $at, self::CRON, array( $rid ) );
+		if ( false !== $at && ! self::enqueue( $rid, $at ) ) {
+			throw new HttpError( 503, 'unavailable', 'WordPress could not schedule this promotion. Please retry.' );
 		}
+	}
+
+	/** Core also returns false for a duplicate. An earlier event rechecks the due time. */
+	private static function enqueue( int $rid, int $at ): bool {
+		$args = array( $rid );
+		if ( wp_schedule_single_event( $at, self::CRON, $args ) ) {
+			return true;
+		}
+		$next = wp_next_scheduled( self::CRON, $args );
+		if ( false !== $next && $next <= $at ) {
+			return true;
+		}
+		error_log( '[spacepress] WordPress could not schedule promotion for revision ' . $rid );
+
+		return false;
 	}
 
 	/** @return ?array{collection: string, id: int, revision: int} what a valid, unexpired token names, while it is still staged */
