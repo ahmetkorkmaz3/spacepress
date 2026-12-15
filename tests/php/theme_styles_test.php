@@ -73,12 +73,10 @@ $theme_data = array(
 		),
 	),
 );
-add_filter(
-	'wp_theme_json_data_theme',
-	static function () use ( &$theme_data ): WP_Theme_JSON_Data {
-		return new WP_Theme_JSON_Data( $theme_data, 'theme' );
-	}
-);
+$theme_filter = static function () use ( &$theme_data ): WP_Theme_JSON_Data {
+	return new WP_Theme_JSON_Data( $theme_data, 'theme' );
+};
+add_filter( 'wp_theme_json_data_theme', $theme_filter );
 $css = static function (): string {
 	wp_clean_theme_json_cache();
 	wp_dequeue_style( 'spacepress-theme' );
@@ -244,6 +242,44 @@ check( 'WordPress prints the generated presets', str_contains( $sheet, '--wp--pr
 do_action( 'enqueue_block_assets' );
 check( 'the token sheet loads with block assets', wp_style_is( 'spacepress-theme-tokens', 'enqueued' ) );
 eq( 'the token sheet is the build\'s file', implode( '', wp_styles()->get_data( 'spacepress-theme-tokens', 'after' ) ), ':root{--primary:var(--wp--preset--color--primary);--radius:0.75rem;}' );
+
+// Gutenberg passes `WP_Theme_JSON_Data_Gutenberg` (which does not extend `WP_Theme_JSON_Data`)
+// through `wp_theme_json_data_theme`; `ThemeStyles::merge()` must accept and merge it without a TypeError.
+if ( ! class_exists( 'WP_Theme_JSON_Data_Gutenberg' ) ) {
+	class WP_Theme_JSON_Data_Gutenberg {
+		private WP_Theme_JSON $theme_json;
+
+		/** @param array<string, mixed> $data */
+		public function __construct( array $data = array( 'version' => WP_Theme_JSON::LATEST_SCHEMA ), string $origin = 'theme' ) {
+			$this->theme_json = new WP_Theme_JSON( $data, $origin );
+		}
+
+		/** @param array<string, mixed> $new_data */
+		public function update_with( array $new_data ): self {
+			$this->theme_json->merge( new WP_Theme_JSON( $new_data, 'theme' ) );
+
+			return $this;
+		}
+
+		/** @return array<string, mixed> */
+		public function get_data(): array {
+			return $this->theme_json->get_data();
+		}
+	}
+}
+remove_filter( 'wp_theme_json_data_theme', $theme_filter );
+$gutenberg_theme = new WP_Theme_JSON_Data_Gutenberg( array( 'version' => 3 ), 'theme' );
+check( 'Gutenberg theme data does not extend WP_Theme_JSON_Data', ! ( $gutenberg_theme instanceof WP_Theme_JSON_Data ) );
+$filtered_gutenberg = apply_filters( 'wp_theme_json_data_theme', $gutenberg_theme );
+check( 'wp_theme_json_data_theme returns the merged Gutenberg theme data', $filtered_gutenberg === $gutenberg_theme );
+$gutenberg_palette = array_column( $filtered_gutenberg->get_data()['settings']['color']['palette'] ?? array(), 'color', 'slug' );
+eq( 'Gutenberg theme data receives the generated palette', $gutenberg_palette['primary'] ?? null, '#4f46e5' );
+$gutenberg_radius = array_column( $filtered_gutenberg->get_data()['settings']['border']['radiusSizes'] ?? array(), 'size', 'slug' );
+eq( 'Gutenberg theme data receives the generated radius sizes', $gutenberg_radius['lg'] ?? null, '0.75rem' );
+$opaque = new stdClass();
+check( 'merge returns non-theme objects unchanged', \SpacePress\Wp\ThemeStyles::merge( $opaque ) === $opaque );
+eq( 'merge returns non-objects unchanged', \SpacePress\Wp\ThemeStyles::merge( null ), null );
+
 unlink( $plugin->dir . '/' . \SpacePress\Wp\ThemeStyles::LAYER );
 unlink( $plugin->dir . '/' . \SpacePress\Wp\ThemeStyles::TOKENS );
 
