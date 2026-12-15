@@ -34,6 +34,12 @@ function sp_test_query(): string
     ]);
 }
 add_action('template_redirect', static fn () => header('X-Test-Resolved: ' . sp_test_query()), PHP_INT_MIN);
+add_action('sp_app_rendered', static function (): void {
+    if (isset($_SERVER['HTTP_X_TEST_TWIN'])) {
+        $twin = \SpacePress\Wp\AppRouter::instance()->twin(home_url('/docs/guides/' . $_SERVER['HTTP_X_TEST_TWIN'] . '/'));
+        header('X-Twin-Status: ' . $twin[0]);
+    }
+});
 add_action('wp_footer', static function (): void {
     echo '<!-- wp-query ' . sp_test_query() . ' -->';
 });
@@ -419,7 +425,18 @@ $installPost              = (int) $wpdb->get_var( $wpdb->prepare( "SELECT ID FRO
 $stored                   = (string) get_post_field( 'post_content', $installPost );
 $out['blocks stored']     = array_values( array_map( static fn ( array $b ): array => array( $b['blockName'], $b['attrs'], array_map( static fn ( array $i ): ?string => $i['blockName'], $b['innerBlocks'] ) ), array_filter( parse_blocks( $stored ), static fn ( array $b ): bool => null !== $b['blockName'] ) ) );
 $out['blocks registered'] = array_values( array_filter( array_keys( WP_Block_Type_Registry::get_instance()->get_all_registered() ), static fn ( string $n ): bool => str_starts_with( $n, 'docskind/' ) ) );
-$page                     = fetch( "$url/docs/guides/install/" );
+$page                     = fetch( "$url/docs/guides/install/", array( 'X-Test-Twin: setup' ) );
+$setup                    = fetch( "$url/docs/guides/setup/", array( 'X-Test-Twin: install' ) );
+foreach ( array( 'install' => $page, 'setup' => $setup ) as $slug => $response ) {
+	$html = new DOMDocument();
+	$html->loadHTML( $response['body'], LIBXML_NOERROR | LIBXML_NOWARNING );
+	$x                            = new DOMXPath( $html );
+	$out['block assets'][ $slug ] = array(
+		$response['headers']['x-twin-status'][0] ?? null,
+		$x->query( '//head/style[contains(., ".callout")]' )->length,
+		$x->query( '//head/link[@rel="preload" and @as="font" and contains(@href, "callout-")]' )->length,
+	);
+}
 preg_match( '#<aside class="callout callout-warning".*?</aside>#s', $page['body'], $callout );
 preg_match( '#<span class="badge">.*?</span>#s', $page['body'], $badge );
 $out['blocks rendered'] = array( $page['status'], preg_replace( '/\s+/', ' ', $callout[0] ?? '' ), $badge[0] ?? null );
@@ -548,8 +565,7 @@ $out['blocks fenced inside'] = \SpacePress\Sync\Markdown::toBlocks("<Callout typ
 
 // Code blocks (docs/decisions/2026-11-13-code-blocks.md): highlighted on the route, with titles,
 // marked lines and a tab group, no script; written back as the same fences.
-$setup = fetch( "$url/docs/guides/setup/" );
-$html  = new DOMDocument();
+$html = new DOMDocument();
 $html->loadHTML( '<?xml encoding="utf-8"?>' . $setup['body'], LIBXML_NOERROR | LIBXML_NOWARNING );
 $x                = new DOMXPath( $html );
 $text             = static fn ( ?DOMNode $n ): ?string => null === $n ? null : trim( $n->textContent );

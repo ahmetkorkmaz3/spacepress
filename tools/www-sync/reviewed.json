@@ -56,8 +56,8 @@
   "content/docs/integrations/docs-package.md": {
     "uid": "zr_6b4be474d059a9533797",
     "before": "sha256:1c1743a5fd59d03221aa544baadba718c50fc8d2171710d9feac1eabf0a7b82c",
-    "after": "sha256:599801dfe7031d8c54a1710923178a7aad9838f962df0ac035507a90962e9bdf",
-    "source": "sha256:dfd84fe9734b70d26262b08e327f9f8bd91b74bec16a9f49aecc5fef05c347e0"
+    "after": "sha256:a3c3f1e3217455ea923adbf6c022481578bcc6c46886a0c0969943e87f03cc3e",
+    "source": "sha256:3fd37c577ee4a494d3b458028fa95e204f9e9aa484d00c2014cedf2b5c795b0a"
   },
   "content/docs/integrations/index.md": {
     "uid": "zr_4e2087ae3b5b429ccc1b",

@@ -243,7 +243,12 @@ $skipped   = Code::without_highlight( static fn (): string => Code::render( $raw
 eq( 'heading scans leave code untouched without CSS or cache writes', array( $skipped, $enqueued_styles, $code_cache ), array( $raw_block, array(), array() ) );
 $highlighted = Code::render( $raw_block, $block );
 check( 'normal render highlights tokens and enqueues styles', str_contains( $highlighted, 'hljs-' ) && array( 'spacepress-code' ) === $enqueued_styles );
+Code::render( str_replace( 'answer', 'privateValue', $raw_block ), $block );
+eq( 'rendering alone keeps highlighted code request-local', $code_cache, array() );
+Code::cache_public_blocks( $highlighted );
+eq( 'only the code in the final public response is shared', count( $code_cache['spacepress_code'] ), 1 );
 $key = array_key_first( $code_cache['spacepress_code'] );
+check( 'the public code is cached without the discarded render', str_contains( $code_cache['spacepress_code'][ $key ]['value'], 'answer' ) && ! str_contains( $code_cache['spacepress_code'][ $key ]['value'], 'privateValue' ) );
 check( 'highlighted HTML has an expiry', $code_cache['spacepress_code'][ $key ]['ttl'] > 0 );
 
 $cache_prop = new ReflectionProperty( Code::class, 'cache' );
@@ -251,12 +256,14 @@ $cache_prop->setValue( null, array() );
 $code_cache['spacepress_code'][ $key ]['value'] = 'cached tokens';
 check( 'the next request uses the cached highlighted HTML', str_contains( Code::render( $raw_block, $block ), 'cached tokens' ) );
 
+$marked = Code::render( $raw_block, array( 'attrs' => $block['attrs'] + array( 'highlight' => '1' ) ) );
+check( 'different line marks never reuse the unmarked rendering', str_contains( $marked, 'spacepress-code-marked' ) );
 $unknown = array( 'attrs' => array( 'className' => 'language-unknown-example' ) );
 foreach ( array( 'first-', 'second-' ) as $escape_prefix ) {
-	$cache_prop->setValue( null, array() );
 	$html = Code::render( '<pre><code>&lt;example&gt;</code></pre>', $unknown );
 	check( 'unknown language escapes in the current request', str_contains( $html, $escape_prefix . '&lt;example&gt;' ) );
 }
+Code::cache_public_blocks( $html );
 eq( 'escaped fallbacks never enter the shared cache', array_keys( $code_cache['spacepress_code'] ), array( $key ) );
 
 finish( "content blocks" );

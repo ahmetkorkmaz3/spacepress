@@ -41,11 +41,14 @@ final class Code {
 	private static int $suppress = 0;
 
 	/**
-	 * Bounded per-request cache of highlighted HTML by `v1:<xxh128(language\0source)>`.
+	 * Bounded request cache of rendered code lines, keyed by language, marks and source.
 	 *
 	 * @var array<string, string>
 	 */
 	private static array $cache = array();
+
+	/** @var array<string, true> Newly highlighted blocks awaiting the final response policy. */
+	private static array $pending = array();
 
 	private const CACHE_GROUP = 'spacepress_code';
 	private const CACHE_MAX   = 256;
@@ -189,12 +192,7 @@ final class Code {
 		}
 		$source = html_entity_decode( str_replace( array( '<br>', '<br/>', '<br />' ), "\n", $code[1] ), ENT_QUOTES | ENT_HTML5, 'UTF-8' );
 		$source = rtrim( $source, "\n" );
-		$lines  = self::lines( self::highlight( $source, $language ) );
-		$marked = self::marked( (string) ( $attrs['highlight'] ?? '' ) );
-		$body   = '';
-		foreach ( $lines as $n => $line ) {
-			$body .= '<span class="spacepress-code-line' . ( isset( $marked[ $n + 1 ] ) ? ' spacepress-code-marked' : '' ) . '">' . $line . "</span>\n";
-		}
+		$body   = self::highlight( $source, $language, (string) ( $attrs['highlight'] ?? '' ) );
 		$title = is_string( $attrs['title'] ?? null ) && '' !== $attrs['title'] ? $attrs['title'] : null;
 		self::style();
 		$pre   = '<pre class="spacepress-code' . ( null !== $language ? ' language-' . esc_attr( $language ) : '' ) . '"><code>' . $body . '</code></pre>';
@@ -203,44 +201,56 @@ final class Code {
 		return '<figure class="wp-block-code spacepress-code-block"' . ( is_string( $attrs['group'] ?? null ) && '' !== $attrs['group'] ? ' data-sp-group="' . esc_attr( $attrs['group'] ) . '" data-sp-tab="' . esc_attr( $title ?? $language ?? 'code' ) . '"' : '' ) . '>' . $label . $pre . '</figure>';
 	}
 
-	/** highlight.php's HTML for the code, or the code escaped when the language is plain or unknown. */
-	private static function highlight( string $source, ?string $language ): string {
+	/** Only persist blocks actually emitted in a public response. A nested render may have produced other code. */
+	public static function cache_public_blocks( string $html ): void {
+		foreach ( self::$pending as $key => $_ ) {
+			$body = self::$cache[ $key ];
+			if ( str_contains( $html, '<code>' . $body . '</code>' ) ) {
+				wp_cache_set( $key, $body, self::CACHE_GROUP, self::CACHE_TTL );
+			}
+		}
+		self::$pending = array();
+	}
+
+	private static function highlight( string $source, ?string $language, string $ranges ): string {
 		$normalized = null === $language ? '' : ( self::ALIASES[ $language ] ?? $language );
 		if ( '' === $normalized ) {
-			return esc_html( $source );
+			return self::code_lines( esc_html( $source ), $ranges );
 		}
-		$key = 'v1:' . hash( 'xxh128', $normalized . "\0" . $source );
+		$key = 'v2:' . hash( 'xxh128', $normalized . "\0" . $ranges . "\0" . $source );
 		if ( isset( self::$cache[ $key ] ) ) {
 			return self::$cache[ $key ];
 		}
-		if ( function_exists( 'wp_cache_get' ) ) {
-			$cached = wp_cache_get( $key, self::CACHE_GROUP );
-			if ( is_string( $cached ) ) {
-				if ( count( self::$cache ) < self::CACHE_MAX ) {
-					self::$cache[ $key ] = $cached;
-				}
-				return $cached;
+		$cached = function_exists( 'wp_cache_get' ) ? wp_cache_get( $key, self::CACHE_GROUP ) : false;
+		if ( is_string( $cached ) ) {
+			$result = $cached;
+		} else {
+			self::$highlighter ??= new Highlighter();
+			try {
+				$tokens = self::$highlighter->highlight( $normalized, $source )->value;
+			} catch ( \Throwable ) {
+				// Unknown language. WordPress filters esc_html per request, so never cache this fallback.
+				return self::code_lines( esc_html( $source ), $ranges );
 			}
+			$result = self::code_lines( $tokens, $ranges );
 		}
-		self::$highlighter ??= new Highlighter();
-		try {
-			// A language highlight.php doesn't have (`text`, a typo) throws: the code shows as written.
-			$result = self::$highlighter->highlight( $normalized, $source )->value;
-		} catch ( \Throwable ) {
-			// WordPress filters esc_html per request. Never share that fallback across visitors.
-			return esc_html( $source );
-		}
-		if ( strlen( $result ) > self::CACHE_BYTES ) {
-			return $result;
-		}
-		if ( count( self::$cache ) < self::CACHE_MAX ) {
+		if ( count( self::$cache ) < self::CACHE_MAX && strlen( $result ) <= self::CACHE_BYTES ) {
 			self::$cache[ $key ] = $result;
-		}
-		if ( function_exists( 'wp_cache_set' ) ) {
-			wp_cache_set( $key, $result, self::CACHE_GROUP, self::CACHE_TTL );
+			if ( ! is_string( $cached ) && function_exists( 'wp_cache_set' ) ) {
+				self::$pending[ $key ] = true;
+			}
 		}
 
 		return $result;
+	}
+
+	private static function code_lines( string $tokens, string $ranges ): string {
+		$marked = self::marked( $ranges );
+		$body   = '';
+		foreach ( self::lines( $tokens ) as $n => $line ) {
+			$body .= '<span class="spacepress-code-line' . ( isset( $marked[ $n + 1 ] ) ? ' spacepress-code-marked' : '' ) . '">' . $line . "</span>\n";
+		}
+		return $body;
 	}
 
 	/**

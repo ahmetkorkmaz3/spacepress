@@ -7324,6 +7324,16 @@ fn public_files_serve_at_the_site_root() {
 #[test]
 fn docs_kind_serves_a_folder_tree_with_navigation() {
     let project = fixture("docs-kind", "serve");
+    let components = project.join("sp/components");
+    let callout = components.join("Callout.tsx");
+    let source = std::fs::read_to_string(&callout).unwrap();
+    std::fs::write(callout, format!("import \"./callout.css\";\n{source}")).unwrap();
+    std::fs::write(components.join("callout.woff2"), b"wOF2\x00\xff\x01\x02").unwrap();
+    std::fs::write(
+        components.join("callout.css"),
+        r#"@font-face { font-family: Callout; src: url("./callout.woff2"); } .callout { font-family: Callout; }"#,
+    )
+    .unwrap();
     build(&project);
     let work = tempfile::tempdir().unwrap();
     let (sources, compiled) = (work.path().join("sources"), work.path().join("compiled"));
@@ -7737,6 +7747,12 @@ fn docs_kind_serves_a_folder_tree_with_navigation() {
             "<aside class=\"callout callout-warning\" role=\"note\"><p class=\"callout-title\">Before you start</p><div class=\"callout-body\"> <p class=\"wp-block-paragraph\">Back up the <b>database</b>.</p> <ul class=\"wp-block-list\"> <li>Export it</li> <li>Keep a copy</li> </ul> </div></aside>",
             "<span class=\"badge\">New<b> 3</b></span>",
         ])
+    );
+    // A listener renders a second page's Markdown twin before the original head is printed.
+    // Only the install page contains a Callout, so its stylesheet and font must stay there.
+    assert_eq!(
+        seen["block assets"],
+        serde_json::json!({ "install": ["200", 1, 1], "setup": ["200", 0, 0] })
     );
     // Written back, the blocks are the file's tags again, and an editor's change to a prop is too.
     let file = "Run the installer.\n\n<Callout type=\"warning\" title=\"Before you start\">\nBack up the **database**.\n\n- Export it\n- Keep a copy\n</Callout>\n\n<Badge label=\"New\" count={3} />\n\nThen continue.\n";

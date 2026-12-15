@@ -93,11 +93,11 @@ With `param="os"` the choice is kept in the address (`?os=Linux`), so a link ope
 Fences that share a `group` become tabs with no script at all.
 
 ```sh title="npm" group="install"
-npm install @spacepress/docs
+npm install
 ```
 
 ```sh title="pnpm" group="install"
-pnpm add @spacepress/docs
+pnpm install
 ```
 
 ## Accordion

@@ -23,6 +23,8 @@ Pages work without JavaScript. `DocsSearch` adds a search dialog. `DocsEnhanceme
 
 <Steps>
 <Step title="Install the package">
+Start with a SpacePress app that has a home page at `sp/app/page.tsx`. The `DocsShell` header links to `/`. For a docs-only site, the [example home page](https://github.com/spacefast/spacepress/blob/main/examples/docs-site/sp/app/page.tsx) redirects to the introduction.
+
 Use Node.js 22.23.4 or later. The [docs package](https://github.com/spacefast/spacepress/tree/main/packages/docs) ships in the SpacePress repository. From your app directory, clone the source next to your app if you do not already have a copy.
 
 ```sh
@@ -48,7 +50,7 @@ A file's name is its slug, its folder is its parent, and a folder's `index.md` i
 export * from "@spacepress/docs/blocks";
 ```
 
-Re-exporting the package's `blocks` list from a file in `sp/components/` lets Markdown pages write each component as a tag. Import the theme in the layout that renders `DocsShell`. This also styles pages without Markdown blocks. On a mixed site, put the import in `sp/app/docs/layout.tsx` to keep it off other routes.
+Re-exporting the package's `blocks` list from a file in `sp/components/` lets Markdown pages write each component as a tag. Import the theme in the layout that renders `DocsShell`. This also styles pages without Markdown blocks. The example below wraps the whole site. To style only the docs section, move both `DocsShell` and the stylesheet import to `sp/app/docs/layout.tsx`.
 </Step>
 
 <Step title="Wrap the site in DocsShell">

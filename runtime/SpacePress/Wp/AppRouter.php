@@ -105,8 +105,6 @@ final class AppRouter {
 	private array $styles = array();
 	/** @var list<array{file: string, type: string}> font preloads for the route being rendered */
 	private array $preloads = array();
-	/** @var array{list<string>, list<array{file: string, type: string}>} Rendered block styles and fonts. */
-	private array $block_assets = array( array(), array() );
 	/** This response's `Cache-Control`: private unless serve() found it shareable. */
 	private string $cacheControl = 'private, no-store, max-age=0'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 	/** Whether `path()` unwrapped an internal Atomic Nginx static-miss URI (`/wp-content/uploads/c/...`). */
@@ -1012,9 +1010,8 @@ final class AppRouter {
 	 *   that renders for this visitor redirects there instead
 	 */
 	private function serve( array $route, array $params, Viewer $viewer, int $status, ?string $moved = null, ?\WP_Post $native = null ): never {
-		$this->styles       = $route['styles'] ?? array();
-		$this->preloads     = $route['preloads'] ?? array();
-		$this->block_assets = array( array(), array() );
+		$this->styles   = $route['styles'] ?? array();
+		$this->preloads = $route['preloads'] ?? array();
 		if ( 404 !== $status ) {
 			self::found();
 		}
@@ -1601,10 +1598,13 @@ final class AppRouter {
 			}
 			// Rendering runs every component now, so their reads happen inside the visitor binding.
 			$body = Html::child( $html );
-			return array( self::head( $metadata ), $body );
+			$head = self::head( $metadata );
 		} finally {
-			$this->block_assets = Blocks::end_style_capture( $this->plugin->schema->contentBlocks() );
+			$assets = Blocks::end_style_capture( $this->plugin->schema->contentBlocks() );
 		}
+		// A listener may render another page's Markdown twin before document() prints this head.
+		$head['block_assets'] = $assets;
+		return array( $head, $body );
 	}
 
 	/** Both the public page and the editor apply the same layout chain, inside out. */
@@ -2486,7 +2486,7 @@ final class AppRouter {
 				}
 			);
 		}
-		[$styles, $preloads] = $this->block_assets;
+		[$styles, $preloads] = $head['block_assets'] ?? array( array(), array() );
 		// Assets::enqueue deduplicates preloads by URL, including fonts shared with the route.
 		\SpacePress\Assets::enqueue( array_values( array_unique( array_merge( $this->styles, $styles ) ) ), array_merge( $this->preloads, $preloads ) );
 		\SpacePress\Render\Live::enqueue();
@@ -2526,6 +2526,7 @@ final class AppRouter {
 				if ( $still_public ) {
 					$buf = ob_get_contents();
 					if ( is_string( $buf ) && '' !== $buf ) {
+						\SpacePress\Content\Code::cache_public_blocks( $buf );
 						$etag = \SpacePress\Validator::bytes( $buf );
 						header( 'ETag: ' . $etag );
 						if ( \SpacePress\Validator::matches( $etag ) ) {

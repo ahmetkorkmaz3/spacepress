@@ -48,6 +48,7 @@ class Play extends HTMLElement {
 
   teardown() {
     this.startToken = (this.startToken ?? 0) + 1;
+    this.exampleToken = (this.exampleToken ?? 0) + 1;
     clearTimeout(this.pending);
     this.detach?.();
     this.detach = undefined;
@@ -96,7 +97,6 @@ class Play extends HTMLElement {
 
   async start() {
     const token = (this.startToken = (this.startToken ?? 0) + 1);
-    this.exampleToken = (this.exampleToken ?? 0) + 1;
     this.classList.add("sp-on");
     this.status = el("p", { className: "sp-status", role: "status" });
     this.status.setAttribute("aria-live", "polite");
@@ -117,8 +117,7 @@ class Play extends HTMLElement {
     // in parallel so source files render and become editable before WASM finishes downloading.
     const examplePromise = loadPlayExample(targetName);
     const treesPromise = loadTrees();
-    // Observe rejection immediately even if the example fails or the visitor navigates away.
-    const compilerPromise = loadCompiler().then(compiler => ({ compiler }), error => ({ error }));
+    const compilerPromise = loadCompiler();
 
     let loaded;
     try {
@@ -135,7 +134,6 @@ class Play extends HTMLElement {
     this.platform = loaded.platform;
     this.build();
     this.applyExample(targetName, loaded.example, targetFile, shared);
-    this.say("loading", "Loading SpacePress WASM compiler (7 MB)…");
 
     treesPromise.then((trees) => {
       if (!trees || !this.isConnected || this.startToken !== token) return;
@@ -144,13 +142,27 @@ class Play extends HTMLElement {
       else this.renderSourceTree();
     });
 
-    const result = await compilerPromise;
-    if (!this.isConnected || this.startToken !== token) return;
-    if ("error" in result) {
-      this.say("failed", `Could not load the compiler: ${result.error}`);
+    await this.prepareCompiler(token, compilerPromise);
+  }
+
+  async prepareCompiler(token, pending) {
+    this.say("loading", "Loading SpacePress WASM compiler (7 MB)…");
+    let compiler;
+    try {
+      compiler = await pending;
+    } catch (error) {
+      if (!this.isConnected || this.startToken !== token) return;
+      this.say("failed", `Compiler unavailable. ${error.message}`);
+      const retry = el("button", { type: "button", textContent: "Retry compiler" });
+      retry.onclick = () => {
+        retry.remove();
+        this.prepareCompiler(token, loadCompiler());
+      };
+      this.runBtn.before(retry);
       return;
     }
-    this.compiler = result.compiler;
+    if (!this.isConnected || this.startToken !== token) return;
+    this.compiler = compiler;
     this.runBtn.disabled = this.panes.inert;
     this.compileCurrent();
     this.dataset.ready = "";

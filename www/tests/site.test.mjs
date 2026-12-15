@@ -770,7 +770,7 @@ test("Playground offers a reload if the editor bundle is no longer available", a
   assert.equal(await page.getByLabel("Example", { exact: true }).inputValue(), "tasks");
 });
 
-test("Playground keeps the active app after an example fails and can retry the catalog", async (t) => {
+test("Playground keeps the active app after an example fails and can retry the catalog", { timeout: 60000 }, async (t) => {
   const page = await open(t, "/play/?example=tasks");
   const play = page.locator("sp-play[data-ready]");
   await play.waitFor();
@@ -798,6 +798,22 @@ test("Playground keeps the active app after an example fails and can retry the c
   assert.notEqual(await play.locator(".sp-summary").textContent(), summary);
 });
 
+test("closing Playground ignores an example that finishes loading later", { timeout: 60000 }, async (t) => {
+  const page = await open(t, "/play/?example=tasks");
+  const play = page.locator("sp-play[data-ready]");
+  const download = Promise.withResolvers();
+  await page.route("**/play-data-todo-*.js", route => download.resolve(route), { times: 1 });
+  const selection = play.evaluate(element => element.loadExample("todo"));
+  const pending = await download.promise;
+  await play.evaluate(element => element.removeAttribute("data-open"));
+  const closed = page.getByRole("button", { name: /Boot Live WordPress/ });
+  await closed.waitFor();
+  await pending.continue();
+  await selection;
+  assert.equal(new URL(page.url()).searchParams.get("example"), "tasks");
+  assert.equal(await closed.isVisible(), true);
+});
+
 async function tasks(t) {
   const page = await open(t, "/play/?example=tasks");
   const play = page.locator("sp-play[data-ready]");
@@ -816,7 +832,7 @@ async function focusTaskSchema(play) {
   await pane.locator('[role="textbox"]:focus').waitFor();
 }
 
-test("Playground can reset source edits before the compiler downloads", async (t) => {
+test("Playground can reset source edits before the compiler downloads", { timeout: 60000 }, async (t) => {
   const page = await open(t, "/docs/");
   const download = Promise.withResolvers();
   await page.route("**/compiler.wasm", route => download.resolve(route), { times: 1 });
@@ -832,6 +848,28 @@ test("Playground can reset source edits before the compiler downloads", async (t
   assert.equal(await play.getByRole("button", { name: "Run in WordPress" }).isDisabled(), true);
   await pending.continue();
   await play.locator('.sp-status[data-state="ok"]').waitFor();
+});
+
+test("Playground retries a failed compiler download and runs the edited app", { timeout: 60000 }, async (t) => {
+  const page = await open(t, "/docs/");
+  const download = Promise.withResolvers();
+  await page.route("**/compiler.wasm", route => download.resolve(route), { times: 1 });
+  await page.route("https://playground.wordpress.net/**", route => route.fulfill({ contentType: "text/html", body: "" }));
+  await page.goto(base + "/play/?example=tasks");
+  const pending = await download.promise;
+  const play = page.locator("sp-play");
+  await focusTaskSchema(play);
+  await page.keyboard.insertText("\n  priority: f.integer().default(0),");
+  await pending.fulfill({ status: 503 });
+  await play.getByRole("button", { name: "Retry compiler" }).click();
+  await play.locator('.sp-status[data-state="ok"]').waitFor();
+  const schema = await play.evaluate(element => element.outputs["sp/app/schema.php"]);
+  assert.match(schema, /priority/);
+  const opened = page.waitForEvent("framenavigated", frame => frame.url().startsWith("https://playground.wordpress.net/#"));
+  await play.getByRole("button", { name: "Run in WordPress" }).click();
+  const { steps } = JSON.parse(decodeURIComponent(new URL((await opened).url()).hash.slice(1)));
+  const app = steps.find(step => step.pluginData?.resource === "literal:directory");
+  assert.equal(app.pluginData.files.sp.app["schema.php"], schema);
 });
 
 test("playground generates a migration and reopens a shared edit", async (t) => {

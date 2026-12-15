@@ -10,7 +10,11 @@ let legacyCatalogPromise;
 const examplePromises = new Map();
 
 export function loadCompiler() {
-  compilerPromise ??= Compiler.load(fetch(new URL("compiler.wasm", base)));
+  if (!compilerPromise) {
+    compilerPromise = Compiler.load(fetch(new URL("compiler.wasm", base)));
+    // Observe failures even while the example is loading. Let the next attempt fetch again.
+    compilerPromise.catch(() => { compilerPromise = undefined; });
+  }
   return compilerPromise;
 }
 

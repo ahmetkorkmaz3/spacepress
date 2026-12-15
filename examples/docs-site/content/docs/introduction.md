@@ -34,7 +34,7 @@ The header, search, theme tokens and page actions.
 
 | Feature                     | How it works                                                                                                |
 |-----------------------------|-------------------------------------------------------------------------------------------------------------|
-| Sidebar, breadcrumbs, pager | `nav()` and `pager()` from `spacepress/content`, read as the visitor                                        |
+| Sidebar, breadcrumbs, pager | `db.docs.nav()` and `db.docs.pager()`, read as the visitor                                                |
 | Table of contents           | The page's `##` and `###` headings, highlighted while you scroll                                            |
 | Search                      | ⌘K or `/` opens a dialog over every page; it needs no hosted index                                        |
 | Light and dark              | Follows the system until the reader picks one                                                               |
