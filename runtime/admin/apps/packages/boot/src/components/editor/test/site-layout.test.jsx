@@ -1,5 +1,5 @@
 import { waitFor } from '@testing-library/react';
-import { mountCanvasStyles } from '../site-layout';
+import { attachCanvasStyles, mountCanvasStyles } from '../site-layout';
 
 it( 'activates only permitted layout images and leaves the title and article in Gutenberg', async () => {
 	const frame = document.createElement( 'iframe' );
@@ -59,5 +59,27 @@ it( 'keeps unstyled chrome out of the autofocus path and cancels pending layouts
 	cancel();
 	late.dispatchEvent( new Event( 'load' ) );
 	expect( body.querySelector( 'nav' ) ).toBeNull();
+	frame.remove();
+} );
+
+it( 'refreshes the saved byline without reloading styles or losing the title', () => {
+	const frame = document.createElement( 'iframe' );
+	document.body.append( frame );
+	const { body, head } = frame.contentDocument;
+	body.innerHTML = '<div class="editor-visual-editor__post-title-wrapper"><h1>My title</h1></div>';
+	const layout = ( byline ) => `<header><h1 data-sp-title class="headline"></h1><p>${ byline }</p></header><div data-sp-page-slot></div>`;
+	const canvas = attachCanvasStyles( body, [ '/main.css' ] );
+	canvas.render( layout( 'New' ) );
+	const sheet = head.querySelector( 'link' );
+	sheet.dispatchEvent( new Event( 'load' ) );
+	const title = body.querySelector( 'h1' );
+	expect( body.querySelector( 'p' ) ).toHaveTextContent( 'New' );
+	canvas.render( layout( 'Saved' ) );
+	expect( head.querySelector( 'link' ) ).toBe( sheet );
+	expect( body.querySelector( 'h1' ) ).toBe( title );
+	expect( title ).toHaveClass( 'headline' );
+	expect( body.querySelector( 'p' ) ).toHaveTextContent( 'Saved' );
+	canvas.dispose();
+	expect( head.querySelector( 'link' ) ).toBeNull();
 	frame.remove();
 } );

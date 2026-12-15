@@ -210,6 +210,14 @@ function mountSiteLayout( body: HTMLElement, html: string, component: boolean, i
 }
 
 export function mountCanvasStyles( body: HTMLElement, layout: string | null | undefined, styles: string[], component = false, images?: LayoutImages ) {
+	const canvas = attachCanvasStyles( body, styles );
+	canvas?.render( layout, component, images );
+	return canvas?.dispose;
+}
+
+// Saving a draft refreshes the layout in the same iframe. Keep its loaded
+// stylesheets in place while replacing the byline, image controls and chrome.
+export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 	const doc = body.ownerDocument;
 	// App CSS can style the document canvas, never wp-admin itself.
 	if ( doc === document ) return;
@@ -217,13 +225,17 @@ export function mountCanvasStyles( body: HTMLElement, layout: string | null | un
 	// the new title. Project it only once its styles have loaded or failed.
 	let unmount: ( () => void ) | undefined;
 	let pending = styles.length;
-	function mount() {
-		if ( layout ) unmount = mountSiteLayout( body, layout, component, images );
+	let project: ( () => void ) | undefined;
+	function render( layout: string | null | undefined, component = false, images?: LayoutImages ) {
+		project = () => {
+			unmount?.();
+			unmount = layout ? mountSiteLayout( body, layout, component, images ) : undefined;
+		};
+		if ( ! pending ) project();
 	}
 	function settled() {
-		if ( --pending === 0 ) mount();
+		if ( --pending === 0 ) project?.();
 	}
-	if ( ! pending ) mount();
 	const canvas = doc.createElement( 'style' );
 	canvas.textContent = `
 		[data-sp-layout] button[data-sp-image] {
@@ -251,14 +263,18 @@ export function mountCanvasStyles( body: HTMLElement, layout: string | null | un
 		doc.head.append( link );
 		return link;
 	} );
-	return () => {
+	function dispose() {
 		unmount?.();
 		canvas.remove();
 		for ( const link of sheets ) {
 			link.onload = link.onerror = null;
 			link.remove();
 		}
-	};
+	}
+	function matches( next: HTMLElement, urls: string[] ) {
+		return next === body && urls.length === styles.length && urls.every( ( url, i ) => url === styles[ i ] );
+	}
+	return { matches, render, dispose };
 }
 
 // Revisions and BlockPreview mount their own canvases without a contentRef.

@@ -40,7 +40,7 @@ test('edit the visible block, insert content, review revisions and return to the
       return <article>
         <header>
           <h1 data-sp-title="">{post.title}</h1>
-          <p>{post.byline} <time>Today</time></p>
+          <p>{post.byline || post.title} <time>Today</time></p>
         </header>
         {post.image && post.image.src
           ? <img data-sp-image-field="image" src={post.image.src} alt={post.image.alt ?? ""} />
@@ -537,5 +537,11 @@ title: Grid example
     await expect(title).toBeEditable();
     await expect(editor.getByRole('button', { name: 'Add image' }).first()).toBeVisible();
     await expect(editor.locator('footer')).toHaveText('Site footer');
+    const styles = await editor.locator('head link[rel="stylesheet"][href*="spacepress-app-"]').first().elementHandle();
+    await title.fill('First save');
+    await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+    await expect(editor.getByText('First save Today')).toBeVisible({ timeout: 15000 });
+    await expect(title).toHaveText('First save');
+    assert.equal(await styles.evaluate(sheet => sheet.isConnected), true, 'the saved layout keeps its loaded stylesheet');
   });
 });
