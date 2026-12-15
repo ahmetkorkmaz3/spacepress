@@ -20,7 +20,45 @@ test('edit the visible block, insert content, review revisions and return to the
   await mkdir(join(app, 'sp/app/about'), { recursive: true });
   await mkdir(join(app, 'sp/components'));
   await writeFile(join(app, 'spacepress.config.ts'), 'export default { name: "canvas" };');
-  await writeFile(join(app, 'sp/schema.ts'), 'export {};');
+  await writeFile(join(app, 'sp/schema.ts'), `
+    import { extend, f } from "spacepress";
+    export const posts = extend("posts", { fields: {
+      byline: f.text().optional(),
+      thumbnail: f.media({ accept: "image" }).optional(),
+      image: f.group({
+        src: f.text().optional(), alt: f.text().optional(),
+        width: f.integer().optional(), height: f.integer().optional(),
+      }).optional(),
+    } });
+  `);
+  await mkdir(join(app, 'sp/app/blog/[slug]'), { recursive: true });
+  await writeFile(join(app, 'sp/app/blog/[slug]/layout.tsx'), `
+    import { type LayoutProps, notFound } from "spacepress/app";
+    export default async function Layout({ children, params, db }: LayoutProps<"blog/[slug]">) {
+      const post = await db.posts.get({ slug: params.slug });
+      if (!post) notFound();
+      return <article>
+        <header>
+          <h1 data-sp-title="">{post.title}</h1>
+          <p>{post.byline} <time>Today</time></p>
+        </header>
+        {post.image && post.image.src
+          ? <img data-sp-image-field="image" src={post.image.src} alt={post.image.alt ?? ""} />
+          : <div data-sp-image-field="image" hidden />}
+        <div hidden data-sp-image-field="thumbnail" />
+        {children}
+      </article>;
+    }
+  `);
+  await writeFile(join(app, 'sp/app/blog/[slug]/page.tsx'), `
+    import { Content, notFound, type PageProps } from "spacepress/app";
+    export const canonical = "posts";
+    export default async function Post({ params, db }: PageProps<"blog/[slug]">) {
+      const post = await db.posts.get({ slug: params.slug });
+      if (!post) notFound();
+      return <Content value={post.content ?? ""} />;
+    }
+  `);
   await writeFile(join(app, 'sp/app/layout.tsx'), `
     import type { LayoutProps } from "spacepress/app";
     import "./page.css";
@@ -364,4 +402,62 @@ title: Grid example
   await expect(exit).toBeVisible();
   await exit.click();
   await expect(page.getByRole('link', { name: 'Edit', exact: true })).toBeVisible();
+
+  await t.test('edit the post title and cover in the layout without changing the body', async () => {
+    const headers = { Authorization: 'Basic ' + Buffer.from(users.admin.appPassword).toString('base64') };
+    const upload = await fetch(url + '/wp-json/wp/v2/media?alt_text=New%20cover', {
+      method: 'POST',
+      headers: { ...headers, 'Content-Disposition': 'attachment; filename="replacement.png"', 'Content-Type': 'image/png' },
+      body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'),
+    });
+    assert.equal(upload.status, 201);
+    const media = await upload.json();
+    const meta = { byline: 'Editor', image: { src: '/wp-includes/images/blank.gif', alt: 'Original cover', width: 40, height: 20 } };
+    const body = '<!-- wp:paragraph -->\n<p>Article body</p>\n<!-- /wp:paragraph -->';
+    const created = await fetch(url + '/wp-json/wp/v2/posts', {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Field notes', slug: 'field-notes', status: 'publish', content: body, meta }),
+    });
+    assert.equal(created.status, 201);
+    const post = await created.json();
+    await page.goto(url + '/blog/field-notes/');
+    await expect(page.getByAltText('Original cover')).toBeVisible();
+    await edit.click();
+    const title = canvas.locator('h1');
+    await expect(canvas.locator('time')).toHaveText('Today', { timeout: 30000 });
+    await expect(canvas.getByText('Editor Today')).toBeVisible();
+    await expect(canvas.locator('header a')).not.toHaveAttribute('href');
+    await expect(canvas.locator('footer')).toHaveText('Site footer');
+    await expect(title).toHaveText('Field notes');
+    await expect(title).toHaveAttribute('contenteditable', 'true');
+    const replace = canvas.getByRole('button', { name: 'Replace image' });
+    await expect(replace).toBeVisible();
+    await expect(canvas.locator('h1, time, img, .is-root-container p')).toHaveText(['Field notes', 'Today', '', 'Article body']);
+    await title.fill('Updated notes');
+    await replace.click();
+    const library = host.getByRole('dialog', { name: 'Media Library' });
+    await library.getByRole('option', { name: /replacement/i }).click();
+    await library.getByRole('button', { name: 'Select', exact: true }).click();
+    await expect(canvas.locator('img')).toHaveAttribute('src', media.source_url);
+    await canvas.getByRole('button', { name: 'Add image' }).click();
+    await library.getByRole('option', { name: /replacement/i }).click();
+    await library.getByRole('button', { name: 'Select', exact: true }).click();
+    await expect(replace.getByAltText('New cover')).toHaveCount(2);
+    await action('Save').first().click();
+    await host.getByText('updated.', { exact: false }).first().waitFor();
+    await styles.click();
+    await expect(replace).toHaveCount(0);
+    await styles.click();
+    await expect(replace.getByAltText('New cover').first()).toHaveAttribute('src', media.source_url);
+    await nav.getByRole('button', { name: 'Back to page' }).click();
+    await expect(page.locator('h1')).toHaveText('Updated notes');
+    await expect(page.getByAltText('New cover')).toHaveAttribute('src', media.source_url);
+    const saved = await fetch(url + '/wp-json/wp/v2/posts/' + post.id + '?context=edit', { headers });
+    assert.equal(saved.status, 200);
+    const record = await saved.json();
+    assert.deepEqual(record.meta.image, { src: media.source_url, alt: 'New cover', width: 1, height: 1 });
+    assert.equal(record.meta.thumbnail, media.id);
+    assert.equal(record.meta.byline, meta.byline);
+    assert.equal(record.content.raw, post.content.raw);
+  });
 });

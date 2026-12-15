@@ -8,6 +8,7 @@
 
 use SpacePress\Wp\AppRouter;
 use SpacePress\Wp\Editing;
+use SpacePress\Wp\FieldBindings;
 use SpacePress\Wp\RevisionVersions;
 
 /** Translate a browser pathname to the local path expected by editing-describe. */
@@ -90,6 +91,7 @@ function sp_admin_page_canvas( WP_REST_Request $request ): WP_REST_Response {
 			'postId'      => (string) $id,
 			'postType'    => $type,
 			'layout'      => $layout,
+			'imageFields' => is_callable( array( FieldBindings::class, 'image_fields' ) ) ? FieldBindings::image_fields( $type ) : array(),
 			'styles'      => $styles,
 			'canCopyPage' => 'page' === $type && sp_admin_can_copy_page( $id ),
 		)

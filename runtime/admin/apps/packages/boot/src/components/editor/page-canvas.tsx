@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import apiFetch from '@wordpress/api-fetch';
-import { mountCanvasStyles, onCanvasLoad } from './site-layout';
+import { mountCanvasStyles, onCanvasLoad, type ImageFields, type ImageSlot } from './site-layout';
 import { BlockPlacement } from './block-placement';
 import { SectionFocus } from './section-focus';
 import { ModePicker, type useCanvasMode } from './canvas-mode';
@@ -21,6 +21,7 @@ import { isEmbedded } from '../../embed';
 import { returnPath } from '../../return-link';
 
 type SiteLayout = {
+	imageFields?: ImageFields;
 	versionId?: string | null;
 	postId: string;
 	postType: string;
@@ -99,15 +100,18 @@ export function usePageCanvas( postType: string, postId: string, preview: boolea
 		return select( blockStore ).getBlockOrder()[ page.block ] ?? null;
 	}, [ page, postType, postId ] );
 	const { selectBlock } = useDispatch( blockStore );
-	const mountStyles = useCallback( ( body: HTMLElement ) => {
+	const [ images, setImages ] = useState< ImageSlot[] >( [] );
+	const mountStyles = useCallback( ( body: HTMLElement, live = false ) => {
 		if ( ! styled || ( ! site && ! page ) ) return;
-		return mountCanvasStyles( body, site?.layout, site?.styles.length ? site.styles : page?.styles ?? [] );
+		return mountCanvasStyles( body, site?.layout, site?.styles.length ? site.styles : page?.styles ?? [], false,
+			live && site?.imageFields ? { fields: site.imageFields, mount: setImages } : undefined );
 	}, [ page, site, styled ] );
 	const revisionBlock = useRef< number | null >( null );
 	const lastSelection = useRef< number | null >( null );
 	const styleRef = useRefEffect( ( body: HTMLElement ) => {
-		const unmount = mountStyles( body );
+		const unmount = mountStyles( body, true );
 		return () => {
+			setImages( [] );
 			const blocks = Array.from( body.querySelectorAll( '.is-root-container > [data-block]' ) );
 			const index = blocks.findIndex( ( block ) => block.matches( '.is-selected, .has-child-selected' ) );
 			lastSelection.current = index < 0 ? null : index;
@@ -146,7 +150,7 @@ export function usePageCanvas( postType: string, postId: string, preview: boolea
 			consume
 		);
 	}, [ page, site, clientId, selectBlock ] );
-	return { page, site, body, setBody, deck: presentation === page, styleRef, focusRef, revisionsRef, styled, setStyled };
+	return { page, site, images, body, setBody, deck: presentation === page, styleRef, focusRef, revisionsRef, styled, setStyled };
 }
 
 export function PageNavigation( { page, site, styled, setStyled, body, deck, canvas, children }: {
