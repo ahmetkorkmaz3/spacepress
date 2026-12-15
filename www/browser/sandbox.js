@@ -37,36 +37,24 @@ class Sandbox extends HTMLElement {
   static observedAttributes = ["data-key"];
 
   connectedCallback() {
-    this.scheduleMount();
+    // The router can restore a DOM copy of an activated editor without its listeners.
+    this.querySelector(":scope > .sp-sb-root")?.remove();
+    this.classList.remove("sp-sb-ready");
+    delete this.dataset.ready;
   }
 
   attributeChangedCallback(name, oldValue, newValue) {
-    if (name === "data-key" && oldValue !== null && oldValue !== newValue && this.isConnected) {
-      this.scheduleMount(true);
-    }
+    if (oldValue !== null && oldValue !== newValue) this.teardown();
   }
 
   disconnectedCallback() {
     this.teardown();
   }
 
-  scheduleMount(force = false) {
-    if (this.mountQueued && !force) return;
-    this.mountQueued = true;
-    queueMicrotask(() => {
-      this.mountQueued = false;
-      if (!this.isConnected) return;
-      const key = this.getAttribute("data-key") ?? "";
-      if (!force && this.initialized && this.mountedKey === key && this.uiRoot?.isConnected) return;
-      this.mount();
-    });
-  }
-
   teardown() {
-    this.bootToken = (this.bootToken ?? 0) + 1;
+    this.revision = (this.revision ?? 0) + 1;
+    this.preparing = null;
     clearTimeout(this.timer);
-    this.io?.disconnect();
-    this.io = undefined;
     this.detachEditor?.();
     this.detachEditor = undefined;
     this.editor = undefined;
@@ -76,23 +64,20 @@ class Sandbox extends HTMLElement {
     this.outView = undefined;
     this.uiRoot?.remove();
     this.uiRoot = undefined;
-    this.booting = false;
-    this.initialized = false;
+    this.compiler = null;
     delete this.dataset.ready;
     this.classList.remove("sp-sb-ready");
   }
 
-  mount() {
+  activate(preset) {
     this.teardown();
-    this.initialized = true;
-    this.mountedKey = this.getAttribute("data-key") ?? "";
 
     const defs = this.querySelector(":scope > .sp-sb-defs") ?? this;
     const baseNode = defs.querySelector(":scope > sp-base");
     this.baseSource = baseNode ? normalizeText(baseNode.textContent) : null;
     this.baseFile = baseNode?.getAttribute("file") ?? "spacepress.config.ts";
 
-    const presetNodes = [...defs.querySelectorAll(":scope > sp-preset")];
+    const presetNodes = [...defs.querySelectorAll("sp-preset")];
     if (presetNodes.length === 0) {
       const text = normalizeText(defs.textContent);
       this.presets = [{
@@ -112,39 +97,22 @@ class Sandbox extends HTMLElement {
       }));
     }
 
-    this.activePreset = 0;
-    this.currentCode = this.presets[0].code;
+    this.activePreset = Number(preset ?? 0);
+    this.currentCode = this.presets[this.activePreset].code;
     this.showDiff = this.hasAttribute("diff");
     this.selectedOutput = "";
     this.outputs = {};
     this.baselineOutputs = {};
     this.previousOutputs = {};
     this.baseMigrations = {};
-    this.compiler = null;
 
-    // Remove any stale rendered UI while leaving .sp-sb-defs intact for Preact router morphing.
-    for (const child of [...this.children]) {
-      if (!child.classList.contains("sp-sb-defs")) child.remove();
-    }
     this.uiRoot = el("div", { className: "sp-sb-root" });
     this.append(this.uiRoot);
     this.buildChrome();
     this.renderSourceEditor();
-
-    if (this.hasAttribute("open")) {
-      this.bootCompiler();
-    } else if ("IntersectionObserver" in window) {
-      this.io = new IntersectionObserver((entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          this.io?.disconnect();
-          this.io = undefined;
-          this.bootCompiler();
-        }
-      }, { rootMargin: "320px 0px" });
-      this.io.observe(this);
-    } else {
-      this.bootCompiler();
-    }
+    if (preset === undefined) this.editor.focus({ preventScroll: true });
+    else this.presetButtons[this.activePreset].focus({ preventScroll: true });
+    this.compileCurrent(true);
   }
 
   buildChrome() {
@@ -155,7 +123,7 @@ class Sandbox extends HTMLElement {
       this.presetButtons = this.presets.map((preset, idx) => {
         const btn = el("button", {
           type: "button",
-          className: `sp-sb-preset${idx === 0 ? " is-active" : ""}`,
+          className: `sp-sb-preset${idx === this.activePreset ? " is-active" : ""}`,
           textContent: preset.label,
         });
         btn.onclick = () => this.selectPreset(idx);
@@ -168,7 +136,9 @@ class Sandbox extends HTMLElement {
 
     const actions = el("div", { className: "sp-sb-actions" });
     this.statusBadge = el("button", { type: "button", className: "sp-sb-status", textContent: "Ready to compile", disabled: true });
+    this.statusBadge.setAttribute("aria-live", "polite");
     this.statusBadge.onclick = () => {
+      if (!this.compiler) return this.compileCurrent(true);
       const diag = this.uiRoot?.querySelector(".sp-inline-diag");
       if (diag) diag.scrollIntoView({ behavior: "smooth", block: "center" });
     };
@@ -184,7 +154,7 @@ class Sandbox extends HTMLElement {
       this.currentCode = this.presets[this.activePreset].code;
       this.updateResetState();
       this.renderSourceEditor();
-      if (this.compiler) this.compileCurrent(true);
+      this.compileCurrent(true);
     };
     actions.append(this.statusBadge, this.diffBtn, this.resetBtn);
 
@@ -210,7 +180,7 @@ class Sandbox extends HTMLElement {
 
     const sourcePane = el("div", { className: "sp-sb-pane sp-sb-source" });
     const sourceHead = el("div", { className: "sp-sb-pane-bar" },
-      el("span", { className: "sp-sb-file-label", textContent: this.presets[0].file }),
+      el("span", { className: "sp-sb-file-label", textContent: this.presets[this.activePreset].file }),
       el("span", { className: "sp-sb-edit-hint", textContent: "Editable TypeScript" }),
     );
     this.sourceFileLabel = sourceHead.querySelector(".sp-sb-file-label");
@@ -332,7 +302,7 @@ class Sandbox extends HTMLElement {
     this.updateDescription();
     this.updateResetState();
     this.renderSourceEditor();
-    if (this.compiler) this.compileCurrent(true);
+    this.compileCurrent(true);
   }
 
   renderInlineAnnotation(annotation) {
@@ -449,11 +419,10 @@ class Sandbox extends HTMLElement {
         this.currentCode = file.contents;
         this.updateResetState();
         this.setStatus("building", "Compiling…");
+        // Invalidate pending diagnostics immediately, including during the debounce.
+        this.revision++;
         clearTimeout(this.timer);
-        this.timer = setTimeout(() => {
-          if (this.compiler) this.compileCurrent(false);
-          else this.bootCompiler();
-        }, 120);
+        this.timer = setTimeout(() => this.compileCurrent(false), 120);
       },
     });
     this.detachEditor = this.editor.edit(this.sourceView);
@@ -465,7 +434,7 @@ class Sandbox extends HTMLElement {
     const clickable = state === "error" || state === "warn";
     this.statusBadge.disabled = !clickable;
     this.statusBadge.classList.toggle("is-clickable", clickable);
-    this.statusBadge.title = clickable ? "Jump to diagnostic" : "";
+    this.statusBadge.title = clickable && this.compiler ? "Jump to diagnostic" : "";
   }
 
   syncTabOverflow() {
@@ -486,34 +455,14 @@ class Sandbox extends HTMLElement {
     }
   }
 
-  async bootCompiler() {
-    if (this.booting || this.compiler) return;
-    const token = (this.bootToken = (this.bootToken ?? 0) + 1);
-    this.booting = true;
-    this.setStatus("loading", "Loading compiler…");
-    try {
-      const compiler = await loadCompiler();
-      if (!this.isConnected || this.bootToken !== token) return;
-      this.compiler = compiler;
-      if (this.baseSource) {
-        const baseRes = this.compiler.compile({
-          name: "sandbox",
-          files: this.buildFileMap(this.baseFile, this.baseSource),
-        });
-        if (baseRes.output) {
-          this.baseMigrations = migrationInputs(baseRes.output.migrations);
-          this.baselineOutputs = this.extractOutputs(baseRes.output);
-        }
-      }
-      this.compileCurrent(true);
-      this.dataset.ready = "";
-    } catch (err) {
-      if (this.isConnected && this.bootToken === token) {
-        this.setStatus("error", `Compiler failed: ${err.message ?? err}`);
-      }
-    } finally {
-      if (this.bootToken === token) this.booting = false;
-    }
+  async prepareCompiler() {
+    const { baseFile, baseSource } = this;
+    const compiler = await loadCompiler();
+    const base = baseSource && await compiler.compile({
+      name: "sandbox",
+      files: this.buildFileMap(baseFile, baseSource),
+    });
+    return { compiler, baseline: base?.output };
   }
 
   buildFileMap(file, code) {
@@ -537,20 +486,42 @@ class Sandbox extends HTMLElement {
     return map;
   }
 
-  compileCurrent(isReset) {
+  async compileCurrent(reset) {
+    clearTimeout(this.timer);
+    const revision = ++this.revision;
     const preset = this.presets[this.activePreset];
-    const started = performance.now();
-    let result;
+    this.resetOnBuild ||= reset;
+    let result, started;
     try {
-      result = this.compiler.compile({
+      if (!this.compiler) {
+        this.setStatus("loading", "Loading compiler…");
+        const { compiler, baseline } = await (this.preparing ??= this.prepareCompiler());
+        if (revision !== this.revision) return;
+        this.preparing = null;
+        this.compiler = compiler;
+        if (baseline) {
+          this.baseMigrations = migrationInputs(baseline.migrations);
+          this.baselineOutputs = this.extractOutputs(baseline);
+        }
+      }
+      this.setStatus("building", "Compiling…");
+      started = performance.now();
+      result = await this.compiler.compile({
         name: "sandbox",
         files: { ...this.buildFileMap(preset.file, this.currentCode), ...this.baseMigrations },
       });
     } catch (err) {
-      this.setStatus("error", `Error: ${err.message ?? err}`);
+      if (revision !== this.revision) return;
+      this.preparing = null;
+      this.compiler = null;
+      delete this.dataset.ready;
+      this.setStatus("error", "Retry compilation");
+      this.problems.replaceChildren(el("li", { textContent: String(err.message ?? err) }));
+      this.problems.hidden = false;
       return;
     }
-
+    if (revision !== this.revision) return;
+    this.dataset.ready = "";
     this.problems.replaceChildren();
     this.problems.hidden = true;
     this.warningsEl.replaceChildren();
@@ -575,6 +546,8 @@ class Sandbox extends HTMLElement {
     this.applyInlineDiagnostics([], lintWarnings);
 
     const nextOutputs = this.extractOutputs(result.output);
+    const isReset = this.resetOnBuild;
+    this.resetOnBuild = false;
     if (isReset) {
       this.previousOutputs = this.baseSource ? { ...this.baselineOutputs } : { ...nextOutputs };
       this.outputs = nextOutputs;
@@ -624,7 +597,7 @@ class Sandbox extends HTMLElement {
       this.currentCode = next;
       this.updateResetState();
       this.renderSourceEditor();
-      if (this.compiler) this.compileCurrent(false);
+      this.compileCurrent(false);
     }
   }
 

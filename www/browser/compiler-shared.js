@@ -1,19 +1,63 @@
 // Shared lazy singleton loaders for the in-browser Rust/OXC WASM compiler, file tree bundle,
 // and per-example Playground catalog modules. Both <sp-play> and <sp-sandbox> reuse the same
 // instantiated compiler so compiler.wasm is fetched once.
-import { Compiler } from "../lib/compiler.ts";
-
 const base = new URL(".", import.meta.url);
 let compilerPromise;
 let treesPromise;
 let legacyCatalogPromise;
 const examplePromises = new Map();
 
+// Multiple sandboxes can compile concurrently. Route replies to the initiating
+// widget, and let existing widgets reconnect if a worker fails after startup.
+function startCompiler() {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL(SP_COMPILER_WORKER, base), { type: "module", name: "SpacePress compiler" });
+    const pending = new Map();
+    let nextId = 0;
+    let stopped = false;
+
+    function stop(error) {
+      if (stopped) return;
+      stopped = true;
+      worker.terminate();
+      compilerPromise = undefined;
+      reject(error);
+      for (const job of pending.values()) job.reject(error);
+      pending.clear();
+    }
+
+    function compile(request) {
+      if (stopped) return loadCompiler().then(compiler => compiler.compile(request));
+      return new Promise((resolve, reject) => {
+        const id = ++nextId;
+        worker.postMessage({ id, request });
+        pending.set(id, { resolve, reject });
+      });
+    }
+
+    worker.onmessage = ({ data }) => {
+      if (data.ready) return resolve({ compile });
+      if (data.id === undefined) return stop(new Error(data.error));
+      const job = pending.get(data.id);
+      pending.delete(data.id);
+      if (data.error) job.reject(new Error(data.error));
+      else job.resolve(data.result);
+    };
+    worker.onerror = event => {
+      event.preventDefault();
+      stop(new Error(event.message || "The compiler worker failed to start."));
+    };
+    worker.onmessageerror = () => stop(new Error("Could not read the compiler response."));
+  });
+}
+
 export function loadCompiler() {
   if (!compilerPromise) {
-    compilerPromise = Compiler.load(fetch(new URL("compiler.wasm", base)));
-    // Observe failures even while the example is loading. Let the next attempt fetch again.
-    compilerPromise.catch(() => { compilerPromise = undefined; });
+    const starting = startCompiler();
+    compilerPromise = starting;
+    // Playground starts loading before it awaits the example. Observe early
+    // failures and allow a fresh attempt, including synchronous Worker errors.
+    starting.catch(() => { if (compilerPromise === starting) compilerPromise = undefined; });
   }
   return compilerPromise;
 }

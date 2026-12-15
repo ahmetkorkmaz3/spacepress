@@ -533,6 +533,21 @@ sp-sandbox {
   }
 }
 
+/* The first preset is the readable source until the visitor starts the editor. */
+sp-sandbox:not(.sp-sb-ready) { min-height: 0; }
+.sp-sb-ready > .sp-sb-defs, .sp-sb-defs sp-preset:not(:first-child) { display: none; }
+.sp-sb-defs { display: flex; flex-direction: column; height: 100%; }
+.sp-sb-defs .sp-sb-grid {
+  display: block;
+  height: auto;
+  max-height: 525px;
+  overflow: auto;
+  padding: 16px;
+  white-space: pre;
+  font: 13px/21px var(--font-mono);
+  color: var(--ink-secondary);
+}
+
 .sp-sb-head {
   display: flex;
   flex-wrap: wrap;
@@ -581,6 +596,7 @@ sp-sandbox {
 /* The compile status is a dot and a line of mono text, coloured only by its state. */
 .sp-sb-status {
   display: inline-flex;
+  line-height: normal;
   align-items: center;
   gap: 8px;
   margin-right: 6px;
@@ -1013,6 +1029,15 @@ sp-example > sp-code {
   sp-example > sp-code { height: 360px; }
 }
 sp-example > sp-code.sp-open { display: block; }
+sp-example:not(.sp-drawn) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+sp-example .sp-example-tree.sp-sb-pane-bar { height: 45px; border-right: 0; }
+sp-example:not(.sp-drawn) > sp-code[file] { padding-top: 12px; }
+@media (scripting: none) {
+  .sp-sb-defs button, .sp-example-tree button { display: none; }
+}
 
 /* Full playground (<sp-play>) */
 sp-play {

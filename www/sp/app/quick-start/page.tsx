@@ -36,7 +36,7 @@ export default function QuickStartPage() {
             <span className="sp-step-num">2</span>
             <h2>Change the greeting</h2>
           </div>
-          <p>The form in <code>sp/app/page.tsx</code> calls <code>greet</code> on the server. Replace <code>Hello</code> with <code>Welcome</code> below to see the generated PHP change.</p>
+          <p>The form in <code>sp/app/page.tsx</code> calls <code>greet</code> on the server. Choose <strong>Edit &amp; run</strong> below and replace <code>Hello</code> with <code>Welcome</code> to see the generated PHP change.</p>
           <Sandbox title="Greeting" defaultTab="functions.php" presets={[
             { label: "Greeting", file: "sp/server.ts", code: starterMutation },
           ]} />

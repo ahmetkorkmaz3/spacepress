@@ -28,6 +28,9 @@ const el = (tag, props = {}, ...children) => {
 class Play extends HTMLElement {
   static observedAttributes = ["data-open", "data-picker", "data-share", "open", "picker", "share", "example", "file", "shared", "hint"];
 
+  revision = 0;
+  builds = Promise.resolve();
+
   hasFlag(name) {
     return this.hasAttribute(`data-${name}`) || this.hasAttribute(name);
   }
@@ -49,10 +52,13 @@ class Play extends HTMLElement {
   teardown() {
     this.startToken = (this.startToken ?? 0) + 1;
     this.exampleToken = (this.exampleToken ?? 0) + 1;
+    this.revision++;
+    this.files = undefined;
+    this.compiled = undefined;
     clearTimeout(this.pending);
+    this.editor = undefined;
     this.detach?.();
     this.detach = undefined;
-    this.editor = undefined;
     this.compiler = undefined;
     this.sourceView?.cleanUp();
     this.sourceView = undefined;
@@ -138,7 +144,7 @@ class Play extends HTMLElement {
     treesPromise.then((trees) => {
       if (!trees || !this.isConnected || this.startToken !== token) return;
       this.FileTree = trees.FileTree;
-      if (this.compiler) this.trees();
+      if (this.previous) this.trees();
       else this.renderSourceTree();
     });
 
@@ -163,9 +169,7 @@ class Play extends HTMLElement {
     }
     if (!this.isConnected || this.startToken !== token) return;
     this.compiler = compiler;
-    this.runBtn.disabled = this.panes.inert;
-    this.compileCurrent();
-    this.dataset.ready = "";
+    if (!this.panes.inert) this.requestBuild();
   }
 
   say(state, text) { this.status.dataset.state = state; this.status.textContent = text; }
@@ -287,10 +291,11 @@ class Play extends HTMLElement {
     };
   }
 
-  compile(sources) {
-    const { check, output: out } = this.compiler.compile(runRequest(this.name, sources, this.currentExample.run.ledger));
+  async compile(sources) {
+    const { ledger } = this.currentExample.run;
+    const { check, output: out } = await this.compiler.compile(runRequest(this.name, sources, ledger));
     if (!check.ok || !out) return { check, out: null, files: {} };
-    const committed = migrationInputs(Object.entries(this.currentExample.run.ledger.files));
+    const committed = migrationInputs(Object.entries(ledger.files));
     const openapi = Object.entries(out.appPlugin).find(([file]) => file.endsWith("/sp/app/openapi.json"))?.[1];
     return { check, out, files: {
       "sp/app/schema.php": out.schemaPhp,
@@ -326,8 +331,14 @@ class Play extends HTMLElement {
     this.showSourceDiff = false; this.showOutputDiff = false; this.picked = false;
     this.wordpress.hidden = true; this.frame.removeAttribute("src");
     this.outputs = {};
-    this.previous = {};
-    this.original = {};
+    this.previous = this.original = undefined;
+    this.compiled = undefined;
+    this.lastDiagnostics = this.lastLintWarnings = undefined;
+    this.sharedNote.hidden = true;
+    this.clearMessages();
+    this.outputTree.replaceChildren();
+    this.showOutput();
+    delete this.dataset.ready;
     this.remember();
     this.showSource();
     this.renderSourceTree();
@@ -337,16 +348,31 @@ class Play extends HTMLElement {
     return Object.keys(this.files).some((file) => this.files[file] !== this.currentExample.files[file]);
   }
 
-  compileCurrent() {
-    if (!this.compiler || !this.currentExample) return;
-    const edited = this.hasEdits();
-    // Only shared edits or edits made while WASM loaded need a separate baseline build.
-    if (edited) this.original = this.previous = this.outputs = this.compile(this.currentExample.files).files;
-    this.rebuild(!edited);
+  requestBuild(debounce = false) {
+    clearTimeout(this.pending);
+    const revision = ++this.revision;
+    this.resetBtn.disabled = !this.hasEdits();
+    this.runBtn.disabled = true;
+    this.compiled = undefined;
+    if (!this.compiler) return;
+    this.say("building", "Compiling…");
+    // Serialize work for this editor so changes made during a slow compile coalesce.
+    // Invalidate the old result immediately, even during the typing debounce.
+    const enqueue = () => {
+      this.builds = this.builds.then(() => this.rebuild(revision)).catch((error) => {
+        if (revision !== this.revision) return;
+        this.say("failed", `The compiler stopped: ${error}`);
+        this.resetBtn.disabled = false;
+      });
+    };
+    if (debounce) this.pending = setTimeout(enqueue, 150);
+    else enqueue();
   }
 
   async loadExample(name, file) {
     const loadToken = (this.exampleToken = (this.exampleToken ?? 0) + 1);
+    this.revision++;
+    clearTimeout(this.pending);
     this.panes.inert = true;
     this.shareBtn.disabled = this.runBtn.disabled = true;
     this.say("loading", `Loading ${this.index.examples[name].title}…`);
@@ -356,6 +382,7 @@ class Play extends HTMLElement {
     } catch (error) {
       if (this.isConnected && this.exampleToken === loadToken) {
         this.pickerEl.value = this.name;
+        if (this.compiler && this.compiled === undefined) this.requestBuild();
         this.say("failed", `Could not load ${name}: ${error}`);
       }
       return;
@@ -363,7 +390,7 @@ class Play extends HTMLElement {
       if (this.isConnected && this.exampleToken === loadToken) {
         this.panes.inert = false;
         this.shareBtn.disabled = false;
-        this.runBtn.disabled = !this.compiler;
+        this.runBtn.disabled = !this.compiled;
       }
     }
     if (!this.isConnected || this.exampleToken !== loadToken) return;
@@ -371,7 +398,7 @@ class Play extends HTMLElement {
     this.plugins = loaded.plugins;
     this.platform = loaded.platform;
     this.applyExample(name, loaded.example, file);
-    this.compileCurrent();
+    this.requestBuild();
   }
 
   tree(host, paths, selected, statuses, onSelect) {
@@ -488,8 +515,8 @@ class Play extends HTMLElement {
   }
 
   showSource() {
-    this.detach?.(); this.detach = undefined;
     this.editor = undefined;
+    this.detach?.(); this.detach = undefined;
     this.sourceView?.cleanUp();
     this.sourceBox.replaceChildren();
     this.activeAnnotationCount = 0;
@@ -506,17 +533,12 @@ class Play extends HTMLElement {
       renderAnnotation: (annotation) => this.renderInlineAnnotation(annotation),
     });
     this.sourceView.render({ file: { name, contents: this.files[name] }, containerWrapper: this.sourceBox });
-    this.editor = new Editor("file", { onChange: ({ file }) => {
-      if (file.name !== this.source || this.files[this.source] === file.contents) return;
-      this.files[this.source] = file.contents;
-      if (!this.compiler) {
-        this.resetBtn.disabled = !this.hasEdits();
-        return;
-      }
-      this.say("building", "Compiling…");
-      clearTimeout(this.pending);
-      this.pending = setTimeout(() => this.rebuild(), 150);
+    const editor = new Editor("file", { onChange: ({ file }) => {
+      if (this.editor !== editor || file.name !== this.source || this.files[file.name] === file.contents) return;
+      this.files[file.name] = file.contents;
+      this.requestBuild(true);
     } });
+    this.editor = editor;
     this.detach = this.editor.edit(this.sourceView);
     if (this.lastDiagnostics || this.lastLintWarnings) {
       this.applyInlineDiagnostics(this.lastDiagnostics ?? [], this.lastLintWarnings ?? []);
@@ -525,6 +547,7 @@ class Play extends HTMLElement {
 
   showOutput() {
     this.outputView?.cleanUp();
+    this.outputView = undefined;
     this.outputBox.replaceChildren();
     this.outputDiff.setAttribute("aria-pressed", String(this.showOutputDiff));
     const name = this.output;
@@ -547,14 +570,36 @@ class Play extends HTMLElement {
     this.tree(this.outputTree, paths, this.output, statuses, (path) => { this.output = path; this.picked = true; this.showOutput(); });
   }
 
-  rebuild(first = false) {
-    const started = performance.now();
+  clearMessages() {
     this.problems.replaceChildren();
     this.warningsEl.replaceChildren();
     this.warningsEl.hidden = true;
     this.hintsEl.replaceChildren();
+  }
+
+  async rebuild(revision) {
+    if (revision !== this.revision) return;
+    const started = performance.now();
+    const files = this.files;
+    const first = !this.original && !this.hasEdits();
     let result;
-    try { result = this.compile(this.files); } catch (error) { this.say("failed", `The compiler stopped: ${error}`); return; }
+    // A shared edit or an edit made while the worker starts needs the original
+    // output for its diff. Reuse that baseline across edits, never across resets.
+    if (!this.original) {
+      result = await this.compile(this.currentExample.files);
+      if (files !== this.files) return;
+      this.original = result.files;
+      if (revision !== this.revision) return;
+    }
+    if (!first) {
+      result = await this.compile(files);
+      if (revision !== this.revision) return;
+    }
+    if (!this.previous) this.previous = this.outputs = this.original;
+    this.compiled = result.out;
+    this.runBtn.disabled = !result.out;
+    this.dataset.ready = "";
+    this.clearMessages();
     if (!result.out) {
       this.lastDiagnostics = result.check.diagnostics;
       this.lastLintWarnings = [];
@@ -574,10 +619,9 @@ class Play extends HTMLElement {
       if (!this.outputView && this.output in this.outputs) this.showOutput();
       return;
     }
-    const same = !first && Object.keys(result.files).length === Object.keys(this.outputs).length &&
-      Object.keys(result.files).every((file) => result.files[file] === this.outputs[file]);
-    if (first) this.original = this.previous = this.outputs = result.files;
-    else if (!same) { this.previous = this.outputs; this.outputs = result.files; }
+    const same = first || (Object.keys(result.files).length === Object.keys(this.outputs).length &&
+      Object.keys(result.files).every((file) => result.files[file] === this.outputs[file]));
+    if (!same) { this.previous = this.outputs; this.outputs = result.files; }
     const differ = Object.keys(this.outputs).filter((file) => this.outputs[file] !== this.previous[file]);
     const ms = Math.round(performance.now() - started);
     const lintWarnings = result.out.lintWarnings ?? [];
@@ -611,7 +655,7 @@ class Play extends HTMLElement {
     const warningCount = lintWarnings.length + warnings.length;
     const warnSuffix = warningCount ? ` · ${warningCount} warning${warningCount === 1 ? "" : "s"}` : "";
     this.say(warningCount ? "warn" : "ok", `Built in ${ms} ms: ${Object.keys(this.outputs).length} files${differ.length ? `, ${differ.length} changed` : ""}${warnSuffix}.`);
-    if (!first && !same && differ.length) {
+    if (!same && differ.length) {
       const added = differ.find((file) => !(file in this.previous));
       const migration = differ.find((file) => file.endsWith("/migration.sql"));
       if (added) this.output = migration ?? added;
@@ -647,7 +691,7 @@ class Play extends HTMLElement {
     }
     if (changed) {
       this.showSource();
-      this.rebuild();
+      this.requestBuild();
     }
   }
 
@@ -692,8 +736,9 @@ class Play extends HTMLElement {
   }
 
   runInWordPress() {
-    if (!this.compiler || !this.currentExample) return;
-    const { output: out } = this.compiler.compile(runRequest(this.name, this.files, this.currentExample.run.ledger));
+    // Use the exact build displayed, including its generated migration IDs.
+    if (this.runBtn.disabled) return;
+    const out = this.compiled;
     this.wordpress.hidden = false;
     const refuse = (text) => { this.note.textContent = text; this.frame.hidden = true; this.tab.hidden = true; };
     if (!out) { refuse("Fix the compiler diagnostics first to run this app in WordPress."); return; }

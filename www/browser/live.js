@@ -37,7 +37,7 @@ async function check(files) {
   }
   if (files["EventCard.tsx"]) sources["sp/app/page.tsx"] = 'import { EventCard } from "../components/EventCard"; export default function Home() { return <EventCard />; }';
   const compiler = await loadCompiler();
-  const { check } = compiler.compile({ name: "sandbox", files: sources });
+  const { check } = await compiler.compile({ name: "sandbox", files: sources });
   if (!check.ok) {
     const d = check.diagnostics[0];
     throw new Error(`${d.location ? d.location.file + " · line " + d.location.line + " · " : ""}${d.code} ${d.message}`);

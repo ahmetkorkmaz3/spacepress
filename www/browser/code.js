@@ -158,7 +158,7 @@ function drawTree(node) {
   markDrawn(node);
 }
 
-function drawExample(node) {
+export function drawExample(node) {
   const files = [...node.querySelectorAll(":scope > sp-code")];
   const byPath = new Map(files.map((f) => [f.getAttribute("file"), f]));
   const notes = Object.fromEntries(files.filter((f) => f.hasAttribute("label")).map((f) => [f.getAttribute("file"), f.getAttribute("label")]));
@@ -247,7 +247,8 @@ function collectJobs(root = document) {
   const fresh = (selector) => [...root.querySelectorAll(selector)].filter((n) => !isDrawn(n));
 
   return [
-    ...fresh("sp-example").map((n) => () => drawExample(n)),
+    // Restore only previously opened explorers copied by the router.
+    ...fresh("sp-example.sp-drawn").map((n) => () => drawExample(n)),
     ...fresh("sp-diff").map((n) => () => drawDiff(n)),
     ...fresh("sp-tree").map((n) => () => drawTree(n)),
     ...fresh("sp-code").filter((n) => !n.closest("sp-example, sp-diff, sp-live")).map((n) => () => drawCode(n)),

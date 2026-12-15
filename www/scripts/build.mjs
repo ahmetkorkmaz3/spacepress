@@ -5,6 +5,7 @@
 //   public/interactive-*.js    editors and <sp-play>
 //   public/trees-*.js          lazy file trees
 //   public/play-data-*.js      one module per Playground example
+//   public/compiler-worker-*.js   shared background compiler
 //   public/compiler.wasm       the compiler built for the browser
 //   public/play-data-v2.json   the apps the playground can load (scripts/run-data.ts)
 //   public/play-data.json      the text-only catalog for older tabs
@@ -98,10 +99,12 @@ async function script(name, define) {
   if (bundle.outputs.length !== 1) throw new Error(`${name} came out as ${bundle.outputs.length} files, expected one`);
   return bundle.outputs[0].text();
 }
+const compilerWorker = writeHashedModule(out, "compiler-worker", await script("compiler-worker.js", {}));
 const trees = writeHashedModule(out, "trees", await script("trees.js", {}));
 const interactive = writeHashedModule(out, "interactive", await script("interactive.js", {
   SP_PLAY_INDEX: JSON.stringify(playIndex),
   SP_TREES: JSON.stringify(trees),
+  SP_COMPILER_WORKER: JSON.stringify(compilerWorker),
 }));
 writeFileSync(join(out, "site.js"), await script("site.js", {
   SP_INTERACTIVE: JSON.stringify(interactive),
@@ -150,4 +153,4 @@ console.log(`   generated llms.txt, llms-full.txt, search-index.json (${aiStats.
 
 const catalogFiles = Object.values(playIndex.examples).map(({ file }) => join(out, file));
 const kb = (f) => `${String(Math.round(statSync(f).size / 1024)).padStart(7)} KB  ${relative(site, f)}`;
-for (const f of [join(site, "sp", "data", "sources.ts"), join(out, "site.js"), join(out, interactive), join(out, trees), ...catalogFiles, join(out, "play-data-v2.json"), join(out, "compiler.wasm"), join(out, "llms.txt"), join(out, "search-index.json")]) console.log(kb(f));
+for (const f of [join(site, "sp", "data", "sources.ts"), join(out, "site.js"), join(out, interactive), join(out, compilerWorker), join(out, trees), ...catalogFiles, join(out, "play-data-v2.json"), join(out, "compiler.wasm"), join(out, "llms.txt"), join(out, "search-index.json")]) console.log(kb(f));
