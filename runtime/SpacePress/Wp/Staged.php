@@ -187,9 +187,8 @@ final class Staged {
 
 		return $db->transaction(
 			static function () use ( $db, $posts, $spec, $collection, $pk, $viewer, $rev, $takeover ): array {
-				self::open( $db, $posts, $spec, $collection, $pk, $viewer );
-				$rid = $posts->stagedLock( (int) $pk ) ?? throw self::nothing( $collection, $pk );
-				Rev::require( $collection, (int) $pk, $rev, $takeover, $viewer, staged: true );
+				[, $state] = self::open_for_write( $db, $posts, $spec, $collection, $pk, $viewer, $rev, $takeover );
+				$rid       = $state['id'];
 				self::retire( $posts, (int) $pk, $rid, 'discarded', $viewer );
 
 				return array( 'revision' => $rid );
@@ -211,13 +210,11 @@ final class Staged {
 
 		return $db->transaction(
 			static function () use ( $db, $posts, $spec, $collection, $pk, $viewer, $rev, $takeover, $locked_revision ): array {
-				[$live] = self::open( $db, $posts, $spec, $collection, $pk, $viewer );
-				$id     = (int) $pk;
-				$rid    = $locked_revision ?? $posts->stagedLock( $id ) ?? throw self::nothing( $collection, $pk );
-				Rev::require( $collection, $id, $rev, $takeover, $viewer, staged: true );
-				$state    = self::state( $posts, $spec, $collection, $id, $rid ) ?? throw self::nothing( $collection, $pk );
-				$patch    = self::patch( $spec, $collection, $state, $live, $viewer );
-				$previous = $db->actor();
+				[$live, $state] = self::open_for_write( $db, $posts, $spec, $collection, $pk, $viewer, $rev, $takeover, $locked_revision );
+				$id             = (int) $pk;
+				$rid            = $state['id'];
+				$patch          = self::patch( $spec, $collection, $state, $live, $viewer );
+				$previous       = $db->actor();
 				$db->setActor( $viewer?->user );
 				try {
 					$row = $db->update( $collection, $patch, array( $spec['primaryKey'] => $id ), true, $viewer )[0]
@@ -253,12 +250,10 @@ final class Staged {
 
 		return $db->transaction(
 			static function () use ( $db, $posts, $spec, $collection, $pk, $time, $viewer, $rev, $takeover ): array {
-				[$live] = self::open( $db, $posts, $spec, $collection, $pk, $viewer );
-				$id     = (int) $pk;
-				$rid    = $posts->stagedLock( $id ) ?? throw self::nothing( $collection, $pk );
-				Rev::require( $collection, $id, $rev, $takeover, $viewer, staged: true );
-				$state = self::state( $posts, $spec, $collection, $id, $rid ) ?? throw self::nothing( $collection, $pk );
-				$meta  = array_diff_key(
+				[$live, $state] = self::open_for_write( $db, $posts, $spec, $collection, $pk, $viewer, $rev, $takeover );
+				$id             = (int) $pk;
+				$rid            = $state['id'];
+				$meta           = array_diff_key(
 					$state['meta'],
 					array(
 						'promoteAt' => true,
@@ -779,16 +774,33 @@ final class Staged {
 	}
 
 	/**
+	 * Authorize and check the same locked revision. An update rule can depend on the staged fields,
+	 * so the lock and token check must see the payload that granted access in open().
+	 *
+	 * @return array{array, array}
+	 */
+	private static function open_for_write( Db $db, WpPostStore $posts, array $spec, string $collection, int|string $pk, ?Viewer $viewer, mixed $rev, bool $takeover, ?int $locked_revision = null ): array {
+		[$live, $state] = self::open( $db, $posts, $spec, $collection, $pk, $viewer, true, $locked_revision );
+		if ( null === $state ) {
+			throw self::nothing( $collection, $pk );
+		}
+		Rev::require( $collection, (int) $pk, $rev, $takeover, $viewer, staged: true, data: $state['values'] );
+
+		return array( $live, $state );
+	}
+
+	/**
 	 * The item's stored row and its staged version (or null), for a viewer whose update rule covers
 	 * the item: as the rule answers without data, or given the staged data, as a promote would ask
 	 * it. Anyone else gets the 404 of a missing item, whatever is staged.
 	 *
 	 * @return array{array, ?array}
 	 */
-	private static function open( Db $db, WpPostStore $posts, array $spec, string $collection, int|string $pk, ?Viewer $viewer ): array {
+	private static function open( Db $db, WpPostStore $posts, array $spec, string $collection, int|string $pk, ?Viewer $viewer, bool $write = false, ?int $locked_revision = null ): array {
 		$live  = self::item( $db, $spec, $collection, $pk );
 		$id    = (int) $pk;
-		$state = self::state( $posts, $spec, $collection, $id, $posts->stagedId( $id ) );
+		$rid   = $locked_revision ?? ( $write ? $posts->stagedLock( $id ) : $posts->stagedId( $id ) );
+		$state = self::state( $posts, $spec, $collection, $id, $rid );
 		// Whatever is staged, a caller the rule doesn't cover gets the same 404, even from a rule
 		// that throws on the staged data.
 		$permits = static function ( ?array $data ) use ( $db, $collection, $id, $viewer ): bool {

@@ -98,7 +98,7 @@ putenv( 'SP_HOOK_SECRET=whsec_test' );
 $functions = file_get_contents( dirname( __DIR__ ) . '/fixtures/blog/functions.php' ) . <<<'PHP'
 
 /** Every update of a post leaves one comment naming the change and who made it. */
-/** Editors only; and a rule that is handed `bio: "boom"` throws, as a buggy rule might. */
+/** Requires a proposed bio. A rule handed `bio: "boom"` throws, as a buggy rule might. */
 function riddles__access__update(\SpacePress\JsObject $ctx)
 {
     $data = \SpacePress\Js::prop($ctx, 'data');
@@ -107,7 +107,8 @@ function riddles__access__update(\SpacePress\JsObject $ctx)
     }
     $user = \SpacePress\Js::prop($ctx, 'user');
 
-    return $user !== null && in_array(\SpacePress\Js::prop($user, 'role'), ['editor', 'admin'], true);
+    return $data !== null && is_string(\SpacePress\Js::prop($data, 'bio'))
+        && $user !== null && in_array(\SpacePress\Js::prop($user, 'role'), ['editor', 'admin'], true);
 }
 
 function posts__afterUpdate(\SpacePress\JsObject $ctx)
@@ -1404,6 +1405,17 @@ eq(
 	array( $plain[0], $plain[1]['code'] ?? null )
 );
 eq( '… which is the 404', $with_throw[0], 404 );
+
+// An editor may update this row only when the rule receives the proposed bio.
+$path = "/riddles/$riddle/staged";
+[, $reviewed] = api( 'PATCH', $path, array( 'bio' => 'First' ), 'ed' );
+[, $changed] = api( 'PATCH', $path, array( 'bio' => 'Second' ), 'admin' );
+$stale = array( '_rev' => $reviewed['_rev'] );
+isProblem( 'a reader cannot probe the revision', api( 'POST', "$path/promote", $stale, 'sub' ), 404, 'not_found' );
+isProblem( 'a data-dependent update rule still checks the schedule token', api( 'POST', "$path/promote", $stale + array( 'at' => $at ), 'ed' ), 409, 'stale_revision', '/_rev' );
+isProblem( '… and the promote token', api( 'POST', "$path/promote", $stale, 'ed' ), 409, 'stale_revision', '/_rev' );
+isProblem( '… and the discard token', api( 'DELETE', $path, as: 'ed', query: $stale ), 409, 'stale_revision', '/_rev' );
+eq( 'the current review still promotes the latest bio', api( 'POST', "$path/promote", array( '_rev' => $changed['_rev'] ), 'ed' )[1]['bio'] ?? null, 'Second' );
 
 // 5. A promote fires the REST hooks an API update fires.
 $rest_seen = array();
