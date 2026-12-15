@@ -535,16 +535,43 @@ isProblem( 'a link lives a day at most', api( 'POST', "/posts/$pid/staged/previe
 
 isProblem( 'a scheduled promote needs a future time', api( 'POST', "/posts/$pid/staged/promote", array( 'at' => '2001-01-01T00:00:00Z' ), 'admin' ), 422, 'invalid_input', '/at' );
 isProblem( 'a scheduler who could not promote now is refused', api( 'POST', "/posts/$pid/staged/promote", array( 'at' => '2099-01-01T00:00:00Z' ), 'ed' ), 403, 'forbidden', '/memo' );
+$unscheduled   = get_post_meta( $staged['id'] );
 $at            = gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 7200 );
 [, $scheduled] = api( 'POST', "/posts/$pid/staged/promote", array( 'at' => $at ), 'admin' );
 eq( 'an admin schedules the promote', array( $scheduled['promoteAt'], wp_next_scheduled( 'publish_future_post', array( $staged['id'] ) ) ), array( $at, strtotime( $at ) ) );
 eq( 'scheduling changed nothing live', $db->findFirst( 'posts', array( 'where' => array( 'id' => $pid ) ) )['title'], 'Live title' );
-api( 'PATCH', "/posts/$pid/staged", array( 'excerpt' => 'Staged excerpt, again' ), 'ed' );
-eq( 'staging more keeps the schedule and its cron event', array( api( 'GET', "/posts/$pid/staged", as: 'ed' )[1]['promoteAt'], wp_next_scheduled( 'publish_future_post', array( $staged['id'] ) ) ), array( $at, strtotime( $at ) ) );
+[, $unchanged] = api( 'PATCH', "/posts/$pid/staged", array( 'excerpt' => 'Staged excerpt' ), 'ed' );
+eq( 'saving the same content keeps the reviewed version and its schedule', array( $unchanged['_rev'], $unchanged['promoteAt'] ), array( $scheduled['_rev'], $at ) );
 do_action( 'publish_future_post', $staged['id'] );
 eq( 'the cron event before its time promotes nothing', array( $db->findFirst( 'posts', array( 'where' => array( 'id' => $pid ) ) )['title'], $staged_posts( $pid ) ), array( 'Live title', array( $staged['id'] ) ) );
+
+// Cron may have read the revision and its metadata just before another request saved a change.
+$pending = get_post( $scheduled['id'] );
+$cached  = get_post_meta( $pending->ID );
+wp_cache_set( $pending->ID, $unscheduled, 'post_meta' ); // Editor loaded the draft before it was scheduled.
+[, $staged] = api( 'PATCH', "/posts/$pid/staged", array( 'excerpt' => 'Staged excerpt, again' ), 'ed' );
+eq( 'editing scheduled content clears the schedule and its cron event', array( $staged['promoteAt'], wp_next_scheduled( 'publish_future_post', array( $pending->ID ) ) ), array( null, false ) );
+eq( 'the reviewed version stays in history', api( 'GET', "/posts/$pid/revisions/{$pending->ID}", as: 'admin' )[1]['excerpt'], 'Staged excerpt' );
+eq( 'the old preview cannot show the newer edit', Staged::previewed( 'posts', $pid, $link['token'] ), null );
+wp_cache_set( $pending->ID, $cached, 'post_meta' );
+putenv( 'SP_NOW=' . gmdate( 'Y-m-d\TH:i:s.000\Z', strtotime( $at ) + 1 ) );
+Staged::due( $pending );
+putenv( 'SP_NOW' );
+wp_cache_delete( $pending->ID, 'post_meta' );
+eq( 'the stale cron event cannot publish the new edit', array( $db->findFirst( 'posts', array( 'where' => array( 'id' => $pid ) ) )['title'], $staged_posts( $pid ) ), array( 'Live title', array( $staged['id'] ) ) );
+isProblem( 'scheduling from the previous review fails', api( 'POST', "/posts/$pid/staged/promote", array( 'at' => $at, '_rev' => $scheduled['_rev'] ), 'admin' ), 409, 'stale_revision', '/_rev' );
+[, $rescheduled] = api( 'POST', "/posts/$pid/staged/promote", array( 'at' => $at, '_rev' => $staged['_rev'] ), 'admin' );
+eq( 'reviewing the new version allows a fresh schedule', wp_next_scheduled( 'publish_future_post', array( $rescheduled['id'] ) ), strtotime( $at ) );
+[, $link]     = api( 'POST', "/posts/$pid/staged/preview", as: 'ed' );
+$cached       = get_post_meta( $rescheduled['id'] );
 [, $cancelled] = api( 'POST', "/posts/$pid/staged/promote", array( 'at' => null ), 'ed' );
 eq( '`at: null` cancels the schedule and its cron event', array( $cancelled['promoteAt'], wp_next_scheduled( 'publish_future_post', array( $staged['id'] ) ) ), array( null, false ) );
+
+wp_cache_set( $rescheduled['id'], $cached, 'post_meta' );
+putenv( 'SP_NOW=' . gmdate( 'Y-m-d\TH:i:s.000\Z', strtotime( $at ) + 1 ) );
+do_action( 'publish_future_post', $rescheduled['id'] );
+putenv( 'SP_NOW' );
+eq( 'cron rechecks a cancelled schedule even when it cached the same revision', $staged_posts( $pid ), array( $rescheduled['id'] ) );
 
 // A scheduled promote runs as its scheduler, under the rules as they are when it runs.
 api( 'PATCH', "/posts/{$other['id']}/staged", array( 'title' => 'Scheduled by Alice' ), 'admin' );
@@ -1254,10 +1281,13 @@ $at                 = gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 7200 );
 eq( 'an anonymous caller schedules a promote of what it staged', array( $code, $scheduled['promoteAt'] ?? null ), array( 200, $at ) );
 $rid = $staged_posts( $guest )[0];
 eq( '… recorded as anonymous, never as the trusted CLI', json_decode( (string) get_post_meta( $rid, Staged::META, true ), true )['promoteBy'] ?? null, 'anonymous' );
-// Before it runs, trusted code stages the admin-only field into the same version. The anonymous
-// promote must refuse it rather than make it live with the system's authority.
+// Trusted edits must also cancel the schedule. Simulate an older installation that kept it
+// when the trusted CLI added an admin-only field, to exercise the scheduler's field rules.
 $site->cli( 'staged', 'stage', 'guestbook', (string) $guest, '{"mood":"furious"}' );
-eq( '… the schedule survives the trusted stage', json_decode( (string) get_post_meta( $rid, Staged::META, true ), true )['promoteBy'] ?? null, 'anonymous' );
+$rid  = $staged_posts( $guest )[0];
+$meta = json_decode( (string) get_post_meta( $rid, Staged::META, true ), true );
+eq( 'a CLI edit also clears the schedule and its actor', array( $meta['promoteAt'] ?? null, $meta['promoteBy'] ?? null ), array( null, null ) );
+update_metadata( 'post', $rid, Staged::META, wp_slash( json_encode( $meta + array( 'promoteAt' => $at, 'promoteBy' => 'anonymous' ) ) ) );
 $due = static function () use ( $rid ): void {
 	putenv( 'SP_NOW=' . gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 7201 ) );
 	do_action( 'publish_future_post', $rid );

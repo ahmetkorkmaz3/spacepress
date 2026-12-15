@@ -29,7 +29,7 @@ use SpacePress\Viewer;
  *             update and field rules, validation, hooks, unique checks, the revision, purges, change
  *             notices and webhooks are an update's, in one transaction with the staged version's end
  *   schedule  a promote at a time, on core's own `publish_future_post` cron event; it runs then as
- *             the user who scheduled it, under the rules as they are then
+ *             the user who scheduled it, under the rules as they are then. A new edit cancels it.
  *   discard   the staged version ends; the revision stays in the item's history
  *
  * Access: every operation needs the item's update rule. Anyone else gets the 404 a missing item
@@ -134,10 +134,16 @@ final class Staged {
 					$stored[ $name ] = Schema::store( $spec['columns'][ $name ], $value );
 				}
 				$stored = array_replace( array_intersect_key( $spec['columns'], $stored ), $stored );
-				$rid    = $posts->stagedWrite( $collection, $id, $rid, $stored, $viewer?->user['id'] ?? null );
-				$meta   = array_diff_key( $state['meta'] ?? array(), array( 'error' => true ) );
-				self::write_meta( $rid, array( 'fields' => array_map( 'strval', array_keys( $stored ) ) ) + $meta );
-				self::reschedule( $rid, $meta ); // core clears the revision's cron event whenever the revision is saved
+				if ( isset( $state['meta']['promoteAt'] ) ) {
+					if ( $stored === $state['stored'] ) {
+						return self::view( $spec, $collection, $live, $state, $viewer );
+					}
+					// Keep the scheduled snapshot in history. A new revision cannot inherit its cron event or preview links.
+					self::retire( $posts, $id, $rid, 'superseded', $viewer );
+					$rid = null;
+				}
+				$rid = $posts->stagedWrite( $collection, $id, $rid, $stored, $viewer?->user['id'] ?? null );
+				self::write_meta( $rid, array( 'fields' => array_map( 'strval', array_keys( $stored ) ) ) );
 
 				return self::view( $spec, $collection, $live, self::state( $posts, $spec, $collection, $id, $rid ) ?? throw self::nothing( $collection, $pk ), $viewer );
 				}
@@ -196,13 +202,18 @@ final class Staged {
 	 * staged version ends in the same transaction. Returns the updated row as $viewer reads it.
 	 */
 	public static function promote( string $collection, int|string $pk, ?Viewer $viewer, mixed $rev = null, bool $takeover = false ): array {
+		return self::apply( $collection, $pk, $viewer, $rev, $takeover );
+	}
+
+	/** Scheduled promotions already hold the row lock. Use a savepoint so a failed update can be recorded. */
+	private static function apply( string $collection, int|string $pk, ?Viewer $viewer, mixed $rev, bool $takeover, ?int $locked_revision = null ): array {
 		[$db, $posts, $spec] = self::kind( $collection );
 
 		return $db->transaction(
-			static function () use ( $db, $posts, $spec, $collection, $pk, $viewer, $rev, $takeover ): array {
+			static function () use ( $db, $posts, $spec, $collection, $pk, $viewer, $rev, $takeover, $locked_revision ): array {
 				[$live] = self::open( $db, $posts, $spec, $collection, $pk, $viewer );
 				$id     = (int) $pk;
-				$rid    = $posts->stagedLock( $id ) ?? throw self::nothing( $collection, $pk );
+				$rid    = $locked_revision ?? $posts->stagedLock( $id ) ?? throw self::nothing( $collection, $pk );
 				Rev::require( $collection, $id, $rev, $takeover, $viewer, staged: true );
 				$state    = self::state( $posts, $spec, $collection, $id, $rid ) ?? throw self::nothing( $collection, $pk );
 				$patch    = self::patch( $spec, $collection, $state, $live, $viewer );
@@ -277,7 +288,7 @@ final class Staged {
 
 	/**
 	 * A signed link to the staged version that works without signing in until it expires, the staged
-	 * version is promoted or discarded, or the site's keys change.
+	 * version is promoted, discarded or superseded, or the site's keys change.
 	 *
 	 * @return array{token: string, expiresAt: string, api: string, url: ?string}
 	 */
@@ -476,6 +487,31 @@ final class Staged {
 			wp_schedule_single_event( max( $at, time() + 60 ), self::CRON, array( $post->ID ) ); // early, or storage is behind
 			return;
 		}
+
+		// Cron can already be running when an editor cancels, replaces or discards this revision.
+		// Hold the item lock through both the promotion and any failure recorded against it.
+		[$db, $posts] = self::kind( $collection );
+		$db->transaction(
+			static function () use ( $posts, $collection, $post, $meta ): void {
+				try {
+					$rid = $posts->stagedLock( (int) $post->post_parent );
+				} catch ( HttpError $error ) {
+					if ( 409 !== $error->status ) {
+						throw $error;
+					}
+					// A concurrent write won the lock. Recheck the schedule on a fresh snapshot.
+					wp_schedule_single_event( time() + 60, self::CRON, array( $post->ID ) );
+					return;
+				}
+				if ( $rid !== $post->ID || self::read_meta( $post->ID ) !== $meta ) {
+					return;
+				}
+				self::run_due( $collection, $post, $meta );
+			}
+		);
+	}
+
+	private static function run_due( string $collection, \WP_Post $post, array $meta ): void {
 		$by       = $meta['promoteBy'] ?? null;
 		$previous = get_current_user_id();
 		try {
@@ -495,7 +531,7 @@ final class Staged {
 			} else {
 				throw new HttpError( 403, 'forbidden', 'This scheduled promote names no one who may make it' );
 			}
-			self::promote( $collection, (int) $post->post_parent, $viewer );
+			self::apply( $collection, (int) $post->post_parent, $viewer, null, false, $post->ID );
 		} catch ( \Throwable $e ) {
 			$problem = \SpacePress\App::problem( $e );
 			self::write_meta(
@@ -533,9 +569,8 @@ final class Staged {
 		if ( ! $store instanceof CompositeStore ) {
 			return $response;
 		}
-		// Every staged revision that was promoted or discarded (they keep their record,
-		// `_sp_staged`): none of them is a version a reader saw. Core counts `inherit` revisions
-		// only, so the current staged revision, with its own status, is not in its count.
+		// Retired staged revisions keep their `_sp_staged` record. None was a version readers saw.
+		// Core counts only `inherit` revisions, which already excludes the current staged version.
 		$wpdb   = $store->db->wpdb();
 		$hidden = array_map(
 			'intval',
@@ -914,7 +949,7 @@ final class Staged {
 		return $norm;
 	}
 
-	/** The staged revision becomes an ordinary one, recorded as promoted or discarded and by whom. */
+	/** The staged revision becomes an ordinary one, recording who promoted, discarded or superseded it. */
 	private static function retire( WpPostStore $posts, int $id, int $rid, string $how, ?Viewer $viewer ): void {
 		$meta = self::read_meta( $rid );
 		self::reschedule( $rid, array() );
