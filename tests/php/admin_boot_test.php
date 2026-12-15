@@ -42,7 +42,7 @@ $site  = wpSite(
 						'title'       => array( 'type' => 'text', 'notNull' => true ),
 						'body'        => array( 'type' => 'richText' ),
 						'picture'     => $image,
-						'thumbnail'   => array( 'type' => 'media', 'accept' => 'image' ),
+						'thumbnail'   => array( 'type' => 'media', 'accept' => 'image', 'access' => array( 'create' => array( 'role' => 'admin' ) ) ),
 						'file'        => array( 'type' => 'media', 'accept' => 'any' ),
 						'limited'     => $restricted,
 						'locked'      => $image + array( 'readOnly' => true ),
@@ -235,6 +235,8 @@ check( 'sp_admin_get_field_collections resolves built-in collections on demand',
 $canvas = '/spacepress-admin/v1/page-canvas/' . $article['id'];
 $site->actAs( 'editor' );
 eq( 'the canvas only offers image groups this editor can read and replace in full', rest_do_request( $canvas )->get_data()['imageFields'], array( 'picture' => 'group', 'thumbnail' => 'media' ) );
+$new_article = wp_insert_post( array( 'post_type' => 'sp_articles', 'post_status' => 'auto-draft', 'post_title' => 'Auto Draft' ) );
+eq( 'before the first save image controls follow create permissions', rest_do_request( '/spacepress-admin/v1/page-canvas/' . $new_article )->get_data()['imageFields'], array( 'picture' => 'group', 'limited' => 'group' ) );
 $picture = array( 'src' => '/site/photo.jpg', 'alt' => 'Lake', 'width' => 960, 'height' => 640 );
 $update = new WP_REST_Request( 'POST', '/wp/v2/sp_articles/' . $article['id'] );
 $update->set_body_params( array( 'meta' => array( 'picture' => $picture ) ) );

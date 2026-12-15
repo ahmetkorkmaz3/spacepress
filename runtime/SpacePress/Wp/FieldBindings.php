@@ -26,7 +26,7 @@ final class FieldBindings {
 	 *
 	 * @return array<string, string>
 	 */
-	public static function image_fields( string $post_type ): array {
+	public static function image_fields( string $post_type, bool $creating = false ): array {
 		$collection = CoreAccess::collection( $post_type );
 		$viewer     = CoreAccess::viewer();
 		if ( null === $collection || null === $viewer?->user || ! current_user_can( 'upload_files' ) ) {
@@ -35,7 +35,7 @@ final class FieldBindings {
 		$spec = Plugin::instance()->schema->collection( $collection );
 		$keys = array();
 		foreach ( PostMeta::fields( $spec ) as $key => $def ) {
-			if ( ! in_array( $def['type'], array( 'media', 'group' ), true ) || ! self::editable( $def ) || FieldAccess::mayHide( $def, $viewer ) || FieldAccess::unwritable( 'update', $def, $viewer ) ) {
+			if ( ! in_array( $def['type'], array( 'media', 'group' ), true ) || ! self::editable( $def ) || FieldAccess::mayHide( $def, $viewer ) || FieldAccess::unwritable( $creating ? 'create' : 'update', $def, $viewer ) ) {
 				continue;
 			}
 			if ( 'media' === $def['type'] ) {

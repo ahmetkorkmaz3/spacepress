@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import apiFetch from '@wordpress/api-fetch';
-import { mountCanvasStyles, onCanvasLoad, type ImageFields, type ImageSlot } from './site-layout';
+import { attachCanvasStyles, mountCanvasStyles, onCanvasLoad, type ImageFields, type ImageSlot } from './site-layout';
 import { BlockPlacement } from './block-placement';
 import { SectionFocus } from './section-focus';
 import { ModePicker, type useCanvasMode } from './canvas-mode';
@@ -13,6 +13,7 @@ import { PostLastRevision, store as editorStore } from '@wordpress/editor';
 // @ts-expect-error - @wordpress/block-editor does not ship declarations.
 import { store as blockStore } from '@wordpress/block-editor';
 import { useDispatch, useSelect } from '@wordpress/data';
+import { store as coreStore } from '@wordpress/core-data';
 import { useRefEffect } from '@wordpress/compose';
 import { __ } from '@wordpress/i18n';
 import { store as adminStore } from '../../store';
@@ -77,6 +78,15 @@ export function usePageCanvas( postType: string, postId: string, preview: boolea
 	const [ styled, setStyled ] = useState( true );
 	const [ resolved, setResolved ] = useState< SiteLayout | null >( null );
 	const supported = ! preview && ! postType.startsWith( 'wp_' ) && /^[1-9][0-9]*$/.test( postId );
+	// The same editor stays mounted after the first save. Refresh the layout
+	// and field permissions only when the server confirms the new status or slug.
+	const { status, slug } = useSelect( ( select ) => {
+		const saved = supported && select( coreStore ).getEntityRecord( 'postType', postType, postId );
+		return {
+			status: saved && 'status' in saved ? saved.status : undefined,
+			slug: saved && 'slug' in saved ? saved.slug : undefined,
+		};
+	}, [ supported, postType, postId ] );
 	const site = supported && resolved?.postId === postId && resolved.postType === postType ? resolved : null;
 	useEffect( () => {
 		if ( ! supported ) return;
@@ -91,7 +101,7 @@ export function usePageCanvas( postType: string, postId: string, preview: boolea
 			if ( ! controller.signal.aborted ) setResolved( { postId, postType, styles: [], layout: null, canCopyPage: false } );
 		} );
 		return () => controller.abort();
-	}, [ postId, postType, supported ] );
+	}, [ postId, postType, supported, status, slug ] );
 	const focused = useRef< PageEditing | null >( null );
 	const clientId = useSelect( ( select ) => {
 		if ( page?.block == null || focused.current === page ) return null;
@@ -101,33 +111,42 @@ export function usePageCanvas( postType: string, postId: string, preview: boolea
 	}, [ page, postType, postId ] );
 	const { selectBlock } = useDispatch( blockStore );
 	const [ images, setImages ] = useState< ImageSlot[] >( [] );
-	const mountStyles = useCallback( ( body: HTMLElement, live = false ) => {
-		if ( ! styled || ( ! site && ! page ) ) return;
-		return mountCanvasStyles( body, site?.layout, site?.styles.length ? site.styles : page?.styles ?? [], false,
-			live && site?.imageFields ? { fields: site.imageFields, mount: setImages } : undefined );
-	}, [ page, site, styled ] );
+	const live = useRef< ReturnType< typeof attachCanvasStyles > >( undefined );
+	useLayoutEffect( () => {
+		setImages( [] );
+		if ( ! body || ! styled || ( ! site && ! page ) ) {
+			live.current?.dispose();
+			live.current = undefined;
+			return;
+		}
+		const styles = site?.styles.length ? site.styles : page?.styles ?? [];
+		if ( ! live.current?.matches( body, styles ) ) {
+			live.current?.dispose();
+			live.current = attachCanvasStyles( body, styles );
+		}
+		live.current?.render( site?.layout, false, site?.imageFields ? { fields: site.imageFields, mount: setImages } : undefined );
+	}, [ body, page, site, styled ] );
 	const revisionBlock = useRef< number | null >( null );
 	const lastSelection = useRef< number | null >( null );
 	const styleRef = useRefEffect( ( body: HTMLElement ) => {
-		const unmount = mountStyles( body, true );
 		return () => {
-			setImages( [] );
+			live.current?.dispose();
+			live.current = undefined;
 			const blocks = Array.from( body.querySelectorAll( '.is-root-container > [data-block]' ) );
 			const index = blocks.findIndex( ( block ) => block.matches( '.is-selected, .has-child-selected' ) );
 			lastSelection.current = index < 0 ? null : index;
-			unmount?.();
 		};
-	}, [ mountStyles ] );
+	}, [] );
 	const revisionsRef = useRefEffect( ( root: HTMLElement ) => {
 		if ( ! site && ! page ) return;
 		return onCanvasLoad( root, '.editor-revisions-canvas__content iframe[name="editor-canvas"]', ( body ) => {
-			const unmount = mountStyles( body );
+			const unmount = styled ? mountCanvasStyles( body, site?.layout, site?.styles.length ? site.styles : page?.styles ?? [] ) : undefined;
 			const index = lastSelection.current ?? page?.block ?? null;
 			revisionBlock.current = index;
 			const cancel = index === null ? undefined : revealAtIndex( body, index );
 			return () => { cancel?.(); unmount?.(); };
 		} );
-	}, [ mountStyles, page, site ] );
+	}, [ styled, page, site ] );
 	const focusRef = useRefEffect( ( body: HTMLElement ) => {
 		const index = revisionBlock.current;
 		if ( index != null ) {

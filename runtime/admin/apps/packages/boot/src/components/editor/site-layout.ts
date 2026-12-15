@@ -84,13 +84,27 @@ function placeTitle( body: HTMLElement, start: HTMLElement ) {
 	start.after( middle );
 	let current: HTMLElement | null = null;
 	let added: string[] = [];
+	// RichText rewrites the same heading's class attribute on focus and blur.
+	// Observe just that heading and leave its selection and native classes intact.
+	function styleTitle() {
+		if ( ! current ) return;
+		for ( const token of added ) {
+			if ( ! current.classList.contains( token ) ) current.classList.add( token );
+		}
+	}
+	const classes = new MutationObserver( styleTitle );
 	function place() {
 		if ( current?.isConnected && middle.isConnected ) return;
 		const title = body.querySelector< HTMLElement >( '.editor-visual-editor__post-title-wrapper > h1' );
 		if ( ! title ) return;
-		current = title;
-		added = Array.from( marker.classList ).filter( ( token ) => ! title.classList.contains( token ) );
-		title.classList.add( ...added );
+		if ( current !== title ) {
+			classes.disconnect();
+			current?.classList.remove( ...added );
+			current = title;
+			added = Array.from( marker.classList ).filter( ( token ) => ! title.classList.contains( token ) );
+			styleTitle();
+			classes.observe( title, { attributeFilter: [ 'class' ] } );
+		}
 		title.parentElement?.after( middle );
 	}
 	// The editor can remount its title after the iframe ref attaches.
@@ -101,6 +115,7 @@ function placeTitle( body: HTMLElement, start: HTMLElement ) {
 		middle,
 		dispose() {
 			observer.disconnect();
+			classes.disconnect();
 			current?.classList.remove( ...added );
 			delete body.dataset.spPostLayout;
 			middle.remove();
@@ -195,10 +210,32 @@ function mountSiteLayout( body: HTMLElement, html: string, component: boolean, i
 }
 
 export function mountCanvasStyles( body: HTMLElement, layout: string | null | undefined, styles: string[], component = false, images?: LayoutImages ) {
+	const canvas = attachCanvasStyles( body, styles );
+	canvas?.render( layout, component, images );
+	return canvas?.dispose;
+}
+
+// Saving a draft refreshes the layout in the same iframe. Keep its loaded
+// stylesheets in place while replacing the byline, image controls and chrome.
+export function attachCanvasStyles( body: HTMLElement, styles: string[] ) {
 	const doc = body.ownerDocument;
 	// App CSS can style the document canvas, never wp-admin itself.
 	if ( doc === document ) return;
-	const unmount = layout ? mountSiteLayout( body, layout, component, images ) : undefined;
+	// A bare header can be taller than the viewport when Gutenberg autofocuses
+	// the new title. Project it only once its styles have loaded or failed.
+	let unmount: ( () => void ) | undefined;
+	let pending = styles.length;
+	let project: ( () => void ) | undefined;
+	function render( layout: string | null | undefined, component = false, images?: LayoutImages ) {
+		project = () => {
+			unmount?.();
+			unmount = layout ? mountSiteLayout( body, layout, component, images ) : undefined;
+		};
+		if ( ! pending ) project();
+	}
+	function settled() {
+		if ( --pending === 0 ) project?.();
+	}
 	const canvas = doc.createElement( 'style' );
 	canvas.textContent = `
 		[data-sp-layout] button[data-sp-image] {
@@ -222,14 +259,22 @@ export function mountCanvasStyles( body: HTMLElement, layout: string | null | un
 		const link = doc.createElement( 'link' );
 		link.rel = 'stylesheet';
 		link.href = href;
+		link.onload = link.onerror = settled;
 		doc.head.append( link );
 		return link;
 	} );
-	return () => {
+	function dispose() {
 		unmount?.();
 		canvas.remove();
-		sheets.forEach( ( link ) => link.remove() );
-	};
+		for ( const link of sheets ) {
+			link.onload = link.onerror = null;
+			link.remove();
+		}
+	}
+	function matches( next: HTMLElement, urls: string[] ) {
+		return next === body && urls.length === styles.length && urls.every( ( url, i ) => url === styles[ i ] );
+	}
+	return { matches, render, dispose };
 }
 
 // Revisions and BlockPreview mount their own canvases without a contentRef.
