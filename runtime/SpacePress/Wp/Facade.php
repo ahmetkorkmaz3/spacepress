@@ -271,6 +271,19 @@ final class Facade {
 			}
 			$row = Kinds::row( $kinds['users'], self::dispatch( 'GET', '/wp/v2/users/me', array( 'context' => 'edit' ) ) );
 
+			$contributions = CoreAccess::contributions( $plugin, new \SpacePress\Viewer( $user ) );
+			if ( $contributions ) {
+				$user['contributions'] = $contributions;
+			} elseif ( isset( $row['contributions'] ) ) {
+				// An app-defined profile field cannot advertise a grant to the admin.
+				foreach ( $plugin->schema->collections() as $spec ) {
+					if ( isset( $spec['access']['update']['contributor'] ) ) {
+						unset( $row['contributions'] );
+						break;
+					}
+				}
+			}
+
 			return self::json( 200, array( 'data' => array_merge( is_array( $row ) ? $row : array(), $user ) ) );
 		}
 		if ( 'actions' === $name && count( $segments ) === 2 ) {

@@ -34,6 +34,7 @@ import {
   isAuthorId,
   isRow,
   label as humanLabel,
+  postStatusLabel,
   safeHref,
   singularLabel,
   stripHtml,
@@ -198,7 +199,7 @@ function renderCellValue(id: string, col: Column | undefined, value: unknown): R
     if (typeof value !== "string" || !value) return <span className="sp-ui-cell-muted">—</span>;
     return (
       <Badge className="sp-ui-badge" intent={statusIntent(value)}>
-        {humanLabel(value)}
+        {id === "status" && col.system ? postStatusLabel(value) : humanLabel(value)}
       </Badge>
     );
   }
@@ -269,7 +270,7 @@ export function collectionListOptions(
   const perPage = Math.min(MAX_PAGE_SIZE, Math.max(1, query.perPage ?? 20));
   const canSearch = Boolean(c.title && canQueryColumn(c.columns[c.title], client.role));
   const search = canSearch ? query.search ?? "" : "";
-  const statuses = ["all", ...(c.columns.status?.options ?? [])];
+  const statuses = ["all", ...client.statuses(c)];
   const statusFilter = query.status && statuses.includes(query.status) ? query.status : "all";
   const isNative = Boolean(client.nativeConfig(c.name));
   const orderBy = query.orderBy && isSortableColumn(c, query.orderBy, isNative, client.role)
@@ -279,8 +280,8 @@ export function collectionListOptions(
   const canFilterStatus = Boolean(
     c.columns.status?.options?.length &&
     canQueryColumn(c.columns.status, client.role) &&
-    c.columns.status.options.length > 1 &&
-    (!isNative ||
+    statuses.length > 2 &&
+    (!isNative || client.contributorId(c) !== undefined ||
       (allowed(c.access.update, client.role) &&
         ["author", "editor", "admin"].includes(client.role))),
   );
@@ -517,11 +518,11 @@ export function CollectionListView({
   const { changeQuery, searchKey } = useListFilters(c.name, query, onQueryChange);
   const canFilterStatus = status !== undefined;
   const statusFilter = status ?? "all";
-  const statuses = ["all", ...(c.columns.status?.options ?? [])];
+  const statuses = ["all", ...client.statuses(c)];
   const singular = singularLabel(c);
   const isNative = Boolean(client.nativeConfig(c.name));
-  const canCreate = allowed(c.access.create, client.role);
-  const canDelete = allowed(c.access.delete, client.role);
+  const canCreate = client.canCreate(c);
+  const canDelete = client.contributorId(c) === undefined && allowed(c.access.delete, client.role);
 
   const { titleField, available: availableSecondaryColumns, defaults: defaultSecondaryColumns } =
     useMemo(() => collectionListColumns(c, client.role, isNative), [c, client.role, isNative]);
@@ -1050,7 +1051,7 @@ export function CollectionListView({
           <Tabs.List className="sp-ui-tabs" aria-label="Filter by status">
             {statuses.map((status) => (
               <Tabs.Tab key={status} value={status} className="sp-ui-tab">
-                {status === "all" ? "All" : humanLabel(status)}
+                {c.columns.status?.system ? postStatusLabel(status) : humanLabel(status)}
               </Tabs.Tab>
             ))}
           </Tabs.List>

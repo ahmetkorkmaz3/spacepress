@@ -485,6 +485,7 @@ final class WpPostStore implements Store {
 		$shadow_join  = null !== $shadow_table
 			? 'LEFT JOIN ' . $this->dialect->quote( $shadow_table ) . ' {j} ON {j}.post_id = {a}.ID'
 			: '';
+		$pending      = isset( $spec['access']['update']['contributor'] );
 		$hydrate_wide = null === $shadow_table && $this->is_wide_meta_collection( $spec );
 		$refs         = array();
 		foreach ( $spec['columns'] as $col => $def ) {
@@ -525,7 +526,7 @@ final class WpPostStore implements Store {
 				$system && 'parent' === $col && ( $spec['hierarchical'] ?? false ) => new ColumnRef( 'NULLIF({a}.post_parent, 0)', '', 'NULLIF({a}.post_parent, 0)', 'scalar', '', '{a}.post_parent' ),
 				$system && 'order' === $col && ( $spec['hierarchical'] ?? false ) => new ColumnRef( '{a}.menu_order', '', '{a}.menu_order', 'scalar' ),
 				$system && 'status' === $col => new ColumnRef(
-					"CASE {a}.post_status WHEN 'publish' THEN 'published' WHEN 'future' THEN 'scheduled' ELSE 'draft' END",
+					"CASE {a}.post_status WHEN 'publish' THEN 'published' WHEN 'future' THEN 'scheduled' " . ( $pending ? "WHEN 'pending' THEN 'pending' " : '' ) . "ELSE 'draft' END",
 					'',
 					'',
 					'scalar',
@@ -536,7 +537,7 @@ final class WpPostStore implements Store {
 						'map'  => array(
 							'published' => 'publish',
 							'scheduled' => 'future',
-						),
+						) + ( $pending ? array( 'pending' => 'pending' ) : array() ),
 						'else' => 'draft',
 					),
 				),
@@ -1033,6 +1034,7 @@ final class WpPostStore implements Store {
 		if ( array_key_exists( 'status', $values ) && ( $spec['columns']['status']['system'] ?? false ) ) {
 			$post['post_status'] = array(
 				'draft'     => 'draft',
+				'pending'   => 'pending',
 				'published' => 'publish',
 				'scheduled' => 'future',
 			)[ $values['status'] ] ?? 'draft';

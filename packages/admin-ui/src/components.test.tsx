@@ -314,6 +314,46 @@ describe("@spacepress/admin-ui components", () => {
     ]));
   });
 
+  test("a scoped writer can submit a draft for review without publication controls", async () => {
+    const sent: unknown[] = [];
+    const client = new SpacepressAdminClient({
+      role: "subscriber",
+      contributions: { notes: 42 },
+      native: { notes: { path: "/wp/v2/sp_notes", postType: "sp_notes", terms: {} } },
+      transport: { request: async (req) => {
+        sent.push(req.body);
+        return { status: 201, headers: {}, body: { id: 1, author: 42, status: "pending" } };
+      } },
+    });
+    const notes = {
+      ...NOTES,
+      slug: "permalink",
+      access: { create: "contributor", update: "contributor" },
+      columns: {
+        ...NOTES.columns,
+        ...columns({ permalink: { type: "slug", source: "title" } }),
+        status: { ...NOTES.columns.status, options: [...NOTES.columns.status.options, "pending"] },
+      },
+    };
+    const user = userEvent.setup();
+    render(
+      <AdminClientProvider client={client}>
+        <NewDocumentView collection={notes} onCreated={() => {}} />
+      </AdminClientProvider>,
+    );
+    const status = screen.getByRole("combobox", { name: "Status" });
+    expect(status).toHaveTextContent("Draft");
+    expect(screen.queryByRole("button", { name: /Published At/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Permalink" })).not.toBeInTheDocument();
+    await user.type(screen.getByRole("textbox", { name: "Title" }), "First guide");
+    await user.click(status);
+    const pending = await screen.findByRole("option", { name: "Pending review" });
+    expect(screen.queryByRole("option", { name: /Published|Scheduled/ })).not.toBeInTheDocument();
+    await user.click(pending);
+    await user.click(screen.getByRole("button", { name: "Create Note" }));
+    await waitFor(() => expect(sent).toEqual([{ title: "First guide", status: "pending" }]));
+  });
+
   test.each(["post", "table"])("new %s notes start as drafts and cannot schedule without a date", async (kindType) => {
     const sent: unknown[] = [];
     const native = kindType === "post";

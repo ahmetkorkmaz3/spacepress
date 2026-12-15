@@ -119,7 +119,7 @@ final class Staged {
 		return $db->transaction(
 			static fn (): array => Js::atInstant(
 				static function () use ( $db, $posts, $spec, $collection, $pk, $patch, $rev, $takeover, $viewer ): array {
-				$live = self::item( $db, $spec, $collection, $pk );
+				$live = self::item( $db, $spec, $collection, $pk, $viewer );
 				$id   = (int) $pk;
 				if ( null !== $viewer && ! $db->permits( $collection, 'update', $id, $viewer, $patch ) ) {
 					throw self::missing( $spec, $collection, $pk );
@@ -709,6 +709,9 @@ final class Staged {
 			$plugin->app(); // rule functions live in the app's functions.php
 			$spec = $plugin->schema->collection( $collection );
 			$rule = \SpacePress\Access::collectionRules( $spec )['update'];
+			if ( isset( $rule['contributor'] ) && ! \SpacePress\Access::editor( $viewer ) ) {
+				return false;
+			}
 			try {
 				$r = $plugin->db()->current( static fn () => \SpacePress\Access::evaluate( $rule, $viewer, 'update', null, $spec['columns'], $collection ) );
 			} catch ( \Throwable ) {
@@ -737,7 +740,11 @@ final class Staged {
 	}
 
 	/** The item's stored row, or the 404 of a missing item. */
-	private static function item( Db $db, array $spec, string $collection, int|string $pk ): array {
+	private static function item( Db $db, array $spec, string $collection, int|string $pk, ?Viewer $viewer ): array {
+		// Pending review uses the post itself. Staged revisions and their schedules belong to reviewers.
+		if ( null !== $viewer && isset( $spec['access']['update']['contributor'] ) && ! \SpacePress\Access::editor( $viewer ) ) {
+			throw self::missing( $spec, $collection, $pk );
+		}
 		$row = is_int( $pk ) || preg_match( '/^\d{1,18}$/D', $pk ) ? $db->editorRow( $collection, (int) $pk ) : null;
 
 		return $row ?? throw self::missing( $spec, $collection, $pk );
@@ -751,7 +758,7 @@ final class Staged {
 	 * @return array{array, ?array}
 	 */
 	private static function open( Db $db, WpPostStore $posts, array $spec, string $collection, int|string $pk, ?Viewer $viewer ): array {
-		$live  = self::item( $db, $spec, $collection, $pk );
+		$live  = self::item( $db, $spec, $collection, $pk, $viewer );
 		$id    = (int) $pk;
 		$state = self::state( $posts, $spec, $collection, $id, $posts->stagedId( $id ) );
 		// Whatever is staged, a caller the rule doesn't cover gets the same 404, even from a rule

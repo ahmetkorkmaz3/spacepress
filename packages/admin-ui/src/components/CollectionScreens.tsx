@@ -3,7 +3,7 @@ import { Button, Icon, Link, ButtonLink, Notice, Text } from "@wordpress/ui";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { buttonProps } from "./buttonProps.js";
-import { AdminApiError } from "../client.js";
+import { AdminApiError, type SpacepressAdminClient } from "../client.js";
 import {
   allowed, authorDisplayName, defaults, hasPostAuthor, isAuthorId, isRow, singularLabel,
   type Collection, type Row,
@@ -74,6 +74,15 @@ function PostAuthor({ id }: { id: number }) {
       <Text render={<bdi />} style={{ overflowWrap: "anywhere" }}>{author.value}</Text>
     </div>
   );
+}
+
+function formCollection(client: SpacepressAdminClient, c: Collection): Collection {
+  if (client.contributorId(c) === undefined) return c;
+  const columns = { ...c.columns };
+  delete columns.publishedAt;
+  if (c.slug) delete columns[c.slug];
+  columns.status = { ...columns.status, options: client.statuses(c) };
+  return { ...c, columns };
 }
 
 function publishingGroup(c: Collection, row?: Row) {
@@ -163,7 +172,7 @@ export function CollectionOverview({
 }
 
 export function NewDocumentView({
-  collection: c,
+  collection,
   onBack,
   backHref,
   onCreated,
@@ -179,8 +188,9 @@ export function NewDocumentView({
   headerActions?: ReactNode;
 }) {
   const client = useAdminClient();
+  const c = formCollection(client, collection);
   const singular = singularLabel(c);
-  const canCreate = allowed(c.access.create, client.role);
+  const canCreate = client.canCreate(c);
   const [createdRow, setCreatedRow] = useState<Row | null>(null);
   const createdRowRef = useRef<Row | null>(null);
   useEffect(() => {
@@ -325,6 +335,7 @@ function RecordEditor({
     return <>{onNativeEditorRequired(row)}</>;
   }
 
+  const form = editable ? formCollection(client, c) : c;
   const current = saved?.initial === row ? saved.row : row;
   const url = client.viewLink(c, current);
   const view = url && (renderViewLink ? renderViewLink(url) : (
@@ -336,10 +347,10 @@ function RecordEditor({
     <div className="sp-ui-root sp-ui-page">
       <DocumentForm
         header={{ ...header, actions: <>{headerActions}{view}</> }}
-        group={publishingGroup(c, current)}
-        collection={c}
-        kindType={c.kindType}
-        fields={c.columns}
+        group={publishingGroup(form, current)}
+        collection={form}
+        kindType={form.kindType}
+        fields={form.columns}
         initial={row}
         editing
         omit={[c.primaryKey]}

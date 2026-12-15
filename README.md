@@ -192,6 +192,24 @@ Inside `spacepress-app-<name>/sp/app/`, the compiler writes `schema.php`, `funct
 
 ---
 
+## Let writers submit drafts for review
+
+Opt a WordPress collection into contributions in `sp/schema.ts`.
+
+```ts
+import { collection, f } from "spacepress";
+
+export const guides = collection({
+  title: f.text(),
+  slug: f.slug({ source: "title" }).optional(),
+  content: f.richText().optional(),
+}, { contributors: true });
+```
+
+Start with a named WordPress Subscriber. Grant that user `sp_contribute_guides` through WordPress, for example with `wp user add-cap <login> sp_contribute_guides`. The capability uses the collection’s storage name. Remove it with `wp user remove-cap <login> sp_contribute_guides`. Existing permissions still apply, so check the user's other roles before granting access.
+
+In SpacePress Admin, the writer can create a Guide, save a draft and select Pending review. They can keep editing their own submission until an editor publishes or schedules it. The grant gives no access to other writers’ drafts, live edits, deletion, uploads or staged releases. An editor reviews the latest text and chooses the public URL. API clients should send the reviewed `_rev` when publishing to detect edits since the review.
+
 ## CLI Reference
 
 Build and local commands run directly in the `spacepress` binary; site commands forward to `wp spacepress <command>` against the local dev site by default, or against another target via `--site <dir | workspace | @alias>`.
