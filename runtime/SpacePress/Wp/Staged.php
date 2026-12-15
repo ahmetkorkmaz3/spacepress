@@ -481,24 +481,29 @@ final class Staged {
 		// Cron can already be running when an editor cancels, replaces or discards this revision.
 		// Hold the item lock through both the promotion and any failure recorded against it.
 		[$db, $posts] = self::kind( $collection );
+		$promote = static function () use ( $posts, $collection, $post ): void {
+			$rid = $posts->stagedLock( (int) $post->post_parent );
+			if ( $rid !== $post->ID ) {
+				return;
+			}
+			$meta = self::read_meta( $rid );
+			$at   = is_string( $meta['promoteAt'] ?? null ) ? strtotime( $meta['promoteAt'] ) : false;
+			if ( false === $at ) {
+				return;
+			}
+			if ( $at > self::now() ) {
+				wp_schedule_single_event( $at, self::CRON, array( $rid ) );
+				return;
+			}
+			self::run_due( $collection, $post, $meta );
+		};
+		$previous = get_current_user_id();
 		try {
-			$db->transaction(
-				static function () use ( $posts, $collection, $post ): void {
-					$rid = $posts->stagedLock( (int) $post->post_parent );
-					if ( $rid !== $post->ID ) {
-						return;
-					}
-					$meta = self::read_meta( $rid );
-					$at   = is_string( $meta['promoteAt'] ?? null ) ? strtotime( $meta['promoteAt'] ) : false;
-					if ( false === $at ) {
-						return;
-					}
-					if ( $at > self::now() ) {
-						wp_schedule_single_event( $at, self::CRON, array( $rid ) );
-						return;
-					}
-					self::run_due( $collection, $post, $meta );
-				}
+			$plugin->connection()->isolatingAfterCommit(
+				static function ( \Throwable $error ) use ( $post ): void {
+					error_log( '[spacepress] Scheduled revision ' . $post->ID . ' committed but a callback failed: ' . $error::class );
+				},
+				static fn () => $db->transaction( $promote )
 			);
 		} catch ( DbError | HttpError $error ) {
 			if ( $error instanceof DbError ? ! $error->is_lock_conflict() : 409 !== $error->status ) {
@@ -506,12 +511,13 @@ final class Staged {
 			}
 			// Core consumed this event. Retry after rollback, rechecking the same revision under lock.
 			wp_schedule_single_event( time() + 60, self::CRON, array( $post->ID ) );
+		} finally {
+			wp_set_current_user( $previous );
 		}
 	}
 
 	private static function run_due( string $collection, \WP_Post $post, array $meta ): void {
-		$by       = $meta['promoteBy'] ?? null;
-		$previous = get_current_user_id();
+		$by = $meta['promoteBy'] ?? null;
 		try {
 			// The promote runs as exactly who scheduled it. Only the trusted CLI's own schedule
 			// promotes trusted; anything else unrecognised is refused, never promoted as the system.
@@ -553,8 +559,6 @@ final class Staged {
 				)
 			);
 			self::reschedule( $post->ID, array() );
-		} finally {
-			wp_set_current_user( $previous );
 		}
 	}
 
@@ -786,6 +790,11 @@ final class Staged {
 	 * @return array{array, array}
 	 */
 	private static function open_for_write( Db $db, WpPostStore $posts, array $spec, string $collection, int|string $pk, ?Viewer $viewer, mixed $rev, bool $takeover, ?int $locked_revision = null ): array {
+		// Reject unauthorized requests before they can wait on another editor's lock.
+		// Cron already holds it. Successful writes always recheck access on the locked data.
+		if ( null !== $viewer && null === $locked_revision ) {
+			self::open( $db, $posts, $spec, $collection, $pk, $viewer );
+		}
 		[$live, $state] = self::open( $db, $posts, $spec, $collection, $pk, $viewer, true, $locked_revision );
 		if ( null === $state ) {
 			throw self::nothing( $collection, $pk );
@@ -803,17 +812,9 @@ final class Staged {
 	 * @return array{array, ?array}
 	 */
 	private static function open( Db $db, WpPostStore $posts, array $spec, string $collection, int|string $pk, ?Viewer $viewer, bool $write = false, ?int $locked_revision = null ): array {
-		$live = self::item( $db, $spec, $collection, $pk );
-		$id   = (int) $pk;
-		try {
-			$rid = $locked_revision ?? ( $write ? $posts->stagedLock( $id ) : $posts->stagedId( $id ) );
-		} catch ( HttpError $conflict ) {
-			if ( 409 !== $conflict->status ) {
-				throw $conflict;
-			}
-			// Only a viewer allowed to open the snapshot may learn that it changed.
-			$rid = $posts->stagedId( $id );
-		}
+		$live  = self::item( $db, $spec, $collection, $pk );
+		$id    = (int) $pk;
+		$rid   = $locked_revision ?? ( $write ? $posts->stagedLock( $id ) : $posts->stagedId( $id ) );
 		$state = self::state( $posts, $spec, $collection, $id, $rid );
 		// Whatever is staged, a caller the rule doesn't cover gets the same 404, even from a rule
 		// that throws on the staged data.
@@ -834,9 +835,6 @@ final class Staged {
 		// WordPress's own posts: staging is editing, so core's edit_post decides first.
 		if ( ( $spec['native'] ?? false ) && ! NativePosts::allows( $viewer, 'update', $id ) ) {
 			throw self::missing( $spec, $collection, $pk );
-		}
-		if ( isset( $conflict ) ) {
-			throw $conflict;
 		}
 
 		return array( $live, $state );

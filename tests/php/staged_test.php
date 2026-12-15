@@ -714,7 +714,23 @@ putenv( 'SP_NOW=' . gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 7201 ) );
 $waiting = $fail_update( 1213 );
 $retry   = wp_next_scheduled( 'publish_future_post', array( $due['id'] ) );
 eq( 'a deadlock during the update preserves the schedule and queues a retry', array( $waiting['promoteAt'], is_int( $retry ), get_post( $pid )->post_title ), array( $at, true, 'Staged title' ) );
-$dispatch();
+// A failed delivery cannot undo publication or prevent later callbacks from running.
+$delivered = null;
+$delivery = static function () use ( &$delivered, $site ): void {
+	\SpacePress\Extensions::afterCommit( static fn () => throw new RuntimeException( 'Delivery failed' ) );
+	\SpacePress\Extensions::afterCommit(
+		static function () use ( &$delivered, $site ): void {
+			$delivered = array( get_current_user_id(), $site->connection()->inTransaction() );
+		}
+	);
+};
+add_action( 'rest_insert_sp_posts', $delivery );
+try {
+	$dispatch();
+} finally {
+	remove_action( 'rest_insert_sp_posts', $delivery );
+}
+eq( 'later deliveries run as the scheduler after commit without requeuing publication', array( $delivered, wp_next_scheduled( 'publish_future_post', array( $due['id'] ) ) ), array( array( $users['ed']['id'], false ), false ) );
 putenv( 'SP_NOW' );
 eq( 'a due scheduled promote makes the staged version live', array( $db->findFirst( 'posts', array( 'where' => array( 'id' => $pid ) ) )['title'], $staged_posts( $pid ), get_current_user_id() ), array( 'Promoted by cron', array(), 0 ) );
 eq( '… as an update by its scheduler, hooks included', array_slice( $notes( $pid ), -1 ), array( 'Staged title -> Promoted by cron by ' . $users['ed']['name'] ) );
@@ -1476,8 +1492,12 @@ $change_at_lock = static function ( string $sql ) use ( $riddle ): void {
 	}
 };
 try {
-	Connection::$observer = $change_at_lock;
-	isProblem( 'a reader cannot learn about a concurrent change', api( 'POST', "$path/promote", $stale, 'sub' ), 404, 'not_found' );
+	Connection::$observer = static function ( string $sql ): void {
+		if ( str_ends_with( $sql, ' FOR UPDATE' ) ) {
+			throw new DbError( 'A denied caller attempted to lock the row', 1205 );
+		}
+	};
+	isProblem( 'a reader is denied before taking a lock', api( 'POST', "$path/promote", $stale, 'sub' ), 404, 'not_found' );
 	Connection::$observer = $change_at_lock;
 	isProblem( 'an authorized editor sees the concurrent change', api( 'POST', "$path/promote", $stale, 'ed' ), 409, 'conflict' );
 } finally {
@@ -1499,6 +1519,18 @@ do_action( 'publish_future_post', $pending_rule['id'] );
 putenv( 'SP_NOW' );
 [, $pending_rule] = api( 'GET', $path, as: 'ed' );
 eq( 'cron retries a lock conflict in the access rule', array( $pending_rule['promoteAt'], $pending_rule['error'] ?? null, is_int( wp_next_scheduled( 'publish_future_post', $rule_args ) ) ), array( $at, null, true ) );
+
+// A superseded draft was never live. Its hidden values still require write permission.
+$archive_id = $db->insert( 'posts', array( 'title' => 'Original', 'slug' => 'review-history', 'memo' => 'Live' ), true )[0]['id'];
+$archive_path = "/posts/$archive_id";
+api( 'PATCH', "$archive_path/staged", array( 'title' => 'Reviewed', 'memo' => 'Private' ), 'admin' );
+[, $snapshot] = api( 'POST', "$archive_path/staged/promote", array( 'at' => $at ), 'admin' );
+api( 'PATCH', "$archive_path/staged", array( 'memo' => 'Withdrawn' ), 'admin' );
+$restore = "$archive_path/revisions/{$snapshot['id']}/restore";
+isProblem( 'a restore cannot bypass the staged field rule', api( 'POST', $restore, as: 'ed' ), 403, 'forbidden', '/memo' );
+$unchanged = api( 'GET', $archive_path, as: 'admin' )[1];
+eq( 'the refused restore leaves both fields untouched', array( $unchanged['title'], $unchanged['memo'] ), array( 'Original', 'Live' ) );
+eq( 'an authorized admin can still restore the historical snapshot', api( 'POST', $restore, as: 'admin' )[1]['memo'] ?? null, 'Private' );
 
 // 5. A promote fires the REST hooks an API update fires.
 $rest_seen = array();

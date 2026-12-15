@@ -1300,6 +1300,7 @@ final class WpPostStore implements Store {
 
 		return array(
 			'id'              => $rid,
+			'staged'          => metadata_exists( 'post', $rid, Staged::META ),
 			'version'         => isset( $meta['version'] ) && is_int( $meta['version'] ) ? $meta['version'] : 0,
 			'op'              => isset( $meta['op'] ) && is_string( $meta['op'] ) ? $meta['op'] : 'update',
 			'at'              => str_replace( ' ', 'T', (string) $at ) . '.000Z',
