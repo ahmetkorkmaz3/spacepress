@@ -295,7 +295,12 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq php8.3-cli php8.3-intl php8.3-sqlite3 php8.3-mbstring php8.3-gd php8.3-curl php8.3-zip
+          sudo update-alternatives --set php /usr/bin/php8.3
           php8.3 -d memory_limit=768M tools/www-sync/test.php
+      # The full Rust suite runs on main. Catch website read regressions before merging.
+      - name: Check website database and object cache reads
+        if: github.event_name == 'pull_request'
+        run: cargo test --locked --test read_budget website_reads_stay_within_budget
       - run: tsc --project www/tsconfig.json
       - run: node scripts/check-www-examples.mjs
       - run: bun x --no-install playwright-core install --with-deps chromium-headless-shell

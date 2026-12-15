@@ -362,11 +362,15 @@ $script  = str_replace( 'version = 1', 'version = 2', (string) file_get_contents
 $next    = substr( hash( 'sha256', $script ), 0, 12 );
 $mtime   = filemtime( $map );
 $mapSize = filesize( $map );
+// The previous build is fresh, but its schedule must not suppress a build for the new asset map.
+$pending = static fn () => as_has_scheduled_action( \SpacePress\Render\Prebuilt::ACTION, array( array() ), 'spacepress' );
+$before  = $pending();
 file_put_contents( $asset, $script );
 file_put_contents( $map, str_replace( $prior, $next, (string) file_get_contents( $map ) ) );
 touch( $map, $mtime );
 clearstatcache();
 $updated                      = fetch( "$url/about/" );
+$out['new build scheduled']   = array( $before, $pending() );
 $out['public script updated'] = array(
 	$cached['prebuilt'],
 	str_contains( $cached['body'], 'spv=' . $prior ),

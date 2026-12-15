@@ -201,9 +201,9 @@ fn website_reads_stay_within_budget() {
             ("doc/signed-in", 2, 30, 36),
             ("route-handler/anonymous", 1, 15, 18),
             ("route-handler/signed-in", 1, 17, 21),
-            // Nested docs folders trigger WordPress's `update_post_parent_caches` (2 cache reads: posts + post_meta).
-            ("api-list/anonymous", 6, 34, 31),
-            ("api-list/signed-in", 6, 37, 34),
+            // Listing stored docs must not render each post or highlight its code blocks.
+            ("api-list/anonymous", 5, 31, 27),
+            ("api-list/signed-in", 5, 34, 30),
         ],
     );
     assert_eq!(report["api-list/anonymous"]["rows"], 24, "{report:#}");

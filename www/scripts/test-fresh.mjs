@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
@@ -48,10 +48,22 @@ try {
   assert.equal(state.state, "running");
   assert.equal(state.error, null);
 
+  // Studio can run out of PHP workers if a browser request starts an Action Scheduler
+  // runner that calls back into the same server to prebuild every page. Run that job
+  // from WP-CLI once the disposable site has its content, before opening Chromium.
+  writeFileSync(join(studioSite, "wp-content/mu-plugins/spacepress-www-test.php"), `<?php
+if (!defined('DISABLE_WP_CRON')) define('DISABLE_WP_CRON', true);
+add_filter('action_scheduler_allow_async_request_runner', '__return_false');
+`);
   const password = studioPassword(run(binary, ["wp", "user", "application-password", "create", "admin", "www-ci", "--porcelain"], { capture: true }));
   const env = { ...process.env, SITE_URL: base, SP_TOKEN: "", SP_APP_PASSWORD: `admin:${password}` };
   run(binary, ["sync", "--site", base, "--no-commit"], { env });
   run(process.execPath, ["scripts/seed.mjs"], { env });
+  run(binary, ["wp", "action-scheduler", "run", "--hooks=sp_prebuild"]);
+  const quickStart = await fetch(base + "/quick-start/");
+  assert.equal(quickStart.status, 200);
+  assert.equal(quickStart.headers.get("x-spacepress-prebuilt"), "1", "Quick Start should serve the prebuilt page");
+  await quickStart.arrayBuffer();
   run(process.execPath, ["--test", join(site, "tests/site.test.mjs")], {
     env: { ...process.env, SITE_URL: base },
   });

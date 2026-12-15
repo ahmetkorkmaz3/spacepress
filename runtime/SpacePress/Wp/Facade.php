@@ -1130,9 +1130,14 @@ final class Facade {
 	 * content in it. Users: the row is SpacePress's own (UserMeta::prepare), whatever core's context shows.
 	 */
 	private static function context( array $kind ): array {
-		// Media: SpacePress's own row answers (WpMedia, through Kinds::row), so core is asked for the item's
-		// id and alt only: its full attachment rendering reads the file, which no API read needs.
-		return array( 'context' => 'view' ) + ( 'media' === $kind['type'] ? array( '_fields' => 'id,alt_text,caption,author,sp_focal' ) : array() );
+		// The facade reads the stored row and relations, not core's rendered content or excerpt.
+		// Keep the id for relation attachment and Markdown. Core clients still choose their own fields.
+		return array( 'context' => 'view' ) + match ( $kind['type'] ) {
+			'post' => array( '_fields' => 'id,' . Kinds::ROW . ',with' ),
+			// Full attachment rendering reads a file that the API never uses.
+			'media' => array( '_fields' => 'id,alt_text,caption,author,sp_focal' ),
+			default => array(),
+		};
 	}
 
 	/**

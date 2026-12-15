@@ -2269,6 +2269,7 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
     // A prebuilt address longer than the read index holds can't be recorded, so no write would
     // rebuild its file: neither the page nor its twin is written, and it renders per request.
     assert_eq!(seen["long address"], json!([false, false, 200, false, 200, false]));
+    assert_eq!(seen["new build scheduled"], json!([false, true]));
     assert_eq!(
         seen["public script updated"],
         json!([true, true, true, 200, false, true])

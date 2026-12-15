@@ -61,6 +61,8 @@ final class Prebuilt {
 	private const MARKS = 'sp_prebuilt_stale';
 	/** The option holding when `forget()` last dropped every file. */
 	private const FORGOTTEN = 'sp_prebuilt_forgotten';
+	/** One small autoloaded record. Every request checks it, but only the current build may reuse it. */
+	private const SCHEDULE = 'sp_prebuilt_schedule';
 
 	private static ?Plugin $plugin = null;
 	/** @var ?string the viewer function this prerender request called, reported in REFUSED */
@@ -102,22 +104,14 @@ final class Prebuilt {
 				if ( self::$plugin?->unavailable() !== null || ! function_exists( 'as_enqueue_async_action' ) ) {
 					return;
 				}
-				$state = get_option( self::option() );
+				$state = self::schedule_state();
 				// Rebuilt at three quarters of MAX_AGE, so a file is replaced before it stops being served.
-				$due = ! is_array( $state ) || ( 'built' === $state['state'] && $state['at'] + (int) ( self::MAX_AGE * 3 / 4 ) <= time() )
+				$due = null === $state || ( 'built' === $state['state'] && $state['at'] + (int) ( self::MAX_AGE * 3 / 4 ) <= time() )
 				|| ( 'failed' === $state['state'] && $state['at'] + $state['retry'] <= time() )
 				// A build that never finished (its action was killed) is tried again after MAX_AGE.
 				|| ( 'scheduled' === $state['state'] && $state['at'] + self::MAX_AGE <= time() );
 				if ( $due && ! as_has_scheduled_action( self::ACTION, array( array() ), 'spacepress' ) ) {
-					update_option(
-						self::option(),
-						array(
-							'state' => 'scheduled',
-							'at'    => time(),
-							'retry' => (int) ( $state['retry'] ?? 60 ),
-						),
-						false
-					);
+					self::save_schedule( 'scheduled', (int) ( $state['retry'] ?? 60 ) );
 					as_enqueue_async_action( self::ACTION, array( array() ), 'spacepress' );
 				}
 			},
@@ -141,7 +135,7 @@ final class Prebuilt {
 		if ( is_dir( self::dir() ) ) {
 			self::remove( self::dir() );
 		}
-		delete_option( self::option() );
+		delete_option( self::SCHEDULE );
 		\SpacePress\Wp\NginxStatic::revoke();
 		\SpacePress\Wp\NginxStatic::purgeBuild( self::build_id() );
 	}
@@ -174,9 +168,23 @@ final class Prebuilt {
 		add_filter( 'wp_speculation_rules_configuration', '__return_null' );
 	}
 
-	/** The option that says this build's files have been scheduled. */
-	private static function option(): string {
-		return 'sp_prebuilt_' . substr( self::build_id(), 0, 16 );
+	/** @return ?array{build: string, state: string, at: int, retry: int} */
+	private static function schedule_state(): ?array {
+		$state = get_option( self::SCHEDULE );
+		return is_array( $state ) && ( $state['build'] ?? null ) === self::build_id() ? $state : null;
+	}
+
+	private static function save_schedule( string $state, int $retry ): void {
+		update_option(
+			self::SCHEDULE,
+			array(
+				'build' => self::build_id(),
+				'state' => $state,
+				'at'    => time(),
+				'retry' => $retry,
+			),
+			true
+		);
 	}
 
 	private const COMPILED_FILES = array( 'schema.php', 'functions.php', 'content.php' );
@@ -760,17 +768,9 @@ final class Prebuilt {
 		foreach ( array_slice( $paths, 0, self::BATCH ) as $path ) {
 			if ( ! self::render( (string) $path ) ) {
 				// The site can't reach itself: stop, and back off before the whole build runs again.
-				$state = get_option( self::option() );
-				$retry = min( self::MAX_AGE, 2 * (int) ( is_array( $state ) ? ( $state['retry'] ?? 30 ) : 30 ) );
-				update_option(
-					self::option(),
-					array(
-						'state' => 'failed',
-						'at'    => time(),
-						'retry' => $retry,
-					),
-					false
-				);
+				$state = self::schedule_state();
+				$retry = min( self::MAX_AGE, 2 * (int) ( $state['retry'] ?? 30 ) );
+				self::save_schedule( 'failed', $retry );
 				return;
 			}
 		}
@@ -784,15 +784,7 @@ final class Prebuilt {
 		// A forget() since this build began dropped its files and state: the next request schedules
 		// a full build again, so nothing is recorded.
 		if ( $all && self::forgotten() < $began ) {
-			update_option(
-				self::option(),
-				array(
-					'state' => 'built',
-					'at'    => time(),
-					'retry' => 60,
-				),
-				false
-			);
+			self::save_schedule( 'built', 60 );
 		}
 	}
 

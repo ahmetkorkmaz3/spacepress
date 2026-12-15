@@ -1,8 +1,7 @@
 name: Deploy www
 
-# spacepress.dev advertises the version in packages/create-spacepress, so it
-# deploys only from released tags: release.yml calls this after npm publish.
-# A manual run deploys the latest release unless a ref is given.
+# Releases pass the published tag. A manual content sync defaults to the exact
+# workflow commit so its reviewed guides and sync program come from the same tree.
 on:
   workflow_call:
     inputs:
@@ -13,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: Tag or branch to deploy (default is the latest release)
+        description: Tag, branch or SHA (blank uses the latest release, or the selected workflow commit for content sync)
         required: false
         default: ""
         type: string
@@ -63,8 +62,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ inputs.ref }}
+          SYNC_CONTENT: ${{ inputs.sync_content }}
         run: |
-          if [ -z "$REF" ]; then
+          if [ -z "$REF" ] && [ "$SYNC_CONTENT" = "true" ]; then
+            REF="$GITHUB_SHA"
+          elif [ -z "$REF" ]; then
             REF="refs/tags/$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
           fi
           echo "Deploying $REF"

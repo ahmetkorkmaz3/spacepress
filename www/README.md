@@ -28,9 +28,12 @@ The example seeder preserves custom titles and descriptions.
 
 ## Deploying the reviewed website content
 
-For the December content update, run **Deploy www** with the reviewed commit
-as the ref and select **Publish reviewed docs and blog changes**. The update
-includes the storage migrations guide and the introductory blog post.
+To publish reviewed content, run **Deploy www** and select **Publish reviewed
+docs and blog changes**. With the ref blank, this uses the commit selected
+by **Use workflow from** at dispatch time. To publish a specific reviewed
+commit, enter its SHA as the ref. With content sync off, a blank ref still
+selects the latest release.
+
 The workflow reads the current records and deploy user through the authenticated
 site API. It sends reviewed updates to WP-CLI over the same pinned SSH host
 used for static assets. Large guides travel on standard input because the public
