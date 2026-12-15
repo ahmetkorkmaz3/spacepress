@@ -128,21 +128,21 @@ final class Staged {
 				Rev::require( $collection, $id, $rev, $takeover, $viewer, staged: true, data: $patch );
 				$state = self::state( $posts, $spec, $collection, $id, $rid );
 				$norm  = self::checked( $db, $spec, $collection, $patch, $live, array_replace( $live, $state['values'] ?? array() ), $viewer );
-				// Every staged field in storage form, in schema order: what was staged before, then this patch over it.
-				$stored = $state['stored'] ?? array();
-				foreach ( $norm as $name => $value ) {
-					$stored[ $name ] = Schema::store( $spec['columns'][ $name ], $value );
-				}
-				$stored = array_replace( array_intersect_key( $spec['columns'], $stored ), $stored );
 				if ( isset( $state['meta']['promoteAt'] ) ) {
-					if ( $stored === $state['stored'] ) {
+					if ( Js::sameJson( $state['values'], array_replace( $state['values'], $norm ) ) ) {
 						return self::view( $spec, $collection, $live, $state, $viewer );
 					}
 					// Keep the scheduled snapshot in history. A new revision cannot inherit its cron event or preview links.
 					self::retire( $posts, $id, $rid, 'superseded', $viewer );
 					$rid = null;
 				}
-				$rid = $posts->stagedWrite( $collection, $id, $rid, $stored, $viewer?->user['id'] ?? null );
+				// Every staged field in storage form, in schema order: what was staged before, then this patch over it.
+				$stored = $state['stored'] ?? array();
+				foreach ( $norm as $name => $value ) {
+					$stored[ $name ] = Schema::store( $spec['columns'][ $name ], $value );
+				}
+				$stored = array_replace( array_intersect_key( $spec['columns'], $stored ), $stored );
+				$rid    = $posts->stagedWrite( $collection, $id, $rid, $stored, $viewer?->user['id'] ?? null );
 				self::write_meta( $rid, array( 'fields' => array_map( 'strval', array_keys( $stored ) ) ) );
 
 				return self::view( $spec, $collection, $live, self::state( $posts, $spec, $collection, $id, $rid ) ?? throw self::nothing( $collection, $pk ), $viewer );
@@ -473,13 +473,8 @@ final class Staged {
 			|| ! self::enabled( $plugin->schema->collection( $collection ) ) ) {
 			return;
 		}
-		$meta = self::read_meta( $post->ID );
-		$at   = is_string( $meta['promoteAt'] ?? null ) ? strtotime( $meta['promoteAt'] ) : false;
-		if ( false === $at ) {
-			return;
-		}
-		if ( $at > self::now() || $plugin->unavailable() !== null ) {
-			wp_schedule_single_event( max( $at, time() + 60 ), self::CRON, array( $post->ID ) ); // early, or storage is behind
+		if ( null !== $plugin->unavailable() ) {
+			wp_schedule_single_event( time() + 60, self::CRON, array( $post->ID ) );
 			return;
 		}
 
@@ -487,7 +482,7 @@ final class Staged {
 		// Hold the item lock through both the promotion and any failure recorded against it.
 		[$db, $posts] = self::kind( $collection );
 		$db->transaction(
-			static function () use ( $posts, $collection, $post, $meta ): void {
+			static function () use ( $posts, $collection, $post ): void {
 				try {
 					$rid = $posts->stagedLock( (int) $post->post_parent );
 				} catch ( HttpError $error ) {
@@ -498,7 +493,16 @@ final class Staged {
 					wp_schedule_single_event( time() + 60, self::CRON, array( $post->ID ) );
 					return;
 				}
-				if ( $rid !== $post->ID || self::read_meta( $post->ID ) !== $meta ) {
+				if ( $rid !== $post->ID ) {
+					return;
+				}
+				$meta = self::read_meta( $rid );
+				$at   = is_string( $meta['promoteAt'] ?? null ) ? strtotime( $meta['promoteAt'] ) : false;
+				if ( false === $at ) {
+					return;
+				}
+				if ( $at > self::now() ) {
+					wp_schedule_single_event( $at, self::CRON, array( $rid ) );
 					return;
 				}
 				self::run_due( $collection, $post, $meta );

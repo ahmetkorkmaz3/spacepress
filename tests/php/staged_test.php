@@ -536,12 +536,14 @@ isProblem( 'a link lives a day at most', api( 'POST', "/posts/$pid/staged/previe
 
 isProblem( 'a scheduled promote needs a future time', api( 'POST', "/posts/$pid/staged/promote", array( 'at' => '2001-01-01T00:00:00Z' ), 'admin' ), 422, 'invalid_input', '/at' );
 isProblem( 'a scheduler who could not promote now is refused', api( 'POST', "/posts/$pid/staged/promote", array( 'at' => '2099-01-01T00:00:00Z' ), 'ed' ), 403, 'forbidden', '/memo' );
+$same = array( 'authorId' => $profile['id'], 'excerpt' => 'Staged excerpt' );
+api( 'PATCH', "/posts/$pid/staged", $same, 'admin' );
 $unscheduled   = get_post_meta( $staged['id'] );
 $at            = gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 7200 );
 [, $scheduled] = api( 'POST', "/posts/$pid/staged/promote", array( 'at' => $at ), 'admin' );
 eq( 'an admin schedules the promote', array( $scheduled['promoteAt'], wp_next_scheduled( 'publish_future_post', array( $staged['id'] ) ) ), array( $at, strtotime( $at ) ) );
 eq( 'scheduling changed nothing live', $db->findFirst( 'posts', array( 'where' => array( 'id' => $pid ) ) )['title'], 'Live title' );
-[, $unchanged] = api( 'PATCH', "/posts/$pid/staged", array( 'excerpt' => 'Staged excerpt' ), 'ed' );
+[, $unchanged] = api( 'PATCH', "/posts/$pid/staged", $same, 'admin' );
 eq( 'saving the same content keeps the reviewed version and its schedule', array( $unchanged['_rev'], $unchanged['promoteAt'] ), array( $scheduled['_rev'], $at ) );
 do_action( 'publish_future_post', $staged['id'] );
 eq( 'the cron event before its time promotes nothing', array( $db->findFirst( 'posts', array( 'where' => array( 'id' => $pid ) ) )['title'], $staged_posts( $pid ) ), array( 'Live title', array( $staged['id'] ) ) );
@@ -575,11 +577,15 @@ putenv( 'SP_NOW' );
 eq( 'cron rechecks a cancelled schedule even when it cached the same revision', $staged_posts( $pid ), array( $rescheduled['id'] ) );
 
 // A scheduled promote runs as its scheduler, under the rules as they are when it runs.
-api( 'PATCH', "/posts/{$other['id']}/staged", array( 'title' => 'Scheduled by Alice' ), 'admin' );
+[, $draft] = api( 'PATCH', "/posts/{$other['id']}/staged", array( 'title' => 'Scheduled by Alice' ), 'admin' );
+$before_schedule = get_post_meta( $draft['id'] );
 $db->update( 'posts', array( 'authorId' => $profile['id'] ), array( 'id' => $other['id'] ) );
 [, $hers] = api( 'POST', "/posts/{$other['id']}/staged/promote", array( 'at' => $at ), 'alice' );
 $db->update( 'posts', array( 'authorId' => null ), array( 'id' => $other['id'] ) ); // the post is no longer hers
 putenv( 'SP_NOW=' . gmdate( 'Y-m-d\TH:i:s.000\Z', time() + 7201 ) );
+// Core consumes the event before dispatch. A cached draft must not hide a due schedule.
+wp_unschedule_event( strtotime( $at ), 'publish_future_post', array( $hers['id'] ) );
+wp_cache_set( $hers['id'], $before_schedule, 'post_meta' );
 do_action( 'publish_future_post', $hers['id'] );
 putenv( 'SP_NOW' );
 [, $stuck] = api( 'GET', "/posts/{$other['id']}/staged", as: 'ed' );
@@ -1125,8 +1131,11 @@ $item_token     = api( 'GET', "/posts/$rev", as: 'ed' )[1]['_rev'];
 );
 eq( 'with nothing staged, the item\'s own _rev starts a stage', array( $code, is_string( $first['_rev'] ?? null ) ), array( 200, true ) );
 eq( 'staging leaves the item\'s _rev as it was, for every reader', array( api( 'GET', "/posts/$rev", as: 'ed' )[1]['_rev'], api( 'GET', "/posts/$rev" )[1]['_rev'] ), array( $item_token, $item_token ) );
+[, $reviewed] = api( 'POST', "/posts/$rev/staged/promote", array( 'at' => $at ), 'ed' );
+eq( 'the first edit is scheduled', $reviewed['promoteAt'], $at );
 [$code, $second] = api( 'PATCH', "/posts/$rev/staged", array( 'excerpt' => 'staged two' ), 'admin' );
-eq( '… but the staged _rev moves when someone else stages', array( $code, ( $second['_rev'] ?? null ) !== $first['_rev'] ), array( 200, true ) );
+eq( 'replacing a scheduled draft leaves the live revision unchanged', api( 'GET', "/posts/$rev", as: 'ed' )[1]['_rev'], $item_token );
+eq( 'the staged _rev moves when someone else stages', array( $code, ( $second['_rev'] ?? null ) !== $first['_rev'] ), array( 200, true ) );
 [$code, $conflict] = api( 'POST', "/posts/$rev/staged/promote", array( '_rev' => $first['_rev'] ), 'ed' );
 eq( 'a promote with the staged _rev of an older read is refused, saying the staged version changed', array( $code, $conflict['code'] ?? null, $conflict['changed']['staged'] ?? null ), array( 409, 'stale_revision', true ) );
 eq( '… and promotes nothing', $db->findFirst( 'posts', array( 'where' => array( 'id' => $rev ) ) )['excerpt'], 'four' );
