@@ -14,6 +14,7 @@ export const metadata = {
     { rel: "preconnect", href: "https://fonts-api.wp.com" },
     { rel: "preconnect", href: "https://fonts.wp.com" },
     { rel: "stylesheet", href: "https://fonts-api.wp.com/css2?family=Strichpunkt+Sans:wght@400..900&display=optional" },
+    { rel: "stylesheet", href: "https://fonts-api.wp.com/css2?family=Space+Grotesk:wght@700&display=swap" },
     { rel: "ai-catalog", type: "application/ai-catalog+json", href: "/.well-known/ai-catalog.json" },
   ],
 };

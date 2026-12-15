@@ -4,10 +4,7 @@
   font-family: var(--font-sans);
   --night: #16152b;
   --sky: #d6daff;
-  --sf-ink: #141414;
   --sf-green: #1efe57;
-  --sf-tint: #f6f6f6;
-  --sf-secondary: #6a6a6a;
   --lavender: #c4b8ff;
   --accent: var(--lavender);
   --bg: var(--night);
@@ -89,21 +86,38 @@
 
 /* Hero */
 .launchpad {
+  --ink: var(--night);
+  --ring: #4a349e;
+  --control-edge: #746a92;
   position: relative;
   isolation: isolate;
-  text-align: center;
   color-scheme: light;
-  --ink: var(--night);
   color: var(--ink);
-  padding: clamp(120px, 9.2vw, 162px) 20px max(220px, 20.5vw);
+  padding-block: clamp(128px, 9.8vw, 154px) calc(24vw + 16px);
   background: linear-gradient(var(--sky), #ebe7ff 46%, #ffede9 82%);
 }
 .launch-sky { position: absolute; inset: 0; z-index: -1; overflow: hidden; }
 .launch-sky img { position: absolute; height: auto; image-rendering: pixelated; }
-.sky-stars { top: 5%; left: 0; width: 100%; }
+.sky-stars {
+  /* Mirror the shooting stars into the open sky beyond Saturn. */
+  top: 6%;
+  left: 50%;
+  translate: -50%;
+  scale: -1 1;
+  width: min(100%, 1500px);
+  mask-image: linear-gradient(to left, transparent 55%, black 65%);
+}
 .sky-peaks, .sky-valley { bottom: -1px; left: 0; width: 100%; }
-.sky-saturn { width: min(19%, 300px); right: 3%; top: 22%; }
-.sky-moon { width: 8.5%; top: 32%; left: 8%; }
+.sky-saturn {
+  width: min(36vw, 500px);
+  right: max(0px, 50% - 680px);
+  top: clamp(28px, 132px - 8vw, 76px);
+}
+.sky-moon {
+  width: min(12vw, 168px);
+  right: max(28%, 50% - 310px);
+  top: clamp(100px, 9vw, 140px);
+}
 @keyframes sky-depth {
   to { transform: translateY(var(--drift)); }
 }
@@ -121,139 +135,181 @@
     }
   }
 }
+
 .launchpad h1 {
-  margin: 0 auto;
-  max-width: 21ch;
-  font-size: clamp(36px, 4.4vw, 66px);
-  letter-spacing: -.033em;
-  line-height: 1.05;
-  font-weight: 610;
-  text-wrap: balance;
+  margin: 0;
+  max-width: 11em;
+  font-family: "Space Grotesk", var(--font-sans);
+  font-size: clamp(40px, 5.2vw, 74px);
+  letter-spacing: -.052em;
+  line-height: 1.03;
+  font-weight: 700;
 }
 .launch-intro {
-  font-size: clamp(18px, 1.48vw, 22px);
-  line-height: 1.42;
+  margin: clamp(20px, 1.8vw, 28px) 0 0;
+  font-size: clamp(18px, 1.65vw, 24px);
+  line-height: 1.4;
   letter-spacing: -.018em;
-  color: #45405c;
+  color: #423c60;
   text-wrap: balance;
-  margin: 18px auto 24px;
-  max-width: 34em;
 }
 
 .launch-highlights {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-  max-width: 900px;
-  margin: 0 auto 28px;
+  gap: 14px 16px;
+  margin-block: clamp(32px, 3vw, 44px);
 }
 .launch-highlights a {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  background: #ffffffc8;
-  border: 1px solid #16152b1c;
+  gap: 12px;
+  padding: 16px clamp(14px, 1.4vw, 20px);
+  border-radius: 9px;
+  border: 1px solid #8174b0;
+  border-bottom-width: 3px;
+  background: #fcfbff;
   color: var(--night);
   text-decoration: none;
-  text-align: left;
-  font-size: 13.5px;
-  font-weight: 560;
-  letter-spacing: -.012em;
-  line-height: 1.24;
-  transition: background .15s, border-color .15s, transform .15s;
+  font-size: clamp(15px, 1.2vw, 17px);
+  font-weight: 620;
+  letter-spacing: -.016em;
+  line-height: 1.25;
+  text-wrap: balance;
 }
 .launch-highlights .home-icon {
-  width: 17px;
-  height: 17px;
+  width: 32px;
+  height: 32px;
   flex: none;
-  color: #5441b8;
+  color: #493586;
 }
-.launch-highlights a:hover {
+.launch-highlights a:hover, .launch-highlights a:focus-visible {
+  border-color: var(--ring);
   background: #fff;
-  border-color: #16152b40;
-  transform: translateY(-1px);
-  text-decoration: none;
 }
+.launch-highlights a:active { background: #e1dbff; }
 
-.launch { max-width: 660px; margin: auto; }
-.launch-box {
-  padding: 21px 17px 16px;
-  text-align: left;
-  border-radius: 16px;
-  color: var(--sf-ink);
-  background: #fff;
-  box-shadow: 0 10px 30px #221d4f12;
-}
-.launch-box textarea {
-  display: block;
-  width: 100%;
-  background: none;
-  border: 0;
-  color: inherit;
-  font: inherit;
-  line-height: 1.48;
-  font-size: 18px;
-  letter-spacing: -.012em;
-  resize: none;
-  padding: 0 7px;
-}
-.launch-box textarea:focus-visible { outline: 2px solid var(--sf-ink); border-radius: 6px; }
-.launch-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.launch-actions button {
+.launch-actions, .launch-agent { display: flex; }
+.launch-actions { gap: 12px; }
+.launch-copy, .launch-agent a, .launch-manual button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 9px;
-  border: none;
+  gap: 10px;
+  padding-inline: 20px;
   font: inherit;
-  font-size: 15px;
+  font-size: 16px;
   letter-spacing: -.012em;
-  font-weight: 550;
-  padding: 0 19px;
-  min-height: 44px;
-  border-radius: 999px;
+  font-weight: 600;
+  min-height: 52px;
   cursor: pointer;
 }
-.launch-actions .launch-shuffle, .launch-actions .launch-preview { background: none; color: var(--sf-secondary); padding: 0 8px; }
-.launch-actions .launch-preview { margin-right: auto; margin-left: 10px; }
-.launch-shuffle:hover, .launch-preview:hover { color: var(--sf-ink); background: var(--sf-tint); }
-.launch-copy { width: 156px; background: var(--sf-green); color: var(--sf-ink); }
-.launch-box > .launch-actions .launch-copy { justify-content: flex-start; padding-right: 8px; white-space: nowrap; }
-.launch-copy:hover { background: #1be54e; }
-.launch-copy:disabled { opacity: .5; cursor: default; }
-.home dialog {
-  width: min(660px, 92vw);
+.launch-copy, .launch-manual button {
+  border: 0;
+  border-radius: 10px;
+  background: var(--night);
+  color: #fff;
+}
+.launch-copy { min-width: 178px; }
+.launch-copy:hover, .launch-manual button:hover { background: #392e68; }
+.launch-agent {
+  border-radius: 10px;
+  background: #ffffffb3;
+  border: 1px solid var(--control-edge);
+}
+.launch-agent a {
+  min-height: 50px;
+  min-width: 174px;
+  border-radius: 9px 0 0 9px;
+  text-decoration: none;
+}
+.launch-picker {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  border-left: 1px solid var(--control-edge);
+  border-radius: 0 9px 9px 0;
+}
+.launch-picker select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.launch-picker:has(:focus-visible) { outline: 2px solid var(--ring); outline-offset: 2px; }
+.launch-agent a:hover, .launch-picker:hover { background: #fff; }
+.launch-hint {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  font-size: 15px;
+  margin: 16px 0 0;
+  color: #4c4365;
+}
+.launch-paste-hint:empty { display: none; }
+.launch-hint a { color: inherit; text-decoration-color: #9389b0; }
+.launch-hint a:hover { color: var(--night); text-decoration-color: currentColor; }
+.launch-manual {
+  width: min(480px, 92vw);
   max-height: 85svh;
   padding: clamp(16px, 3vw, 28px);
-  border-radius: 16px;
+  border-radius: 12px;
   border: 0;
-  text-align: left;
+  background: white;
+  color: var(--night);
 }
-.home dialog::backdrop { background: #0c0926b8; }
-.launch-manual { background: white; color: var(--night); }
+.launch-manual::backdrop { background: #0c0926b8; }
 .launch-manual label { font-weight: 600; }
-.launch-box .launch-manual textarea {
-  height: min(40svh, 275px);
-  font-size: 16px;
+.launch-manual textarea {
+  display: block;
+  width: 100%;
+  field-sizing: content;
+  font: inherit;
   margin-block: 16px;
-  padding: 12px;
-  border-radius: 10px;
-  background: var(--sf-tint);
+  padding: 8px;
+  border: 1px solid var(--control-edge);
+  border-radius: 8px;
+  resize: vertical;
 }
-.launch-hint {
-  font-size: 15px;
-  margin: 20px auto 0;
-  color: #514968;
-  letter-spacing: -.01em;
+
+@media (max-width: 1100px) {
+  .launch-highlights { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .launch-highlights a { padding-block: 13px; font-size: 16px; }
 }
-.launch-hint a { font-weight: 600; text-decoration-color: #756b934f; }
-.launch-hint a:hover { text-decoration-color: currentColor; }
+@media (max-width: 700px) {
+  .launchpad { padding-block: 176px calc(53vw + 20px); }
+  .sky-saturn { top: 39px; right: 0; width: 154px; --drift: 24px; }
+  .sky-moon { top: 79px; right: 38%; width: 70px; --drift: 32px; }
+  .launch-sky .sky-stars {
+    top: 60px;
+    height: 100px;
+    object-fit: cover;
+    object-position: center 26%;
+    scale: none;
+    mask-image: none;
+    --drift: 44px;
+  }
+  .sky-peaks, .sky-valley { aspect-ratio: 235 / 138; }
+  .launchpad h1 { font-size: clamp(30px, 9vw, 46px); line-height: 1.06; }
+  .launch-intro { max-width: 26em; }
+  .launch-highlights { gap: 10px; }
+  .launch-highlights a { padding: 13px 10px; gap: 9px; font-size: 14px; }
+  .launch-highlights .home-icon { width: 24px; height: 24px; }
+}
+@media (max-width: 480px) {
+  .launch-actions { gap: 9px; }
+  .launch-copy, .launch-agent a { min-width: 138px; font-size: 14px; gap: 7px; padding-inline: 10px; }
+  .launch-agent, .launch-agent a { flex: 1; }
+  .launch-hint { font-size: 14px; }
+}
+@media (max-width: 380px) {
+  .launch-highlights { grid-template-columns: minmax(0, 1fr); }
+  .launch-highlights a { font-size: 15px; padding: 10px 14px; gap: 12px; }
+  .launch-actions { flex-direction: column; }
+}
 
 /* Dark night-sky workbench */
 .home-lab {
@@ -774,16 +830,9 @@
 
 /* Responsive */
 @media (max-width: 1100px) {
-  .sky-saturn { right: 1%; top: 22%; }
-  .sky-moon { left: 4%; }
   .home-panel { grid-template-columns: 52fr 48fr; }
 }
 @media (max-width: 880px) {
-  .sky-saturn { right: 2%; top: 50px; width: 116px; --drift: 45px; }
-  .sky-moon { top: 80px; width: 60px; --drift: 58px; }
-  .sky-stars { --drift: 78px; }
-  .launchpad { padding: 152px 20px 24vw; }
-  .launch-highlights { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 660px; }
   .home-panel { grid-template-columns: minmax(0, 1fr); }
   .home-index { grid-template-columns: minmax(0, 1fr); gap: 32px; }
   .reactions-grid { grid-template-columns: minmax(0, 1fr); }
@@ -794,21 +843,6 @@
   .sp-shell:has(.home) .sp-header { height: 70px; }
   .sp-shell:has(.home) .sp-brand { font-size: 20px; gap: 7px; }
   .sp-shell:has(.home) .sp-brand img { width: 40px; }
-  .launchpad { padding: 148px 16px calc(48vw + 16px); }
-  .sky-saturn { top: 51px; right: 4%; width: 106px; }
-  .sky-moon { top: 79px; left: 7%; width: 52px; }
-  .launch-sky .sky-stars { top: 62px; width: 120%; left: -10%; height: 83px; object-fit: cover; object-position: center 26%; }
-  .launchpad h1 { font-size: clamp(30px, 7.6vw, 42px); line-height: 1.08; }
-  .sky-peaks, .sky-valley { aspect-ratio: 235 / 138; }
-  .launch-intro { max-width: 400px; font-size: 16.5px; margin: 16px auto 20px; }
-  .launch-highlights { gap: 7px; margin-bottom: 22px; }
-  .launch-highlights a { padding: 8px 10px; font-size: 13px; }
-  .launch-box { padding: 16px 11px 11px; }
-  .launch-box textarea { font-size: 16px; height: 108px; }
-  .launch-actions button { min-height: 43px; font-size: 14px; padding: 0 12px; gap: 7px; }
-  .launch-actions .launch-shuffle { padding: 0 5px; }
-  .launch-copy { width: 135px; }
-  .launch-hint { font-size: 14px; max-width: 250px; text-wrap: balance; margin-top: 17px; }
   .home-explain { flex-direction: column; align-items: flex-start; gap: 16px; margin-bottom: 22px; }
   .home-camp, .home-art, .home-sprite { width: 140px; }
   .home-explain p { font-size: 16px; }
@@ -817,12 +851,4 @@
   .home-line::before { width: 2.4em; margin-right: 1em; }
   .cli-terminal figcaption span { display: none; }
   .cli-terminal pre { font-size: 12px; padding: 14px; }
-}
-@media (max-width: 500px) {
-  .launch-box > .launch-actions { flex-wrap: wrap; }
-  .launch-manual .launch-preview { margin-left: 0; padding: 0; }
-  .launch-box > .launch-actions .launch-preview { order: 1; margin: 4px auto -4px; width: 100%; min-height: 36px; }
-}
-@media (max-width: 380px) {
-  .launch-highlights { grid-template-columns: minmax(0, 1fr); }
 }

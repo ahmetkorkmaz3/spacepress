@@ -355,55 +355,58 @@ function LiveRsvpForm() {
   );
 }
 
-type Highlight = {
-  href: string;
-  label: string;
-  icon: string;
-  shape?: "rect" | "db" | "lock" | "blocks" | "cart" | "wp";
-};
-
-const highlights: Highlight[] = [
-  { href: "#server-form", label: "Pages without JavaScript", icon: "M8 8h8m-8 4h8m-8 4h4", shape: "rect" },
-  { href: "#tables-jobs", label: "Typed SQL & jobs", icon: "M4 5.6v12.8c0 4 16 4 16 0V5.6M4 12c0 4 16 4 16 0", shape: "db" },
-  { href: "#collections", label: "Collections & Git sync", icon: "m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" },
-  { href: "#auth", label: "Auth, passkeys & access", icon: "M7 10V7a5 5 0 0 1 10 0v3m-5 4v3", shape: "lock" },
-  { href: "#blocks", label: "In-site visual editing", icon: "M14 17.5h7m-3.5-3.5v7", shape: "blocks" },
-  { href: "#store", label: "Native WooCommerce", icon: "M2 3h3l3 13h11l3-9H6", shape: "cart" },
-  { href: "#rest-mcp", label: "Typed APIs & live queries", icon: "M14 2 3 14h8l-1 8 11-13h-8z" },
-  { href: "#wordpress", label: "Runs wherever PHP runs", icon: "m4 8 4.6 12 3.3-9M9 8h4m-2 0 4.3 12L19 9c.4-1.5-2-4-2-2", shape: "wp" },
+const highlights = [
+  {
+    href: "#server-form", label: "Pages without JavaScript",
+    body: "M2 1H9V2H10V3H11V4H12V14H2Z",
+    detail: "M8 1V5H12M4 7H10M4 10H8",
+  },
+  {
+    href: "#tables-jobs", label: "Typed SQL & jobs",
+    body: "M2 3H3V2H5V1H10V2H12V3H13V12H12V13H10V14H5V13H3V12H2Z",
+    detail: "M2 4H4V5H11V4H13M2 8H4V9H11V8H13",
+  },
+  {
+    href: "#collections", label: "Collections & Git sync",
+    body: "M7 1H8V2H10V3H12V4H14V5H12V6H10V7H8V8H7V7H5V6H3V5H1V4H3V3H5V2H7Z",
+    detail: "M1 7V8H3V9H5V10H7V11H8V10H10V9H12V8H14V7M1 10V11H3V12H5V13H7V14H8V13H10V12H12V11H14V10",
+  },
+  {
+    href: "#auth", label: "Auth, passkeys & access",
+    body: "M2 6H13V14H2Z",
+    detail: "M4 6V3H5V2H6V1H9V2H10V3H11V6M7 9H8V11H7Z",
+  },
+  {
+    href: "#blocks", label: "In-site visual editing",
+    body: "M1 1H6V6H1ZM9 1H14V6H9ZM1 9H6V14H1Z",
+    detail: "M9 11H14M11 9V14",
+  },
+  {
+    href: "#store", label: "Native WooCommerce",
+    body: "M4 4H14V6H13V8H12V9H5V7H4Z",
+    detail: "M1 2H3V4H4M5 9V11H12M5 13H6V14H5ZM11 13H12V14H11Z",
+  },
+  {
+    href: "#rest-mcp", label: "Typed APIs & live queries",
+    body: "M8 1H12V2H11V4H10V6H13V7H12V8H11V9H10V10H9V11H8V12H7V13H6V14H5V12H6V9H3V8H4V7H5V5H6V4H7V2H8Z",
+  },
+  {
+    href: "#wordpress", label: "Runs wherever PHP runs",
+    body: "M5 1H10V2H12V3H13V5H14V10H13V12H12V13H10V14H5V13H3V12H2V10H1V5H2V3H3V2H5Z",
+    detail: "M3 5H5M4 6V7H5V9H6V11H7V8H8M7 5H9M8 6V7H9V9H10V11H11V8H12V5",
+  },
 ];
-
-function HighlightIcon({ item }: { item: Highlight }) {
-  return (
-    <svg className="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {item.shape === "rect" && <rect x="4" y="3" width="16" height="18" rx="2" />}
-      {item.shape === "db" && <ellipse cx="12" cy="5.6" rx="8" ry="3.1" />}
-      {item.shape === "lock" && <rect x="4" y="10" width="16" height="11" rx="2" />}
-      {item.shape === "blocks" && (
-        <>
-          <rect x="3" y="3" width="7" height="7" rx="1" />
-          <rect x="14" y="3" width="7" height="7" rx="1" />
-          <rect x="3" y="14" width="7" height="7" rx="1" />
-        </>
-      )}
-      {item.shape === "cart" && (
-        <>
-          <circle cx="9" cy="20" r="1" />
-          <circle cx="18" cy="20" r="1" />
-        </>
-      )}
-      {item.shape === "wp" && <circle cx="12" cy="12" r="10" />}
-      <path d={item.icon} />
-    </svg>
-  );
-}
 
 export function HomeHighlights() {
   return (
     <nav className="launch-highlights" aria-label="Feature highlights">
       {highlights.map((item) => (
         <a key={item.href} href={item.href}>
-          <HighlightIcon item={item} />
+          <svg className="home-icon" viewBox="-.5 -.5 16 16" shapeRendering="crispEdges"
+            stroke="currentColor" strokeLinecap="square" aria-hidden="true">
+            <path d={item.body} fill="#c4b8ff" />
+            {item.detail && <path d={item.detail} fill="none" />}
+          </svg>
           <span>{item.label}</span>
         </a>
       ))}

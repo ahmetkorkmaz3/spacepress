@@ -200,40 +200,65 @@ test("the homepage shows the hero highlights and copies an agent prompt", async 
   });
   assert.equal(await page.locator("h1").innerText(), "Full-stack TypeScript & React framework that compiles to WordPress.");
   assert.equal(await page.locator(".launch-intro").innerText(), "Runs everywhere PHP runs with no server-side JavaScript.");
-  assert.equal(await page.locator(".launchpad .launch-highlights a").count(), 8);
+  const hero = page.locator(".launchpad");
+  const links = hero.getByRole("navigation", { name: "Feature highlights" }).getByRole("link");
+  assert.deepEqual(await links.evaluateAll((items) => items.map((a) => [a.textContent, a.hash])), [
+    ["Pages without JavaScript", "#server-form"],
+    ["Typed SQL & jobs", "#tables-jobs"],
+    ["Collections & Git sync", "#collections"],
+    ["Auth, passkeys & access", "#auth"],
+    ["In-site visual editing", "#blocks"],
+    ["Native WooCommerce", "#store"],
+    ["Typed APIs & live queries", "#rest-mcp"],
+    ["Runs wherever PHP runs", "#wordpress"],
+  ]);
 
-  const idea = page.getByRole("textbox", { name: "Describe your app" });
-  const copy = page.getByRole("button", { name: "Copy prompt" });
-  const first = await idea.inputValue();
-  assert.match(first, /stargazing/);
-  await page.getByRole("button", { name: "Another idea" }).click();
-  assert.notEqual(await idea.inputValue(), first);
-  await idea.fill("   ");
-  assert.ok(await copy.isDisabled());
-  const custom = "Build a library for my astronomy club.";
-  await idea.fill(custom);
-  await page.getByRole("button", { name: "View full prompt" }).click();
-  const dialog = page.getByRole("dialog", { name: "Full prompt" });
-  await dialog.waitFor();
-  const preview = await dialog.getByRole("textbox").inputValue();
-  await dialog.getByRole("button", { name: "Hide prompt" }).click();
-  await dialog.waitFor({ state: "hidden" });
-  await copy.click();
-  await page.getByRole("button", { name: "Copied" }).waitFor();
-  const prompt = await page.evaluate(() => navigator.clipboard.readText());
-  assert.equal(prompt, preview);
-  assert.ok(prompt.startsWith(custom));
-  assert.doesNotMatch(prompt, /stargazing/);
-  for (const step of ["spacepress.dev/start.md", "spacepress.dev/rules.md", "npm create spacepress@", "npx spacepress check", "npm run dev"]) {
-    assert.ok(prompt.includes(step), step);
+  const prompt = "Check out https://spacepress.dev/llms.txt and tell me what I can build with SpacePress and how it is different from my current workflows.";
+  const encoded = encodeURIComponent(prompt);
+  const chatGPT = "https://chatgpt.com/?hints=search&prompt=" + encoded;
+  assert.equal(await hero.getByRole("textbox").count(), 0);
+  assert.ok(!(await hero.innerText()).includes(prompt));
+  assert.equal(await hero.getByRole("button").count(), 1);
+  assert.equal(await hero.getByRole("link", { name: /WordPress Studio/ }).getAttribute("href"), "https://wordpress.studio/");
+
+  const picker = hero.getByRole("combobox", { name: "Choose AI agent" });
+  const otherAgents = ["Claude Code", "Codex", "Cursor", "OpenCode", "Any agent"];
+  assert.deepEqual(await picker.locator("option").allTextContents(), ["ChatGPT", "Claude", ...otherAgents]);
+  assert.equal(await picker.inputValue(), "ChatGPT");
+
+  async function checkLaunch(agent, href) {
+    const link = hero.getByRole("link", { name: "Open in " + agent });
+    await link.waitFor();
+    assert.equal(await link.getAttribute("href"), href);
+    assert.equal(await link.getAttribute("target"), "_blank");
+    assert.equal(await link.getAttribute("rel"), "noopener noreferrer");
   }
-  assert.equal(await page.locator(".launch-hint a").getAttribute("href"), "https://wordpress.studio/");
+  await checkLaunch("ChatGPT", chatGPT);
+  await picker.selectOption({ label: "Claude" });
+  await checkLaunch("Claude", "https://claude.ai/new?q=" + encoded);
+  for (const agent of otherAgents) {
+    await picker.selectOption({ label: agent });
+    const destination = agent === "Any agent" ? "your agent" : agent;
+    await hero.getByText("Copy prompt, then paste into " + destination + ".").waitFor();
+    await checkLaunch("ChatGPT", chatGPT);
+  }
+  await picker.selectOption({ label: "ChatGPT" });
+  await hero.getByText(/then paste into/).waitFor({ state: "hidden" });
+  await checkLaunch("ChatGPT", chatGPT);
+
+  const copy = hero.getByRole("button", { name: "Copy prompt" });
+  assert.equal(await copy.getAttribute("aria-live"), "polite");
+  await copy.click();
+  await hero.getByRole("button", { name: "Copied" }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), prompt);
 
   await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
-  await idea.fill(first);
   await copy.click();
-  await dialog.waitFor();
-  await dialog.getByRole("textbox", { name: /Clipboard unavailable/ }).waitFor();
+  const dialog = hero.getByRole("dialog", { name: "Copy prompt manually" });
+  const manual = dialog.getByRole("textbox", { name: /Clipboard unavailable/ });
+  await manual.waitFor();
+  assert.equal(await manual.inputValue(), prompt);
+  assert.ok(await manual.evaluate((input) => input.readOnly && input.selectionStart === 0 && input.selectionEnd === input.value.length));
   await page.keyboard.press("Escape");
   await dialog.waitFor({ state: "hidden" });
 });

@@ -21,23 +21,18 @@ export const metadata = {
   description: "Full-stack TypeScript & React framework that compiles to WordPress. Runs everywhere PHP runs with no server-side JavaScript.",
 };
 
-const ideas = [
-  "Build a stargazing app where people can find local events, reserve a spot and get a reminder before sunset.",
-  "Build a recipe box where my family can save recipes, plan meals and share a shopping list.",
-  "Build a client portal where photographers can share private galleries and clients can pick their favorites.",
-  "Build a bookstore with staff picks, WooCommerce checkout and a calendar of author readings.",
-];
-
 const commands = scaffoldCommand + "\ncd my-app\nnpx spacepress check\nnpm run dev";
 
 export default function HomePage() {
   return (
     <div className="home">
       <section id="prompt" className="launchpad" aria-labelledby="launch-title">
-        <h1 id="launch-title">Full-stack TypeScript &amp; React framework that compiles to WordPress.</h1>
-        <p className="launch-intro">Runs everywhere PHP runs with no server-side JavaScript.</p>
-        <HomeHighlights />
-        <AgentPrompt command={scaffoldCommand} ideas={ideas} />
+        <div className="home-wrap">
+          <h1 id="launch-title">Full-stack TypeScript &amp; React framework that compiles to WordPress.</h1>
+          <p className="launch-intro">Runs everywhere PHP runs with no server-side JavaScript.</p>
+          <HomeHighlights />
+          <AgentPrompt />
+        </div>
         <div className="launch-sky" aria-hidden="true">
           <img className="sky-stars" src={stars} alt="" decoding="async" />
           <img className="sky-saturn" src={saturn} alt="" decoding="async" />
