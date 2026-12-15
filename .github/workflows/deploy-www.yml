@@ -36,7 +36,6 @@ jobs:
     env:
       SITE_URL: https://spacepress.dev
       PLUGINS_URL: https://spacepress.dev
-      WWW_FETCH_GITHUB_STARS: "1"
     steps:
       - name: Check deploy secrets
         env:
@@ -98,8 +97,6 @@ jobs:
           key: rust-www-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
 
       - name: Build www
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: npm run build --prefix www
 
       - name: Install SSH tooling for publishing

@@ -1,12 +1,10 @@
 import { Link, type PageProps } from "spacepress/app";
-import { refreshStars } from "../../server";
 
 export const metadata = {
   title: "Examples",
   description: "Run a task board, store, documentation site or blog in WordPress Playground and browse the source.",
 };
 
-const ONE_DAY_MS = 86_400_000;
 const FEATURED_EXAMPLES = ["website", "todo", "drive-store", "docs-site", "full-site"];
 
 export default async function ExamplesPage({ db }: PageProps) {
@@ -15,12 +13,6 @@ export default async function ExamplesPage({ db }: PageProps) {
     orderBy: { position: "asc", id: "asc" },
     limit: 100,
   });
-
-  const cutoff = new Date(Date.now() - ONE_DAY_MS).toISOString();
-  const stale = rows.some((row) => !row.starsAt || row.starsAt < cutoff);
-  if (rows.length > 0 && stale) {
-    await refreshStars.enqueue({}, { key: "refresh-stars" });
-  }
 
   return (
     <>

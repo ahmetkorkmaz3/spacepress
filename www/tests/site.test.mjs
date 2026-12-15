@@ -237,10 +237,10 @@ test("Wapuu identifies the site in the header, footer and browser tab", async (t
       const response = await page.request.get(url);
       assert.deepEqual(await response.body(), logo);
     }
-    await page.locator(".sp-gh-stars").evaluate((badge) => {
-      badge.hidden = false;
-      badge.textContent = "★ 23.4k";
-    });
+    const github = page.getByRole("banner").getByRole("link", { name: "GitHub", exact: true });
+    assert.equal(await github.getAttribute("href"), "https://github.com/spacefast/spacepress");
+    assert.deepEqual((await page.requests()).map(r => new URL(r.url()))
+      .filter(u => u.hostname === "api.github.com" || u.pathname.endsWith("/gh-stars.json")), []);
     for (const width of [320, 961, 1151, 1280]) {
       await page.setViewportSize({ width, height: 800 });
       assert.ok(await header.locator("img").isVisible());
@@ -323,15 +323,8 @@ test("the homepage keeps each early reaction with its author on wide and narrow 
   }
 });
 
-test("the homepage fits with a star count and respects reduced motion", async (t) => {
+test("the homepage fits across navigation breakpoints and respects reduced motion", async (t) => {
   const page = await open(t, "/", { reducedMotion: "no-preference" });
-  const search = page.getByRole("button", { name: "Search documentation" });
-  const position = await search.boundingBox();
-  await page.locator(".sp-gh-stars").evaluate((badge) => {
-    badge.hidden = false;
-    badge.textContent = "★ 23.4k";
-  });
-  assert.deepEqual(await search.boundingBox(), position);
   for (const width of [961, 1151, 1280]) {
     await page.setViewportSize({ width, height: 800 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), String(width));
@@ -939,6 +932,11 @@ test("seeded examples match the JSON API and open in the playground", async (t) 
   assert.equal(response.status, 200);
   const { examples } = await response.json();
   assert.deepEqual(examples.map(({ name }) => name), ["website", "todo", "drive-store", "docs-site", "full-site"]);
+  const rows = await (await fetch(`${base}/wp-json/spacepress/v1/examples`)).json();
+  assert.ok(rows.data.length >= examples.length);
+  for (const row of [...examples, ...rows.data]) {
+    assert.equal("stars" in row || "starsAt" in row, false);
+  }
   assert.deepEqual(await cards.locator("h2").allTextContents(), examples.map(({ title }) => title));
   assert.equal(await cards.first().getByRole("link", { name: /Source/ }).getAttribute("href"), examples[0].githubUrl);
   await cards.first().getByRole("link", { name: /Open in Playground/ }).click();
@@ -1100,11 +1098,7 @@ test("blog navigation shows a synced WordPress post and its comments", async (t)
   assert.equal(core.slug, listed.slug);
 });
 
-test("visitors cannot list shared edits or start the star refresh", async () => {
+test("visitors cannot list shared edits", async () => {
   const shares = await fetch(`${base}/wp-json/spacepress/v1/shares`);
   assert.ok([401, 403].includes(shares.status), `shares answered ${shares.status}`);
-  const stars = await fetch(`${base}/wp-json/spacepress/v1/actions/refreshStarsNow`, {
-    method: "POST", headers: { "content-type": "application/json" }, body: "{}",
-  });
-  assert.ok([401, 403].includes(stars.status), `refreshStarsNow answered ${stars.status}`);
 });

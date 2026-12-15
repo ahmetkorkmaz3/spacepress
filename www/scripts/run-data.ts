@@ -52,7 +52,7 @@ let legacyWebsite;
     file !== "tsconfig.json");
   const website = {
     title: "spacepress.dev",
-    summary: "See how this site renders docs, saves shared edits and refreshes GitHub stars in a background job.",
+    summary: "See how this site renders docs, saves shared edits and publishes a blog.",
     files,
     shown,
     run: { lock: lock.plugins.map(({ slug, version }) => ({ slug, version })), landing: "/examples", seed: "", syncSeed: {}, appPages: true, schemaPhp: output.schemaPhp, ledger: history },

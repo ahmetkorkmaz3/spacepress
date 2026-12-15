@@ -1,5 +1,5 @@
 // Seeds the featured examples listed by this build through the app API. Existing featured rows
-// keep their edits and star counts while their position is updated to match the current list;
+// keep their edits while their position is updated to match the current list;
 // retired rows are left untouched in storage and filtered out by /examples and /api/examples.json.
 // Authentication comes from the environment.
 import { readFileSync } from "node:fs";
@@ -17,6 +17,11 @@ async function request(url, options = {}) {
 }
 const build = JSON.parse(readFileSync(new URL("public/play-data-v2.json", site), "utf8"));
 const featured = ["website", "todo", "drive-store", "docs-site", "full-site"];
+// Only replace the two shipped descriptions of the retired job. Preserve editor-written text.
+const oldWebsiteDescriptions = new Set([
+  "The official SpacePress site: its schema, mutations, background jobs, Markdown-synced docs & blog, and TSX pages.",
+  "See how this site renders docs, saves shared edits and refreshes GitHub stars in a background job.",
+]);
 let added = 0;
 let updated = 0;
 for (const [position, name] of featured.entries()) {
@@ -24,8 +29,11 @@ for (const [position, name] of featured.entries()) {
   if (!Array.isArray(current.data)) throw new Error("examples API returned no data array");
   if (current.data.length > 0) {
     const existing = current.data[0];
-    if (existing.position !== position) {
-      await request(`${api}/${existing.id}`, { method: "PATCH", body: JSON.stringify({ position }) });
+    const patch = {};
+    if (existing.position !== position) patch.position = position;
+    if (name === "website" && oldWebsiteDescriptions.has(existing.summary)) patch.summary = build.examples.website.summary;
+    if (Object.keys(patch).length) {
+      await request(`${api}/${existing.id}`, { method: "PATCH", body: JSON.stringify(patch) });
       updated++;
     }
     continue;
@@ -35,4 +43,4 @@ for (const [position, name] of featured.entries()) {
   await request(api, { method: "POST", body: JSON.stringify({ name, title: example.title, summary: example.summary, repo: "spacefast/spacepress", path: name === "website" ? "www" : `examples/${name}`, position }) });
   added++;
 }
-console.log(`examples: ${added} added, ${updated} repositioned; existing edits and retired rows retained`);
+console.log(`examples: ${added} added, ${updated} updated; existing edits and retired rows retained`);

@@ -22,8 +22,7 @@ export const shares = table({
   files: f.json(),
 }, { access: { read: "admin", create: "admin", update: "admin", delete: "admin" } });
 
-// The examples the site lists, each with the repository its code lives in and that repository's
-// star count. An admin adds a row; the `refreshStars` job (sp/server.ts) fills in `stars`.
+// The featured examples and links to their source repositories.
 export const examples = table({
   name: f.text().max(60).unique(),
   title: f.text().max(80),
@@ -32,7 +31,7 @@ export const examples = table({
   repo: f.text().max(120),
   path: f.text().max(200).default(""),
   position: f.integer().default(0),
-  // `starsAt` is when GitHub was last asked; `stars` stays empty while it has never answered.
-  stars: f.integer().optional(),
-  starsAt: f.timestamp().optional(),
+  // Keep the retired columns in storage without exposing or accepting their values.
+  stars: f.integer().optional().access({ read: false, create: false, update: false }),
+  starsAt: f.timestamp().optional().access({ read: false, create: false, update: false }),
 }, { access: { read: "anyone", create: "admin", update: "admin", delete: "admin" } });

@@ -1,4 +1,3 @@
-import { GitHubLink } from "../components/GitHubLink";
 import { SiteSearch } from "../components/SiteSearch";
 import { MobileNav } from "../components/MobileNav";
 import { Link, type LayoutProps } from "spacepress/app";
@@ -49,7 +48,10 @@ export default function RootLayout({ children }: LayoutProps) {
 
           <div className="sp-nav-actions">
             <SiteSearch />
-            <GitHubLink />
+            <a className="sp-btn sp-btn-ghost sp-btn-sm sp-hide-sm sp-gh-btn"
+              href="https://github.com/spacefast/spacepress" target="_blank" rel="noopener noreferrer">
+              GitHub <span aria-hidden="true">↗</span>
+            </a>
             <MobileNav>
               <a className="sp-feature-link" href="#features">Features</a>
               <a className="sp-feature-link" href="#checker">Checker</a>

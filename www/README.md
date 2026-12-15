@@ -64,8 +64,7 @@ PLUGINS_URL=http://localhost:8960 npm run build --prefix www
 The command installs the locked dependencies, builds the native compiler and
 WASM from this checkout, builds the featured examples and shared plugin ZIPs,
 then bundles, checks, and compiles the website. WordPress is only needed to run
-the compiled site. Set `WWW_FETCH_GITHUB_STARS=1` if you want the build to query
-GitHub for the header badge.
+the compiled site.
 
 ```bash
 cd www

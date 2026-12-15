@@ -76,8 +76,6 @@
   bottom: -3px;
 }
 .sp-shell:has(.home) .sp-gh-btn {
-  width: 160px;
-  justify-content: space-between;
   border: 1px solid var(--border);
   border-radius: 999px;
 }
