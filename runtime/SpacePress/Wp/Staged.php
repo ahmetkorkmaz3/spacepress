@@ -481,7 +481,7 @@ final class Staged {
 		// Cron can already be running when an editor cancels, replaces or discards this revision.
 		// Hold the item lock through both the promotion and any failure recorded against it.
 		[$db, $posts] = self::kind( $collection );
-		$promote = static function () use ( $posts, $collection, $post ): void {
+		$promote      = static function () use ( $posts, $collection, $post ): void {
 			$rid = $posts->stagedLock( (int) $post->post_parent );
 			if ( $rid !== $post->ID ) {
 				return;

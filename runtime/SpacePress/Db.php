@@ -2939,7 +2939,7 @@ final class Db {
 	}
 
 	private function revision_snapshot( string $collection, int|string $pk, int $revision_id, bool $by_version ): array {
-		$rev = $this->current( fn () => $this->store->revision( $collection, $pk, $revision_id, $by_version ) )
+		$rev        = $this->current( fn () => $this->store->revision( $collection, $pk, $revision_id, $by_version ) )
 			?? throw HttpError::notFound( "No revision $revision_id for $collection $pk" );
 		$rev['row'] = self::decodeRevisionPayload( $this->schema->collection( $collection ), is_array( $rev['row'] ?? null ) ? $rev['row'] : array() );
 
