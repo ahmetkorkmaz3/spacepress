@@ -14,7 +14,7 @@ import {
 import { DocumentForm, type DocumentChangeHandle } from "./components/DocumentForm.js";
 import { Fields } from "./components/Fields.js";
 import { AdminClientProvider } from "./components/context.js";
-import { columns, type Collection, type Row } from "./model.js";
+import { columns, object, type Collection, type Row } from "./model.js";
 
 function makeClient(
   handler: (req: AdminRequest) => Promise<AdminResponse> | AdminResponse,
@@ -450,6 +450,43 @@ describe("@spacepress/admin-ui components", () => {
       { headline: "Café by the river" },
       { handle: "cafe-by-the-river" },
     ]));
+  });
+
+  test("edits use the last saved revision and keep the draft when the next save conflicts", async () => {
+    const user = userEvent.setup();
+    let live = { id: 1, title: "First", status: "published", _rev: "original" };
+    const client = makeClient(({ method, body }) => {
+      if (method === "PATCH") {
+        const patch = object(body);
+        if (patch._rev !== live._rev) {
+          return { status: 409, headers: {}, body: { code: "stale_revision", _rev: live._rev } };
+        }
+        live = { ...live, title: String(patch.title), _rev: "saved" };
+      }
+      return { status: 200, headers: {}, body: { data: live } };
+    });
+    const states: DocumentChangeHandle[] = [];
+    render(
+      <AdminClientProvider client={client}>
+        <EditDocumentView collection={NOTES} id="1" onChangeState={(state) => states.push(state)} />
+      </AdminClientProvider>,
+    );
+    const title = await screen.findByDisplayValue("First");
+    const save = screen.getByRole("button", { name: "Save changes" });
+    await user.type(title, " draft");
+    await user.click(save);
+    await waitFor(() => expect(live.title).toBe("First draft"));
+    await user.type(title, " revised");
+    await user.click(save);
+    await waitFor(() => expect(live.title).toBe("First draft revised"));
+
+    live = { ...live, title: "Another editor", _rev: "other" };
+    await user.type(title, " again");
+    await user.click(save);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Copy your edits");
+    expect(title).toHaveValue("First draft revised again");
+    expect(states.at(-1)).toMatchObject({ dirty: true, saving: false });
+    expect(live.title).toBe("Another editor");
   });
 
   test("Publishing shows the saved author without sending a name or ID on edits", async () => {
