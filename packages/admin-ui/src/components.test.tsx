@@ -6,6 +6,7 @@ import { SpacepressAdminClient, type AdminRequest, type AdminResponse } from "./
 import { CollectionList, collectionListOptions, CollectionListView, type CollectionListQuery } from "./components/CollectionList.js";
 import {
   CollectionOverview,
+  EditDocumentContent,
   EditDocumentView,
   GlobalDocumentView,
   GlobalsOverview,
@@ -466,11 +467,17 @@ describe("@spacepress/admin-ui components", () => {
       return { status: 200, headers: {}, body: { data: live } };
     });
     const states: DocumentChangeHandle[] = [];
-    render(
+    const editor = () => (
       <AdminClientProvider client={client}>
-        <EditDocumentView collection={NOTES} id="1" onChangeState={(state) => states.push(state)} />
-      </AdminClientProvider>,
+        <EditDocumentContent
+          collection={NOTES}
+          id="1"
+          state={{ kind: "ready", value: { row: live, editable: true } }}
+          onChangeState={(state) => states.push(state)}
+        />
+      </AdminClientProvider>
     );
+    const { rerender } = render(editor());
     const title = await screen.findByDisplayValue("First");
     const save = screen.getByRole("button", { name: "Save changes" });
     await user.type(title, " draft");
@@ -480,8 +487,9 @@ describe("@spacepress/admin-ui components", () => {
     await user.click(save);
     await waitFor(() => expect(live.title).toBe("First draft revised"));
 
-    live = { ...live, title: "Another editor", _rev: "other" };
     await user.type(title, " again");
+    live = { ...live, title: "Another editor", _rev: "other" };
+    rerender(editor());
     await user.click(save);
     expect(await screen.findByRole("alert")).toHaveTextContent("Copy your edits");
     expect(title).toHaveValue("First draft revised again");
