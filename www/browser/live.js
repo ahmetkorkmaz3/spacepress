@@ -268,12 +268,15 @@ class LiveExample extends HTMLElement {
     try {
       const response = await fetch(path, { credentials: "omit", redirect: "error" });
       if (revision !== this.revision) return;
-      status.textContent = response.status;
-      if (!response.ok) throw new Error();
+      if (!response.ok) {
+        status.textContent = response.status;
+        throw new Error();
+      }
       const body = await response.json();
       const posts = data ? (await run("api", files, { body })).posts : body.data.map(({ title, slug }) => ({ title, slug }));
       if (revision !== this.revision) return;
       pre.textContent = JSON.stringify(posts, null, 2);
+      status.textContent = response.status;
       this.querySelector(".demo-foot").textContent = data ? data.label + " · " + data.sync : "Public posts · title and slug";
     } catch {
       if (revision !== this.revision) return;

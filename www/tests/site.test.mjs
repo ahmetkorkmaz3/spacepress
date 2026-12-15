@@ -439,18 +439,24 @@ test("the feature tour previews permissions, cart totals, scheduling and a publi
   await api.scrollIntoViewIfNeeded();
   await api.getByText("200", { exact: true }).waitFor();
   assert.equal((await requests()).length, 1);
-  const firstResult = JSON.parse(await api.locator("pre").textContent());
+  const result = api.locator("pre");
+  const firstResult = await result.textContent();
   const send = api.getByRole("button", { name: "Send request" });
   await page.route(endpoint, (route) => route.fulfill({ status: 503 }), { times: 1 });
   await send.click();
   await api.getByText("503", { exact: true }).waitFor();
   await api.getByText(/Try sending the request again/).waitFor();
+  await page.route(endpoint, (route) => route.fulfill({ status: 200, body: "" }), { times: 1 });
+  await send.click();
+  await api.getByText("Failed", { exact: true }).waitFor();
+  await api.getByText(/Try sending the request again/).waitFor();
   const response = page.waitForResponse(endpoint);
   await send.click();
   const { data } = await (await response).json();
   const posts = data.map(({ title, slug }) => ({ title, slug }));
-  assert.deepEqual(firstResult, posts);
-  await api.getByText(JSON.stringify(posts, null, 2), { exact: true }).waitFor();
+  assert.equal(firstResult, JSON.stringify(posts, null, 2));
+  await api.getByText("200", { exact: true }).waitFor();
+  assert.equal(await result.textContent(), firstResult);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 
   assert.deepEqual(await heights(), initial);
