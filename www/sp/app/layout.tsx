@@ -8,7 +8,7 @@ export const template = "blank";
 
 export const metadata = {
   title: { default: "SpacePress · Build WordPress apps in TypeScript", template: "%s · SpacePress" },
-  description: "SpacePress compiles TypeScript and React components into WordPress plugins. Build full-stack apps, content sites and WooCommerce stores.",
+  description: "Full-stack TypeScript & React framework that compiles to WordPress. Runs everywhere PHP runs with no server-side JavaScript.",
   scripts: ["/site.js"],
   links: [
     { rel: "preconnect", href: "https://fonts-api.wp.com" },
@@ -37,7 +37,6 @@ export default function RootLayout({ children }: LayoutProps) {
 
           <nav className="sp-nav" aria-label="Primary">
             <a className="sp-feature-link" href="#features">Features</a>
-            <a className="sp-feature-link" href="#checker">Checker</a>
             <Link href="/quick-start">Quick Start</Link>
             <Link href="/handbook">Handbook</Link>
             <Link href="/examples">Examples</Link>
@@ -54,7 +53,6 @@ export default function RootLayout({ children }: LayoutProps) {
             </a>
             <MobileNav>
               <a className="sp-feature-link" href="#features">Features</a>
-              <a className="sp-feature-link" href="#checker">Checker</a>
               <Link href="/quick-start">Quick Start</Link>
               <Link href="/handbook">Handbook</Link>
               <Link href="/examples">Examples</Link>
