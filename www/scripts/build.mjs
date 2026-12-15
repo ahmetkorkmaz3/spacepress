@@ -148,19 +148,6 @@ const wapuu = "Wapuu © Kazuko Kaneuchi, GPL-2.0-or-later\nhttps://github.com/ja
 const fontLicense = readFileSync(join(mono, "LICENSE"), "utf8");
 writeFileSync(join(out, "third-party-licenses.txt"), `Libraries included in site.js, ${interactive}, ${trees} and preview-worker.js\n\n${notice}\n\nJetBrains Mono\n\n${fontLicense}\n\n${wapuu}\n`);
 
-let ghStars = { repo: "spacefast/spacepress", public: false, stars: null };
-if (process.env.WWW_FETCH_GITHUB_STARS === "1") try {
-  const gh = Bun.spawnSync(["gh", "api", "repos/spacefast/spacepress", "--jq", "{public:(.visibility==\"public\"),stars:.stargazers_count}"]);
-  if (gh.exitCode === 0) {
-    const parsed = JSON.parse(gh.stdout.toString().trim());
-    ghStars = {
-      repo: "spacefast/spacepress",
-      public: Boolean(parsed.public),
-      stars: parsed.public && typeof parsed.stars === "number" ? parsed.stars : null,
-    };
-  }
-} catch {}
-writeFileSync(join(out, "gh-stars.json"), JSON.stringify(ghStars));
 console.log(`   generated llms.txt, llms-full.txt, search-index.json (${aiStats.searchItems} items), and ${aiStats.docs + aiStats.posts + 3} markdown twins`);
 
 const catalogFiles = Object.values(playIndex.examples).map(({ file }) => join(out, file));

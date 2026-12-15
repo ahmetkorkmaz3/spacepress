@@ -16,8 +16,6 @@ export async function GET(_req: RouteRequest, { db }: RouteCtx) {
     summary: row.summary,
     repo: row.repo,
     path: row.path,
-    stars: row.stars,
-    starsAt: row.starsAt,
     playgroundUrl: `/play?example=${row.name}`,
     githubUrl: `https://github.com/${row.repo}/tree/main/${row.path}`,
   }));
