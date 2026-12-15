@@ -61,8 +61,6 @@ final class Prebuilt {
 	private const MARKS = 'sp_prebuilt_stale';
 	/** The option holding when `forget()` last dropped every file. */
 	private const FORGOTTEN = 'sp_prebuilt_forgotten';
-	/** One small autoloaded record. Every request checks it, but only the current build may reuse it. */
-	private const SCHEDULE = 'sp_prebuilt_schedule';
 
 	private static ?Plugin $plugin = null;
 	/** @var ?string the viewer function this prerender request called, reported in REFUSED */
@@ -104,9 +102,9 @@ final class Prebuilt {
 				if ( self::$plugin?->unavailable() !== null || ! function_exists( 'as_enqueue_async_action' ) ) {
 					return;
 				}
-				$state = self::schedule_state();
+				$state = get_option( self::option() );
 				// Rebuilt at three quarters of MAX_AGE, so a file is replaced before it stops being served.
-				$due = null === $state || ( 'built' === $state['state'] && $state['at'] + (int) ( self::MAX_AGE * 3 / 4 ) <= time() )
+				$due = ! is_array( $state ) || ( 'built' === $state['state'] && $state['at'] + (int) ( self::MAX_AGE * 3 / 4 ) <= time() )
 				|| ( 'failed' === $state['state'] && $state['at'] + $state['retry'] <= time() )
 				// A build that never finished (its action was killed) is tried again after MAX_AGE.
 				|| ( 'scheduled' === $state['state'] && $state['at'] + self::MAX_AGE <= time() );
@@ -135,7 +133,7 @@ final class Prebuilt {
 		if ( is_dir( self::dir() ) ) {
 			self::remove( self::dir() );
 		}
-		delete_option( self::SCHEDULE );
+		delete_option( self::option() );
 		\SpacePress\Wp\NginxStatic::revoke();
 		\SpacePress\Wp\NginxStatic::purgeBuild( self::build_id() );
 	}
@@ -168,22 +166,27 @@ final class Prebuilt {
 		add_filter( 'wp_speculation_rules_configuration', '__return_null' );
 	}
 
-	/** @return ?array{build: string, state: string, at: int, retry: int} */
-	private static function schedule_state(): ?array {
-		$state = get_option( self::SCHEDULE );
-		return is_array( $state ) && ( $state['build'] ?? null ) === self::build_id() ? $state : null;
+	/** Overlapping builds must keep their own refresh and retry deadlines. */
+	private static function option(): string {
+		return 'sp_prebuilt_' . substr( self::build_id(), 0, 16 );
 	}
 
 	private static function save_schedule( string $state, int $retry ): void {
+		$option = self::option();
+		if ( 'scheduled' === $state ) {
+			// Every request reads this schedule. Stop autoloading older ones without
+			// losing their deadlines or letting a late completion promote them again.
+			$loaded = preg_grep( '/^sp_prebuilt_[0-9a-f]{16}$/', array_keys( wp_load_alloptions() ) );
+			wp_set_options_autoload( array_diff( $loaded, array( $option ) ), false );
+		}
 		update_option(
-			self::SCHEDULE,
+			$option,
 			array(
-				'build' => self::build_id(),
 				'state' => $state,
 				'at'    => time(),
 				'retry' => $retry,
 			),
-			true
+			'scheduled' === $state ? true : null
 		);
 	}
 
@@ -768,7 +771,7 @@ final class Prebuilt {
 		foreach ( array_slice( $paths, 0, self::BATCH ) as $path ) {
 			if ( ! self::render( (string) $path ) ) {
 				// The site can't reach itself: stop, and back off before the whole build runs again.
-				$state = self::schedule_state();
+				$state = get_option( self::option() );
 				$retry = min( self::MAX_AGE, 2 * (int) ( $state['retry'] ?? 30 ) );
 				self::save_schedule( 'failed', $retry );
 				return;
