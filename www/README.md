@@ -99,12 +99,15 @@ To use another port, set `SP_WWW_PORT` for the tests and use the same port in
 
 ## Serve the Playground ZIPs
 
-Publish `site.js`, the hashed `interactive-*.js`, `trees-*.js`, `compiler-worker-*.js`
-and `play-data-*.js` modules, `compiler.wasm` and both JSON catalogs together.
-Serve the worker from the same origin as the page. Quick Start displays
+Publish `site.js`, the hashed `interactive-*.js`, `trees-*.js`, `compiler-worker-*.js`,
+`highlight-worker-*.js` and `play-data-*.js` modules, `compiler.wasm` and both JSON catalogs together.
+Serve both workers from the same origin as the page. Quick Start displays
 source until a visitor chooses **Edit & run**. Selecting a sandbox preset
 also starts the editor. Playground starts on open. These editors and the
 homepage demos share a Web Worker that loads and runs the compiler.
+A separate worker highlights files and diffs before the editor attaches.
+Incremental edits still use the editor’s local tokenizer. If the highlighting
+worker cannot start, the editor falls back to local rendering.
 File trees load separately. Playground imports only the selected
 example as a module so the host can cache it like other static scripts. Keep
 `play-data-v2.json` and the text-only `play-data.json` available for older

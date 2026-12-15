@@ -1,13 +1,12 @@
 // <sp-play>: full interactive SpacePress Playground component.
 // Edits a real app, compiles it in-browser with compiler.wasm (src/wasm.rs), inspects every generated
 // artifact and diff, shares edits via /wp-json/spacepress/v1/actions/share, and boots it in WordPress Playground.
-import { File, FileDiff } from "@pierre/diffs";
+import { fileView, diffView, mountEditor } from "./highlight.js";
 import { Editor } from "@pierre/diffs/edit";
 import { editedBlueprint, migrationInputs, playgroundUrl, runRequest } from "../lib/blueprint.ts";
 import { filePicker, getPlayIndex, loadCompiler, loadPlayExample, loadTrees } from "./compiler-shared.js";
 
-const theme = { light: "pierre-light", dark: "pierre-dark" };
-const fileOptions = { theme, themeType: "dark", overflow: "scroll" };
+const fileOptions = { themeType: "dark", overflow: "scroll" };
 
 const describe = (file, existed) => {
   if (file.endsWith("/schema.php")) return "Your collections, tables, fields, access rules, and routes as PHP arrays. WordPress registers post types, tables, and URLs from it.";
@@ -523,26 +522,26 @@ class Play extends HTMLElement {
     this.sourceDiff.setAttribute("aria-pressed", String(this.showSourceDiff));
     const name = this.source;
     if (this.showSourceDiff) {
-      this.sourceView = new FileDiff({ ...fileOptions, diffStyle: "unified", hunkSeparators: "simple" });
+      this.sourceView = diffView({ ...fileOptions, diffStyle: "unified", hunkSeparators: "simple" });
       this.sourceView.render({ oldFile: { name, contents: this.currentExample.files[name] }, newFile: { name, contents: this.files[name] }, containerWrapper: this.sourceBox });
       return;
     }
-    this.sourceView = new File({
+    this.sourceView = fileView({
       ...fileOptions,
       overflow: "wrap",
       renderAnnotation: (annotation) => this.renderInlineAnnotation(annotation),
     });
-    this.sourceView.render({ file: { name, contents: this.files[name] }, containerWrapper: this.sourceBox });
     const editor = new Editor("file", { onChange: ({ file }) => {
       if (this.editor !== editor || file.name !== this.source || this.files[file.name] === file.contents) return;
       this.files[file.name] = file.contents;
       this.requestBuild(true);
     } });
-    this.editor = editor;
-    this.detach = this.editor.edit(this.sourceView);
-    if (this.lastDiagnostics || this.lastLintWarnings) {
-      this.applyInlineDiagnostics(this.lastDiagnostics ?? [], this.lastLintWarnings ?? []);
-    }
+    this.detach = mountEditor(this.sourceView, editor, this.sourceBox, name, this.files[name], () => {
+      this.editor = editor;
+      if (this.lastDiagnostics || this.lastLintWarnings) {
+        this.applyInlineDiagnostics(this.lastDiagnostics ?? [], this.lastLintWarnings ?? []);
+      }
+    });
   }
 
   showOutput() {
@@ -554,10 +553,10 @@ class Play extends HTMLElement {
     this.about.textContent = name in this.outputs ? describe(name, name in this.original) : "";
     if (!(name in this.outputs)) return;
     if (this.showOutputDiff) {
-      this.outputView = new FileDiff({ ...fileOptions, diffStyle: "unified", hunkSeparators: "simple" });
+      this.outputView = diffView({ ...fileOptions, diffStyle: "unified", hunkSeparators: "simple" });
       this.outputView.render({ oldFile: { name, contents: this.previous[name] ?? "" }, newFile: { name, contents: this.outputs[name] }, containerWrapper: this.outputBox });
     } else {
-      this.outputView = new File(fileOptions);
+      this.outputView = fileView(fileOptions);
       this.outputView.render({ file: { name, contents: this.outputs[name] }, containerWrapper: this.outputBox });
     }
   }

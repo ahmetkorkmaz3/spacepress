@@ -1,4 +1,4 @@
-import { File } from "@pierre/diffs";
+import { fileView, mountEditor } from "./highlight.js";
 import { Editor } from "@pierre/diffs/edit";
 import { loadCompiler } from "./compiler-shared.js";
 
@@ -70,9 +70,8 @@ function source(host, change) {
   const node = host.querySelector("sp-code");
   const name = node.getAttribute("file");
   const initial = node.dataset.spSource ??= node.textContent.trim();
-  const view = new File({ theme: "github-dark-default", themeType: "dark", overflow: "wrap", disableFileHeader: true });
+  const view = fileView({ theme: "github-dark-default", themeType: "dark", overflow: "wrap", disableFileHeader: true });
   node.replaceChildren();
-  view.render({ file: { name, contents: initial }, containerWrapper: node });
   node.classList.add("sp-drawn");
   const edit = host.querySelector(".live-edit");
   const reset = host.querySelector(".live-reset");
@@ -87,7 +86,13 @@ function source(host, change) {
       change();
     },
   });
-  const detach = editor.edit(view);
+  let ready = false;
+  edit.disabled = true;
+  const detach = mountEditor(view, editor, node, name, initial, () => {
+    ready = true;
+    edit.disabled = false;
+  });
+  const read = () => ready ? editor.getText() : initial;
   edit.onclick = () => editor.focus();
   reset.onclick = () => {
     const lines = editor.getText().split("\n");
@@ -99,13 +104,13 @@ function source(host, change) {
   let timer;
   copy.onclick = async () => {
     try {
-      await navigator.clipboard.writeText(editor.getText());
+      await navigator.clipboard.writeText(read());
       copy.textContent = "Copied";
     } catch { copy.textContent = "Copy failed"; }
     clearTimeout(timer);
     timer = setTimeout(() => { copy.textContent = "Copy"; }, 1400);
   };
-  return { name, initial, editor, dispose() { clearTimeout(timer); detach(); view.cleanUp(); } };
+  return { name, initial, read, dispose() { clearTimeout(timer); detach(); view.cleanUp(); } };
 }
 
 class LiveExample extends HTMLElement {
@@ -181,7 +186,7 @@ class LiveExample extends HTMLElement {
     this.status.textContent = edit ? "Checking…" : "";
     this.timer = setTimeout(async () => {
       try {
-        const files = Object.fromEntries(this.inputs.map(({ name, editor }) => [name, editor.getText()]));
+        const files = Object.fromEntries(this.inputs.map(({ name, read }) => [name, read()]));
         const dirty = this.inputs.some(({ name, initial }) => files[name] !== initial);
         if (dirty) await check(files);
         if (revision !== this.revision) return;

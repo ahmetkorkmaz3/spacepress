@@ -5,6 +5,7 @@
 //   public/interactive-*.js    editors and <sp-play>
 //   public/trees-*.js          lazy file trees
 //   public/play-data-*.js      one module per Playground example
+//   public/highlight-worker-*.js   syntax highlighting for files and diffs
 //   public/compiler-worker-*.js   shared background compiler
 //   public/compiler.wasm       the compiler built for the browser
 //   public/play-data-v2.json   the apps the playground can load (scripts/run-data.ts)
@@ -79,6 +80,15 @@ const missing = (name) => `Promise.reject(new Error(${JSON.stringify(`${name} is
 const onlyKept = {
   name: "only-kept-grammars",
   setup(build) {
+    // The worker receives grammars from the UI bundle. Skip the duplicate
+    // theme and language catalogs and the two engines that the site does not use.
+    build.onLoad({ filter: /diffs\/dist\/worker\/.*\.js$/ }, (args) => {
+      const contents = readFileSync(args.path, "utf8").replace(
+        /import\("(?:\.\/highlights-[^"]+\.js|@pierre\/(?:theming\/themes|highlights\/themes\/loader)|shiki\/(?:langs|wasm|engine\/oniguruma))"\)/g,
+        (request) => missing(request.slice(8, -2)),
+      );
+      return { loader: "js", contents };
+    });
     build.onLoad({ filter: /(shiki\/dist\/langs-bundle-full[^/]*\.mjs|@pierre\/theming\/dist\/collections\/(pierre|shiki)\.js|@pierre\/highlights\/dist\/themes\/loader\.js|@pierre\/diffs\/dist\/highlighter\/(backends\/shiki|shared_highlighter)\.js)$/ }, (args) => {
       let contents = readFileSync(args.path, "utf8").replace(/import\("(@shikijs\/langs|@shikijs\/themes|@pierre\/theme|@pierre\/highlights\/themes)\/([^"]+)"\)/g, (whole, pkg, name) => keep[pkg].includes(name) ? whole : missing(name));
       for (const call of unused) contents = contents.replaceAll(call, missing(call.slice(8, -2)));
@@ -99,11 +109,13 @@ async function script(name, define) {
   if (bundle.outputs.length !== 1) throw new Error(`${name} came out as ${bundle.outputs.length} files, expected one`);
   return bundle.outputs[0].text();
 }
+const highlightWorker = writeHashedModule(out, "highlight-worker", await script("highlight-worker.js", { __DIFFS_WORKER__: "true" }));
 const compilerWorker = writeHashedModule(out, "compiler-worker", await script("compiler-worker.js", {}));
 const trees = writeHashedModule(out, "trees", await script("trees.js", {}));
 const interactive = writeHashedModule(out, "interactive", await script("interactive.js", {
   SP_PLAY_INDEX: JSON.stringify(playIndex),
   SP_TREES: JSON.stringify(trees),
+  SP_HIGHLIGHT_WORKER: JSON.stringify(highlightWorker),
   SP_COMPILER_WORKER: JSON.stringify(compilerWorker),
 }));
 writeFileSync(join(out, "site.js"), await script("site.js", {
@@ -153,4 +165,4 @@ console.log(`   generated llms.txt, llms-full.txt, search-index.json (${aiStats.
 
 const catalogFiles = Object.values(playIndex.examples).map(({ file }) => join(out, file));
 const kb = (f) => `${String(Math.round(statSync(f).size / 1024)).padStart(7)} KB  ${relative(site, f)}`;
-for (const f of [join(site, "sp", "data", "sources.ts"), join(out, "site.js"), join(out, interactive), join(out, compilerWorker), join(out, trees), ...catalogFiles, join(out, "play-data-v2.json"), join(out, "compiler.wasm"), join(out, "llms.txt"), join(out, "search-index.json")]) console.log(kb(f));
+for (const f of [join(site, "sp", "data", "sources.ts"), join(out, "site.js"), join(out, interactive), join(out, compilerWorker), join(out, highlightWorker), join(out, trees), ...catalogFiles, join(out, "play-data-v2.json"), join(out, "compiler.wasm"), join(out, "llms.txt"), join(out, "search-index.json")]) console.log(kb(f));

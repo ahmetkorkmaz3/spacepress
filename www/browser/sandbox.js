@@ -1,13 +1,12 @@
 // <sp-sandbox>: compact, editable inline live compiler widget powered by compiler.wasm.
 // Supports multiple <sp-preset> tabs, optional <sp-base> for real incremental SQL migration diffs,
 // instant TS -> PHP / SQL / db.d.ts / OpenAPI / Client output tabs, unified diff toggle, and live diagnostics.
-import { File, FileDiff } from "@pierre/diffs";
+import { fileView, diffView, mountEditor } from "./highlight.js";
 import { Editor } from "@pierre/diffs/edit";
 import { migrationInputs } from "../lib/blueprint.ts";
 import { loadCompiler } from "./compiler-shared.js";
 
-const theme = { light: "pierre-light", dark: "pierre-dark" };
-const fileOptions = { theme, themeType: "dark", overflow: "scroll" };
+const fileOptions = { themeType: "dark", overflow: "scroll" };
 
 const el = (tag, props = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props);
@@ -109,9 +108,8 @@ class Sandbox extends HTMLElement {
     this.uiRoot = el("div", { className: "sp-sb-root" });
     this.append(this.uiRoot);
     this.buildChrome();
-    this.renderSourceEditor();
-    if (preset === undefined) this.editor.focus({ preventScroll: true });
-    else this.presetButtons[this.activePreset].focus({ preventScroll: true });
+    this.renderSourceEditor(preset === undefined);
+    if (preset !== undefined) this.presetButtons[this.activePreset].focus({ preventScroll: true });
     this.compileCurrent(true);
   }
 
@@ -381,7 +379,7 @@ class Sandbox extends HTMLElement {
 
     if (this.editor) {
       try { this.editor.setMarkers(markers); } catch {}
-    }
+    } else this.pendingMarkers = markers;
     if (this.sourceView) {
       const had = (this.activeAnnotationCount ?? 0) > 0;
       const has = annotations.length > 0;
@@ -394,7 +392,7 @@ class Sandbox extends HTMLElement {
     return unlocated;
   }
 
-  renderSourceEditor() {
+  renderSourceEditor(focus = false) {
     this.detachEditor?.();
     this.detachEditor = undefined;
     this.editor = undefined;
@@ -403,17 +401,15 @@ class Sandbox extends HTMLElement {
     this.activeAnnotationCount = 0;
 
     const preset = this.presets[this.activePreset];
-    this.sourceView = new File({
+    this.sourceView = fileView({
       ...fileOptions,
       overflow: "wrap",
       disableFileHeader: true,
       renderAnnotation: (annotation) => this.renderInlineAnnotation(annotation),
     });
-    this.sourceView.render({
-      file: { name: preset.file, contents: this.currentCode },
-      containerWrapper: this.sourceBox,
-    });
-    this.editor = new Editor("file", {
+    this.pendingMarkers = null;
+    const active = document.activeElement;
+    const editor = new Editor("file", {
       onChange: ({ file }) => {
         if (this.currentCode === file.contents) return;
         this.currentCode = file.contents;
@@ -425,7 +421,11 @@ class Sandbox extends HTMLElement {
         this.timer = setTimeout(() => this.compileCurrent(false), 120);
       },
     });
-    this.detachEditor = this.editor.edit(this.sourceView);
+    this.detachEditor = mountEditor(this.sourceView, editor, this.sourceBox, preset.file, this.currentCode, () => {
+      this.editor = editor;
+      if (this.pendingMarkers) editor.setMarkers(this.pendingMarkers);
+      if (focus && document.activeElement === active) editor.focus({ preventScroll: true });
+    });
   }
 
   setStatus(state, text) {
@@ -635,14 +635,14 @@ class Sandbox extends HTMLElement {
     const contents = this.outputs[name];
     const prev = this.previousOutputs[name] ?? "";
     if (this.showDiff && prev !== contents) {
-      this.outView = new FileDiff({ ...fileOptions, diffStyle: "unified", hunkSeparators: "simple", disableFileHeader: true });
+      this.outView = diffView({ ...fileOptions, diffStyle: "unified", hunkSeparators: "simple", disableFileHeader: true });
       this.outView.render({
         oldFile: { name, contents: prev },
         newFile: { name, contents },
         containerWrapper: this.outBox,
       });
     } else {
-      this.outView = new File({ ...fileOptions, disableFileHeader: true });
+      this.outView = fileView({ ...fileOptions, disableFileHeader: true });
       this.outView.render({
         file: { name, contents },
         containerWrapper: this.outBox,

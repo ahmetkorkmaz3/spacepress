@@ -27,7 +27,7 @@ async function open(t, path, options = {}) {
 
 async function widgetRequests(page) {
   return (await page.requests()).map((request) => new URL(request.url()).pathname.split("/").pop())
-    .filter((name) => /^(?:(?:interactive|trees|compiler-worker).*\.js|compiler\.wasm|preview-worker\.js|play-data.*\.(?:js|json))$/.test(name));
+    .filter((name) => /^(?:(?:interactive|trees|compiler-worker|highlight-worker).*\.js|compiler\.wasm|preview-worker\.js|play-data.*\.(?:js|json))$/.test(name));
 }
 
 const sandbox = "sp-sandbox[default-tab='migration.sql']";
@@ -46,7 +46,9 @@ test("handbook shows its contents and highlights the inline examples", async (t)
   await explorer.getByRole("button", { name: "Browse files" }).click();
   await explorer.locator("sp-code.sp-drawn").first().waitFor();
   assert.equal(await page.locator("sp-example.sp-drawn").count(), 1);
-  assert.equal(page.workers().length, 0);
+  await explorer.locator("[data-line] [data-char]").first().waitFor();
+  assert.equal(page.workers().length, 1);
+  assert.match(page.workers()[0].url(), /\/highlight-worker-[a-f0-9]{16}\.js$/);
   await page.locator(sandbox).scrollIntoViewIfNeeded();
   await page.locator(sandbox).getByRole("button", { name: "Edit & run" }).click();
   await page.locator(`${sandbox}[data-ready]`).waitFor();
@@ -419,7 +421,10 @@ test("the feature tour previews permissions, cart totals, scheduling and a publi
   const tour = page.getByRole("region", { name: "SpacePress features" });
   await tour.locator("#react sp-live").scrollIntoViewIfNeeded();
   await tour.locator("#react sp-code.sp-drawn:visible").waitFor();
-  assert.match((await widgetRequests(page)).join(","), /^interactive-[0-9a-f]{16}\.js$/);
+  await tour.locator("#react sp-code.sp-drawn:visible").getByRole("textbox").waitFor();
+  const scripts = await widgetRequests(page);
+  assert.match(scripts.filter(name => !name.startsWith("highlight-worker-")).join(","), /^interactive-[0-9a-f]{16}\.js$/);
+  assert.ok(page.workers().some(worker => /\/highlight-worker-[a-f0-9]{16}\.js$/.test(worker.url())));
   const heights = () => tour.getByRole("article").evaluateAll((els) => els.map((el) => el.offsetHeight));
   const initial = await heights();
   const visibleCode = tour.locator("sp-code:visible");
@@ -853,6 +858,50 @@ async function focusTaskSchema(play) {
   });
   await pane.locator('[role="textbox"]:focus').waitFor();
 }
+
+test("Playground highlights source and diffs in a worker and keeps the editor usable", async (t) => {
+  const page = await open(t, "/docs/");
+  await page.addInitScript(() => {
+    window.highlighted = [];
+    window.Worker = class extends Worker {
+      constructor(url, options) {
+        super(url, options);
+        if (String(url).includes("/highlight-worker-")) {
+          this.addEventListener("message", ({ data }) => {
+            if (data.type === "success") window.highlighted.push(data.requestType);
+          });
+        }
+      }
+    };
+  });
+  await page.goto(base + "/play/?example=todo&file=sp%2Fserver.ts");
+  const play = page.locator("sp-play[data-ready]");
+  const pane = play.locator(".sp-pane").first();
+  await pane.getByRole("textbox").waitFor();
+  await pane.locator("[data-line] [data-char]").first().waitFor();
+  assert.ok(await page.evaluate(() => window.highlighted.includes("file")));
+  const diff = play.getByRole("button", { name: "My changes" });
+  await diff.click();
+  await page.waitForFunction(() => window.highlighted.includes("diff"));
+  await diff.click();
+  await pane.getByRole("textbox").waitFor();
+  assert.equal(await play.evaluate(el => el.editor.getText()), await play.evaluate(el => el.files["sp/server.ts"]));
+});
+
+test("Playground still edits and compiles when the highlighting worker is unavailable", async (t) => {
+  const page = await open(t, "/docs/");
+  let unavailable = false;
+  await page.context().route("**/highlight-worker-*.js", async route => {
+    await route.fulfill({ status: 404 });
+    unavailable = true;
+  });
+  await page.goto(base + "/play/?example=tasks");
+  const play = page.locator("sp-play[data-ready]");
+  await focusTaskSchema(play);
+  assert.equal(unavailable, true);
+  await page.keyboard.insertText("\n  priority: f.integer().default(0),");
+  await page.waitForFunction(() => document.querySelector("sp-play").outputs["sp/app/schema.php"].includes("priority"));
+});
 
 test("Playground can reset source edits before the compiler downloads", { timeout: 60000 }, async (t) => {
   const page = await open(t, "/docs/");
