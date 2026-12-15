@@ -22,7 +22,7 @@ export const metadata = {
 function Brand() {
   return (
     <Link href="/" className="sp-brand">
-      <img src={wapuuLogo} width={36} height={36} alt="" />
+      <img src={wapuuLogo} width={36} height={36} sizes="(max-width: 700px) 40px, 48px" alt="" />
       SpacePress
     </Link>
   );
