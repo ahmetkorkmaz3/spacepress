@@ -30,7 +30,7 @@ final class CanvasItem {
 			return false;
 		}
 		if ( isset( $selector['path'] ) ) {
-			return $this->path === Seam::path_segments( $selector['path'] );
+			return Seam::path_segments( $selector['path'] ) === $this->path;
 		}
 		$where = Seam::toPhp( $selector['where'] );
 		return array( $this->spec['primaryKey'] => $this->post->ID ) === $where
