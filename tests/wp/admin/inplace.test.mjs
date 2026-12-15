@@ -434,11 +434,14 @@ title: Grid example
     await expect(replace).toBeVisible();
     await expect(canvas.locator('h1, time, img, .is-root-container p')).toHaveText(['Field notes', 'Today', '', 'Article body']);
     await title.fill('Updated notes');
+    // At phone widths the full editor must still receive clicks above the list view.
+    await page.setViewportSize({ width: 390, height: 844 });
     await replace.click();
     const library = host.getByRole('dialog', { name: 'Media Library' });
     await library.getByRole('option', { name: /replacement/i }).click();
     await library.getByRole('button', { name: 'Select', exact: true }).click();
     await expect(canvas.locator('img')).toHaveAttribute('src', media.source_url);
+    await page.setViewportSize({ width: 1280, height: 720 });
     await canvas.getByRole('button', { name: 'Add image' }).click();
     await library.getByRole('option', { name: /replacement/i }).click();
     await library.getByRole('button', { name: 'Select', exact: true }).click();
