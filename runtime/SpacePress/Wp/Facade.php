@@ -677,8 +677,12 @@ final class Facade {
 			)
 				+ $paging + self::context( $kind );
 		}
+		if ( 'post' === $kind['type'] && '1' === ( $query['sp_review'] ?? null ) ) {
+			$params['sp_review'] = '1';
+		}
 		$response = self::run( self::request( 'GET', $kind['route'], $params ) );
 		$rows     = self::unwrap( $response );
+		$review   = $response->get_headers()['X-SpacePress-Proposals'] ?? null;
 		$total    = $response->get_headers()['X-WP-Total'] ?? null;
 		$cursor   = self::cursor( $offset + $limit, (int) $total );
 
@@ -692,6 +696,7 @@ final class Facade {
 				'data'   => $rows,
 				'cursor' => $cursor,
 			)
+			+ ( null === $review ? array() : array( 'proposalIds' => array_map( 'intval', explode( ',', $review ) ) ) )
 			// The SpacePress users read rule may hide rows after WordPress counted them.
 			+ ( null !== $total && 'users' !== $kind['type'] ? array( 'total' => (int) $total ) : array() )
 		);

@@ -27,10 +27,11 @@ export function receiveEntityFieldCollections< T >(
  * @param settings The editor settings object.
  * @return Action object.
  */
-export function receiveEditorSettings( settings: any ) {
+export function receiveEditorSettings( settings: any, post = 0 ) {
 	return {
 		type: 'RECEIVE_EDITOR_SETTINGS',
 		settings,
+		post,
 	} as const;
 }
 

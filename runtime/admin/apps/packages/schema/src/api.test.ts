@@ -128,7 +128,7 @@ test('resetSchemaCache() bypasses the initial page-load inline schema and fetche
 	expect(Object.keys(refreshed.collections)).toEqual(['articles', 'notes']);
 });
 
-test('a scoped grant in the inline schema uses the form for new and existing articles', async () => {
+test('a scoped grant opens Gutenberg for new articles and the writer’s drafts only', async () => {
 	window.spAdmin = {
 		native: { articles: { path: '/wp/v2/sp_articles', postType: 'sp_articles' } },
 		readable: ['articles'],
@@ -151,6 +151,10 @@ test('a scoped grant in the inline schema uses the form for new and existing art
 	};
 	const { articles } = (await schema()).collections;
 	expect(getAdminClient().canCreate(articles)).toBe(true);
-	expect(nativeEditor(articles, null, true)).toBe(false);
+	expect(nativeEditor(articles, null, true)).toBe(true);
+	const draft = { title: 'Start here', body: 'Hello', author: 42, status: 'draft' };
+	expect(nativeEditor(articles, draft, true)).toBe(true);
+	expect(nativeEditor(articles, { ...draft, author: 43 }, true)).toBe(false);
+	expect(nativeEditor(articles, { ...draft, status: 'published' }, true)).toBe(false);
 	expect(nativeEditor(articles, { title: 'Start here', body: 'Hello' }, true)).toBe(false);
 });

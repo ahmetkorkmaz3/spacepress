@@ -19,8 +19,8 @@ use SpacePress\Viewer;
  * A write that names a token the item no longer has is refused with `409 stale_revision`: the item's
  * PATCH and DELETE take the live token, stage, promote, discard and a scheduled promote the staged
  * one. The problem says what changed since (the fields, as the caller may read them, and whether
- * the staged version changed) and carries the current token. Leaving `_rev` out is an
- * unconditional write, as on core's own routes.
+ * the staged version changed) and carries the current token. Contributor proposals require
+ * `_rev` when writing or approving changes. Ordinary edits may omit it for an unconditional write.
  *
  * The edit lock is core's: `_edit_lock` and `wp_check_post_lock()`, which the block editor and the
  * classic editor set and refresh. While another user holds it, the item's writes are refused with
@@ -104,6 +104,17 @@ final class Rev {
 		unset( $body[ self::FIELD ], $body[ self::TAKEOVER ] );
 
 		return array( $body, $rev, $takeover );
+	}
+
+	/** A writer has no live update permission. Only check the token after checking proposal ownership. */
+	public static function proposal( string $collection, int $id, mixed $expected ): void {
+		if ( ! is_string( $expected ) || '' === $expected ) {
+			throw HttpError::invalidInput( 'Send the _rev of the item or proposal you read', '/_rev' );
+		}
+		$state = self::state( $collection, $id ) ?? throw HttpError::notFound( 'No such item' );
+		if ( ! self::current( $state, $expected, true ) ) {
+			throw new StaleRevision( self::encode( $state, true ), array( 'fields' => null ) );
+		}
 	}
 
 	/**

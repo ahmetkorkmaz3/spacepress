@@ -5547,6 +5547,9 @@ fn validate_phase2(cfg: &IndexMap<String, Value>, ev: &Evaluator<'_>, span: Span
             add(format!("{}-{op}", kebab(&c.table)))?;
         }
         if c.editor && c.revisions && c.staged && c.api.update {
+            if c.content.is_some() && matches!(c.access.get("update"), Some(Access::Contributor(_))) {
+                add(format!("{}-stage-block", kebab(&c.table)))?;
+            }
             for op in [
                 "stage",
                 "staged-get",

@@ -343,6 +343,17 @@ function RecordEditor({
       View
     </ButtonLink>
   ));
+  if (client.contributorId(c) !== undefined && row.status === "published" && typeof row._rev === "string") {
+    return (
+      <ProposalForm
+        collection={c}
+        id={id}
+        row={row}
+        header={{ ...header, title: "Suggest changes", actions: <>{headerActions}{view}</> }}
+        onChangeState={onChangeState}
+      />
+    );
+  }
   return (
     <div className="sp-ui-root sp-ui-page">
       <DocumentForm
@@ -358,6 +369,128 @@ function RecordEditor({
         submit={submit}
         onChangeState={onChangeState}
       />
+    </div>
+  );
+}
+
+function ProposalForm({
+  collection: c, id, row, header, onChangeState,
+}: Pick<EditDocumentProps, "collection" | "id" | "onChangeState"> & {
+  row: Row;
+  header: ReturnType<typeof documentHeader>;
+}) {
+  const client = useAdminClient();
+  const proposal = useAsyncLoad((signal) => client.proposal(c, id, signal), [client, c.name, id]);
+  const [submitted, setSubmitted] = useState(false);
+  if (proposal.kind !== "ready") {
+    return <div className="sp-ui-root sp-ui-page"><DocumentHeader {...header} /><LoadingState state={proposal} /></div>;
+  }
+  const initial = proposal.value ?? row;
+  const fields = Object.fromEntries(Object.entries(c.columns).filter(([key, column]) =>
+    [c.title, c.content].includes(key) && key in initial && allowed(column.write, client.role)
+  ));
+  const pending = submitted || proposal.value !== null;
+  return (
+    <div className="sp-ui-root sp-ui-page">
+      <DocumentForm
+        header={header}
+        notice={<p className="sp-ui-subtitle">{pending
+          ? "Your changes are waiting for review. The published version is unchanged."
+          : "An editor will review your changes before they go live."}</p>}
+        collection={c}
+        kindType={c.kindType}
+        fields={fields}
+        initial={initial}
+        editing
+        disabled={false}
+        label={pending ? "Update suggestion" : "Submit for review"}
+        submit={async (changes) => {
+          const saved = await client.propose(c, id, changes);
+          setSubmitted(true);
+          return saved;
+        }}
+        onChangeState={onChangeState}
+      />
+    </div>
+  );
+}
+
+type ProposalReviewProps = Pick<EditDocumentProps, "collection" | "id" | "onBack" | "backHref"> & {
+  onReviewed?: () => void;
+};
+
+export function ProposalReview(props: ProposalReviewProps) {
+  return <ReviewContent key={JSON.stringify([props.collection.name, props.id])} {...props} />;
+}
+
+function ReviewContent({ collection: c, id, onBack, backHref, onReviewed }: ProposalReviewProps) {
+  const client = useAdminClient();
+  const [attempt, setAttempt] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [result, setResult] = useState("");
+  const [declining, setDeclining] = useState(false);
+  const review = useAsyncLoad((signal) => client.compareProposal(c, id, signal), [client, c.name, id, attempt]);
+  const header = documentHeader(c, true, { onBack, backHref });
+  const reload = () => {
+    setError("");
+    setDeclining(false);
+    setAttempt((n) => n + 1);
+  };
+  const decide = async (publish: boolean) => {
+    if (busy || result || review.kind !== "ready") return;
+    setBusy(true);
+    try {
+      await client.decideProposal(c, id, review.value.revision, publish);
+      setResult(publish ? "Changes published." : "Suggestion declined.");
+      onReviewed?.();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not save your decision.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const display = (value: unknown) => typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  return (
+    <div className="sp-ui-root sp-ui-page">
+      <DocumentHeader {...header} title="Review changes" />
+      <div className="sp-ui-document-content">
+        {result ? <p role="status">{result}</p> : review.kind !== "ready" ? (
+          <>
+            <LoadingState state={review} />
+            {review.kind === "error" && <div><Button {...buttonProps("secondary")} onClick={reload}>Try again</Button></div>}
+          </>
+        ) : (
+          <>
+            {review.value.author && <p className="sp-ui-subtitle">Suggested by <bdi>{review.value.author}</bdi></p>}
+            {!review.value.changes.length && <p>No changes from the published version.</p>}
+            {review.value.changes.map(({ label, live, staged }, index) => (
+              <section key={index}>
+                <h2>{label}</h2>
+                <div className="sp-ui-review-columns">
+                  <div><strong>Published</strong><pre>{display(live)}</pre></div>
+                  <div><strong>Suggested</strong><pre>{display(staged)}</pre></div>
+                </div>
+              </section>
+            ))}
+            {error ? (
+              <div><p role="alert">{error}</p><Button {...buttonProps("secondary")} onClick={reload}>Reload changes</Button></div>
+            ) : declining ? (
+              <div className="sp-ui-header-actions">
+                <span>Decline this suggestion? The published version will stay as it is.</span>
+                <Button {...buttonProps("secondary")} disabled={busy} onClick={() => setDeclining(false)}>Cancel</Button>
+                <Button {...buttonProps("danger")} disabled={busy} onClick={() => void decide(false)}>Confirm decline</Button>
+              </div>
+            ) : (
+              <div className="sp-ui-header-actions">
+                <Button {...buttonProps("primary")} disabled={busy || !review.value.changes.length}
+                  onClick={() => void decide(true)}>Publish changes</Button>
+                <Button {...buttonProps("secondary")} disabled={busy} onClick={() => setDeclining(true)}>Decline</Button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }

@@ -11,6 +11,7 @@ import {
   GlobalDocumentView,
   GlobalsOverview,
   NewDocumentView,
+  ProposalReview,
 } from "./components/CollectionScreens.js";
 import { DocumentForm, type DocumentChangeHandle } from "./components/DocumentForm.js";
 import { Fields } from "./components/Fields.js";
@@ -75,6 +76,105 @@ const NOTES: Collection = {
 };
 
 describe("@spacepress/admin-ui components", () => {
+  test("a writer proposes changes to a published document using the exact revision they opened", async () => {
+    const live = { id: 8, title: "First title", status: "published", _rev: "live" };
+    const collection = { ...NOTES, access: { create: "contributor", update: "contributor" } };
+    let staged: Row | null = null;
+    const client = new SpacepressAdminClient({
+      role: "subscriber",
+      contributions: { notes: 42 },
+      transport: {
+        async request({ path, method, body }) {
+          if (path === "/spacepress/v1/notes/8" && !method) return { status: 200, headers: {}, body: { data: live } };
+          if (path !== "/spacepress/v1/notes/8/staged") throw new Error("Unexpected route");
+          if (method === "PATCH") {
+            const patch = object(body);
+            expect(patch).toEqual({ title: expect.any(String), _rev: staged?._rev ?? live._rev });
+            staged = { row: { ...live, title: patch.title }, _rev: "staged:" + patch.title };
+          }
+          return { status: staged ? 200 : 404, headers: {}, body: { data: staged } };
+        },
+      },
+    });
+    const mount = () => render(
+      <AdminClientProvider client={client}>
+        <EditDocumentView collection={collection} id="8" />
+      </AdminClientProvider>,
+    );
+    const first = mount();
+    const title = await screen.findByDisplayValue("First title");
+    expect(screen.queryByText("Publishing")).toBeNull();
+    fireEvent.change(title, { target: { value: "A suggestion" } });
+    fireEvent.click(screen.getByRole("button", { name: "Submit for review" }));
+    const update = await screen.findByRole("button", { name: "Update suggestion" });
+    fireEvent.change(title, { target: { value: "A revision" } });
+    fireEvent.click(update);
+    await screen.findByText("Saved.");
+    first.unmount();
+    mount();
+    await screen.findByDisplayValue("A revision");
+    expect(live.title).toBe("First title");
+  });
+
+  test("editors discover proposals and must review the new revision after a conflict", async () => {
+    const collection = { ...NOTES, access: { update: "contributor" } };
+    const published = { id: 8, title: "First title", status: "published" };
+    let proposed = "A suggestion";
+    let revision = "stage:1";
+    const client = makeClient(({ path, method, body }) => {
+      if (path.startsWith("/spacepress/v1/notes?") && new URLSearchParams(path.split("?")[1]).get("sp_review") === "1") {
+        return { status: 200, headers: {}, body: { data: [published], proposalIds: [8] } };
+      }
+      if (path === "/spacepress/v1/notes/8/staged/compare") {
+        const changes = [{ field: "title", live: published.title, staged: proposed }];
+        return { status: 200, headers: {}, body: { data: { proposal: true, _rev: revision, changes } } };
+      }
+      if (method === "POST" && path === "/spacepress/v1/notes/8/staged/promote") {
+        if (object(body)._rev !== revision) return { status: 409, headers: {}, body: { detail: "Out of date" } };
+        published.title = proposed;
+        return { status: 200, headers: {}, body: { data: published } };
+      }
+      throw new Error("Unexpected route");
+    }, { role: "editor" });
+    const list = render(
+      <AdminClientProvider client={client}>
+        <CollectionList collection={collection} query={{ page: 1, perPage: 20 }}
+          onQueryChange={() => undefined} onCreate={() => undefined} onEdit={() => undefined}
+          getReviewHref={(row) => "/notes/" + row.id + "?review=proposal"} />
+      </AdminClientProvider>,
+    );
+    expect(await screen.findByRole("link", { name: "Review changes" })).toHaveAttribute("href", "/notes/8?review=proposal");
+    list.unmount();
+    render(
+      <AdminClientProvider client={client}>
+        <ProposalReview collection={collection} id="8" />
+      </AdminClientProvider>,
+    );
+    await screen.findByText("A suggestion");
+    expect(screen.getByText("First title")).toBeInTheDocument();
+    proposed = "Final suggestion";
+    revision = "stage:2";
+    fireEvent.click(screen.getByRole("button", { name: "Publish changes" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Reload changes" }));
+    expect(published.title).toBe("First title");
+    await screen.findByText("Final suggestion");
+    fireEvent.click(screen.getByRole("button", { name: "Publish changes" }));
+    await screen.findByText("Changes published.");
+    expect(published.title).toBe("Final suggestion");
+  });
+
+  test("an ordinary staged update cannot be reviewed as a suggestion", async () => {
+    const client = makeClient(() => ({ status: 200, headers: {}, body: { data: { _rev: "stage", changes: [] } } }));
+    render(
+      <AdminClientProvider client={client}>
+        <ProposalReview collection={NOTES} id="8" />
+      </AdminClientProvider>,
+    );
+    await screen.findByText("This suggestion is no longer waiting for review.");
+    expect(screen.queryByRole("button", { name: "Publish changes" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Decline" })).toBeNull();
+  });
+
   test("Fields renders searchable ARIA combobox for references and clears selection", async () => {
     const reset = Promise.withResolvers<AdminResponse>();
     let waitForReset = false;

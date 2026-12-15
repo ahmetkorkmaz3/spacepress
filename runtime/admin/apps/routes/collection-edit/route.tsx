@@ -1,13 +1,15 @@
-import { allowed, bootstrap, collectionSpec, native, nativeEditor, read } from '@spacepress-admin/schema';
+import { collectionSpec, native, nativeEditor, read } from '@spacepress-admin/schema';
 export const route = {
 	canvas: async ({
-		params,
+		params, search,
 	}: {
+		search?: { review?: string };
 		params: { collection: string; slug: string };
 	}) => {
+		if (search?.review === 'proposal') return undefined;
 		const c = await collectionSpec(params.collection),
 			transport = native(params.collection);
-		if (!transport || !c.content || !allowed(c.access.update, bootstrap().role))
+		if (!transport || !c.content)
 			return undefined;
 		try {
 			const { row, editable } = await read(c, params.slug);

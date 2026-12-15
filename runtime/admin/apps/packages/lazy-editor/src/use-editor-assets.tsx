@@ -1,7 +1,7 @@
 import { store as coreDataNextStore } from '@spacepress-admin/core-data-next';
 import loadAssets from '@spacepress-admin/load-assets';
 import { useState, useEffect } from '@wordpress/element';
-import { resolveSelect, useSelect } from '@wordpress/data';
+import { resolveSelect } from '@wordpress/data';
 
 let loadAssetsPromise: Promise< void > | undefined;
 let hostLoader: (() => Promise<void>) | undefined;
@@ -10,11 +10,15 @@ export function configureEditorAssets( load: () => Promise<void> ): void {
 	hostLoader = load;
 }
 
-export async function loadEditorAssets() {
+export function editorPost( postType?: string, postId?: string ) {
+	return postType?.startsWith( 'sp_' ) && postId && /^[1-9]\d*$/.test( postId ) ? Number( postId ) : undefined;
+}
+
+export async function loadEditorAssets( post?: number ) {
 	const load = async () => {
 		if (hostLoader) return hostLoader();
 		const editorAssets =
-			await resolveSelect( coreDataNextStore ).getEditorAssets();
+			await resolveSelect( coreDataNextStore ).getEditorAssets( post );
 		await loadAssets(
 			editorAssets.scripts || {},
 			editorAssets.inline_scripts || { before: {}, after: {} },
@@ -38,30 +42,19 @@ export async function loadEditorAssets() {
  *
  * @return Editor assets loading state.
  */
-export function useEditorAssets() {
-	const editorAssets = useSelect( ( select ) => {
-		return select( coreDataNextStore ).getEditorAssets();
-	}, [] );
-
+export function useEditorAssets( post?: number ) {
 	const [ assetsLoaded, setAssetsLoaded ] = useState( false );
 	const [ loadError, setLoadError ] = useState< Error >();
 
 	useEffect( () => {
-		if ( (hostLoader || editorAssets) && ! assetsLoaded ) {
-			loadEditorAssets()
-				.then( () => {
-					setAssetsLoaded( true );
-				} )
-				.catch( setLoadError );
-		}
-	}, [ editorAssets, assetsLoaded ] );
+		let active = true;
+		loadEditorAssets( post ).then(
+			() => { if ( active ) setAssetsLoaded( true ); },
+			( error ) => { if ( active ) setLoadError( error ); }
+		);
+		return () => { active = false; };
+	}, [ post ] );
 
-	// Surface a failure to the canvas error boundary so Try Again can
-	// remount this hook and request the missing adapters in the same tab.
 	if ( loadError ) throw loadError;
-
-	return {
-		isReady: ( !! hostLoader || !! editorAssets ) && assetsLoaded,
-		assetsLoaded,
-	};
+	return { isReady: assetsLoaded, assetsLoaded };
 }

@@ -192,9 +192,9 @@ Inside `spacepress-app-<name>/sp/app/`, the compiler writes `schema.php`, `funct
 
 ---
 
-## Let writers submit drafts for review
+## Invite writers to one collection
 
-Opt a WordPress collection into contributions in `sp/schema.ts`.
+Enable contributions on a WordPress collection in `sp/schema.ts`. This example gives Guides its own WordPress capability.
 
 ```ts
 import { collection, f } from "spacepress";
@@ -206,9 +206,27 @@ export const guides = collection({
 }, { contributors: true });
 ```
 
-Start with a named WordPress Subscriber. Grant that user `sp_contribute_guides` through WordPress, for example with `wp user add-cap <login> sp_contribute_guides`. The capability uses the collection’s storage name. Remove it with `wp user remove-cap <login> sp_contribute_guides`. Existing permissions still apply, so check the user's other roles before granting access.
+On Spacefast, a Space admin can open Guides and choose **Invite Contributor**. Manage access in **Share**. On a standalone WordPress install, start with a named Subscriber and run `wp user add-cap writer sp_contribute_guides`. Replace `writer` with their login. The capability uses the collection’s storage name. Revoke it with `wp user remove-cap writer sp_contribute_guides`. Check the account’s other roles and grants, which still apply.
 
-In SpacePress Admin, the writer can create a Guide, save a draft and select Pending review. They can keep editing their own submission until an editor publishes or schedules it. The grant gives no access to other writers’ drafts, live edits, deletion, uploads or staged releases. An editor reviews the latest text and chooses the public URL. API clients should send the reviewed `_rev` when publishing to detect edits since the review.
+- **New guides.** Writers can save their own drafts and submit them for review. They can keep editing until an editor schedules or publishes the guide. API clients should send the reviewed `_rev` when publishing a draft.
+- **Published guides.** Writers can suggest changes to the title and body of a readable, unprotected guide. With staged revisions enabled, each guide can have one open revision at a time. Other writers can’t open the suggestion. Its author can revise it until an editor edits or schedules it. The published guide stays unchanged during review.
+- **Permissions.** This capability gives no access to other writers’ drafts, uploads, deletion, scheduling or publication. Editors can compare, accept or decline suggestions.
+
+### Suggest a block edit from code
+
+Use the writer’s identity for WordPress Abilities over REST or MCP. A trusted operator can test the same permissions with WP-CLI’s `--user` flag. Keep shell access and the privileged `wp spacepress staged` commands with administrators.
+
+For an app named `handbook`, this example uses `jq` to read a published guide’s revision and suggest a replacement for its first block.
+
+```bash
+rev=$(wp --user=writer spacepress run handbook/guides-get --input='{"id":42}' | jq -er '.data._rev')
+wp --user=writer spacepress run handbook/guides-stage-block \
+  --input="$(jq -nc --arg rev "$rev" '{id:42,_rev:$rev,path:[0],block:"<!-- wp:paragraph --><p>Open Space settings.</p><!-- /wp:paragraph -->"}')"
+```
+
+On Spacefast, `sf run handbook/guides-stage-block --space my-space --input @edit.json` takes the same JSON object. The zero-based path counts named blocks, so `[1, 0]` selects the first child of the second block. For a follow-up edit, read `handbook/guides-staged-get` and use its `_rev`.
+
+An editor reviews `handbook/guides-staged-compare` and sends its exact `_rev` with the guide ID to `handbook/guides-staged-promote`. Include `at` to schedule publication. If the guide changes after scheduling, publication stops for a fresh review. On `409 stale_revision`, read and compare again before retrying.
 
 ## CLI Reference
 

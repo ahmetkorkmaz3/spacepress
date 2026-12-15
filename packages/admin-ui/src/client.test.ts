@@ -423,7 +423,7 @@ describe("@spacepress/admin-ui client & transports", () => {
     await client.resolveRole();
     expect(client.canCreate(guides)).toBe(true);
     expect(client.canCreate({ ...guides, name: "other" })).toBe(false);
-    expect(client.usesNativeEditor(guides, null, true)).toBe(false);
+    expect(client.usesNativeEditor(guides, null, true)).toBe(native);
     await client.list(guides, { page: 1, perPage: 20 });
     const query = new URL(calls[1].path, "https://example.test").searchParams;
     if (native) {
@@ -432,9 +432,24 @@ describe("@spacepress/admin-ui client & transports", () => {
     } else {
       expect(JSON.parse(query.get("where") ?? "null")).toEqual({ author: 42, status: { in: ["draft", "pending"] } });
     }
+    expect(client.listStatuses(guides)).toEqual(["draft", "pending", "published"]);
+    expect(client.statuses(guides)).toEqual(["draft", "pending"]);
+    await client.list(guides, { page: 1, perPage: 20, status: "published" });
+    const published = new URL(calls[2].path, "https://example.test").searchParams;
+    if (native) {
+      expect(published.get("author")).toBeNull();
+      expect(published.get("status")).toBe("publish");
+    } else {
+      expect(JSON.parse(published.get("where") ?? "null")).toEqual({ status: "published" });
+    }
     const records = await Promise.all(rows.map(({ id }) => client.read(guides, String(id))));
     expect(records.map(({ editable }) => editable)).toEqual([true, true, false, false, false]);
-    expect(client.usesNativeEditor(guides, records[0].row, true)).toBe(false);
+    expect(client.usesNativeEditor(guides, records[0].row, true)).toBe(false); // Missing body.
+    expect(records.map(({ row }) => client.usesNativeEditor(guides, { ...row, body: "Ready" }, true)))
+      .toEqual([native, native, false, false, false]);
+    expect(client.usesNativeEditor({ ...guides, columns: {
+      ...guides.columns, body: { ...guides.columns.body, write: "editor" },
+    } }, null, true)).toBe(false);
     client.setRole("editor");
     expect(client.canCreate(guides)).toBe(true);
     expect((await client.read(guides, "4")).editable).toBe(true);

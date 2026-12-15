@@ -106,6 +106,7 @@ export type ListOptions = {
 
 export type ListResult = {
   rows: Row[];
+  proposalIds?: number[];
   hasMore: boolean;
   total?: number;
 };
@@ -198,6 +199,13 @@ export class SpacepressAdminClient {
     return this.contributorId(c) === undefined
       ? options
       : options.filter((status) => status === "draft" || status === "pending");
+  }
+
+  listStatuses(c: Collection): string[] {
+    const statuses = this.statuses(c);
+    return this.contributorId(c) !== undefined && c.columns.status?.options.includes("published")
+      ? [...statuses, "published"]
+      : statuses;
   }
 
   nativeConfig(collection: string): NativeCollectionTransport | undefined {
@@ -382,15 +390,22 @@ export class SpacepressAdminClient {
     return result;
   }
 
+  private isOwnSubmission(row: Row, author: number): boolean {
+    return row.author === author && (row.status === "draft" || row.status === "pending");
+  }
+
   /** A null row means Add New. No record exists yet to resolve conditional rules. */
   usesNativeEditor(c: Collection, row: Row | null, editable: boolean): boolean {
-    // Scoped writers use the schema form. Gutenberg requires broader WordPress capabilities.
-    if (c.access.update === "contributor" && !allowed(c.access.update, this.role)) return false;
+    const author = this.contributorId(c);
+    if (c.access.update === "contributor" && !allowed(c.access.update, this.role)) {
+      if (author === undefined || (row && !this.isOwnSubmission(row, author))) return false;
+    }
     const role = this.currentRole;
     const isStaticWritableRule = (rule: unknown) =>
       (rule === undefined ||
         rule === true ||
         rule === "anyone" ||
+        (rule === "authenticated" && role !== "guest") ||
         (typeof rule === "string" &&
           ["guest", "subscriber", "author", "editor", "admin", "contributor"].includes(rule))) &&
       allowed(rule, role);
@@ -400,9 +415,11 @@ export class SpacepressAdminClient {
         c.kindType === "post" &&
         typeof c.route === "string" &&
         c.route.startsWith("/wp/v2/") &&
-        isStaticWritableRule(c.access.update));
+        (author !== undefined || isStaticWritableRule(c.access.update)));
     if (!isPostCollection || !c.content || !editable) return false;
-    if (row === null && ![c.access.create, c.access.read, c.access.update].every(isStaticWritableRule)) {
+    if (row === null && !(isStaticWritableRule(c.access.read) && (author !== undefined
+      ? this.canCreate(c)
+      : isStaticWritableRule(c.access.create) && isStaticWritableRule(c.access.update)))) {
       return false;
     }
     // Gutenberg submits the core fields together, so fall back to the form
@@ -418,7 +435,9 @@ export class SpacepressAdminClient {
 
   async list(c: Collection, opts: ListOptions, signal?: AbortSignal): Promise<ListResult> {
     const q = new URLSearchParams();
-    const author = this.contributorId(c);
+    if (c.access.update === "contributor" && allowed(c.access.update, this.role)) q.set("sp_review", "1");
+    // Published is a separate reading list. The default list stays private to this author.
+    const author = opts.status === "published" ? undefined : this.contributorId(c);
     const statuses = this.statuses(c);
     const filter = opts.status && opts.status !== "all" && (author === undefined || statuses.includes(opts.status))
       ? opts.status
@@ -493,6 +512,9 @@ export class SpacepressAdminClient {
     const cursor = envelope ? (text(envelope.cursor) ?? text(envelope.nextCursor)) : undefined;
     const rows = isNative ? result.body : unwrapEnvelope(result.body);
     if (!Array.isArray(rows)) throw new Error("Expected a list from the API.");
+    const review = isNative
+      ? headerValue(result.headers, "X-SpacePress-Proposals")?.split(",").map(Number)
+      : envelope?.proposalIds;
     const totalHeader = headerValue(result.headers, "X-WP-Total");
     const envelopeTotal =
       envelope && typeof envelope.total === "number" && Number.isFinite(envelope.total)
@@ -505,6 +527,7 @@ export class SpacepressAdminClient {
       : envelopeTotal;
     return {
       hasMore: Boolean(cursor) || rows.length > opts.perPage,
+      ...(Array.isArray(review) ? { proposalIds: review.filter(isAuthorId) } : {}),
       rows: rows
         .slice(0, opts.perPage)
         .map((r: unknown) => (isNative ? this.fromNative(c, r) : this.fromFacade(c, r))),
@@ -518,12 +541,13 @@ export class SpacepressAdminClient {
     let editable = allowed(c.access.update, this.currentRole) || author !== undefined;
     const record = (row: Row) => ({
       row,
-      editable: editable && (author === undefined ||
-        (row.author === author && (row.status === "draft" || row.status === "pending"))),
+      editable: editable && (author === undefined || this.isOwnSubmission(row, author)),
     });
     const nativeTransport = this.nativeConfig(c.name);
-    if (!nativeTransport) {
-      const payload = await this.requestJson({ path: this.recordPath(c, one), signal });
+    if (!nativeTransport || author !== undefined) {
+      // The facade includes stored block markup and the live revision needed for a proposal.
+      const path = nativeTransport ? this.proposalBase(c, id) : this.recordPath(c, one);
+      const payload = await this.requestJson({ path, signal });
       return record(this.fromFacadeRecord(c, payload));
     }
     const basePath = `${nativeTransport.path}${one}`;
@@ -540,6 +564,59 @@ export class SpacepressAdminClient {
       editable = false;
     }
     return record(this.fromNative(c, value));
+  }
+
+  private proposalBase(c: Collection, id: string): string {
+    return `${this.apiPrefix}/${encodeURIComponent(c.name)}/${encodeURIComponent(id)}`;
+  }
+
+  private proposalRow(payload: unknown): Row {
+    const staged = object(unwrapEnvelope(payload));
+    if (!isRow(staged.row) || !text(staged._rev)) throw new Error("Missing proposal revision.");
+    return { ...staged.row, _rev: staged._rev };
+  }
+
+  async proposal(c: Collection, id: string, signal?: AbortSignal): Promise<Row | null> {
+    try {
+      return this.proposalRow(await this.requestJson({ path: this.proposalBase(c, id) + "/staged", signal }));
+    } catch (error) {
+      if (error instanceof AdminApiError && error.status === 404) return null;
+      throw error;
+    }
+  }
+
+  async propose(c: Collection, id: string, changes: Row): Promise<Row> {
+    if (!text(changes._rev)) throw new Error("Reload this record before proposing changes.");
+    return this.proposalRow(await this.requestJson({
+      path: this.proposalBase(c, id) + "/staged",
+      method: "PATCH",
+      body: changes,
+    }));
+  }
+
+  async compareProposal(c: Collection, id: string, signal?: AbortSignal) {
+    const data = object(unwrapEnvelope(await this.requestJson({
+      path: this.proposalBase(c, id) + "/staged/compare", signal,
+    })));
+    if (data.proposal !== true || !Array.isArray(data.changes) || typeof data._rev !== "string" || !data._rev) {
+      throw new Error("This suggestion is no longer waiting for review.");
+    }
+    const changes = data.changes.map((item: unknown) => {
+      const change = object(item);
+      const field = text(change.field);
+      if (!field || !c.columns[field] || !("live" in change) || !("staged" in change)) {
+        throw new Error("Reload this suggestion to review the latest changes.");
+      }
+      return { label: c.columns[field].label, live: change.live, staged: change.staged };
+    });
+    return { changes, revision: data._rev, author: isRow(data.by) ? text(data.by.name) : undefined };
+  }
+
+  async decideProposal(c: Collection, id: string, revision: string, publish: boolean): Promise<void> {
+    const path = this.proposalBase(c, id) + "/staged";
+    await this.requestRaw(publish
+      ? { path: path + "/promote", method: "POST", body: { _rev: revision } }
+      : { path: path + "?_rev=" + encodeURIComponent(revision), method: "DELETE" });
   }
 
   async save(c: Collection, values: Row, id?: string): Promise<Row> {
