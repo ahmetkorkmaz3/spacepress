@@ -10,7 +10,7 @@ Runs everywhere PHP runs with no server-side JavaScript.
 
 ## Quick Start
 
-Requires **Node.js 22+**. Prebuilt native Rust binaries install via npm on macOS and Linux (`arm64` / `x64`) — no Rust toolchain or Docker needed.
+Requires **Node.js 22+** and npm. Local development on Linux requires glibc. Prebuilt native Rust binaries install via npm on macOS and Linux (`arm64` / `x64`) — no Rust toolchain or Docker needed.
 
 ```bash
 npm create spacepress@latest my-app
@@ -40,12 +40,15 @@ export const rsvps = table(
     email: f.email(),
     seats: f.integer().min(1).max(6).default(2),
   },
-  { access: { read: "authenticated", create: "anyone" } },
+  { access: { read: "editor", create: "anyone" }, api: { create: false } },
 );
 
 export const reserve = mutation(
-  { access: "anyone", rateLimit: "30/min", input: { email: rsvps.email, seats: rsvps.seats } },
-  async ({ db }, { email, seats }) => await db.rsvps.create({ email, seats }),
+  { access: "anyone", input: { email: rsvps.email, seats: rsvps.seats } },
+  async ({ db }, { email, seats }) => {
+    await db.rsvps.create({ email, seats });
+    return { seats };
+  },
 );
 ```
 
@@ -116,4 +119,4 @@ cargo build --locked --lib --no-default-features --profile wasm --target wasm32-
 
 ## Licensing
 
-SpacePress is licensed by component: **MIT** ([`LICENSE`](LICENSE)) for the Rust compiler, CLI, npm packages, typed client, examples, docs, and website; **GPL-2.0-or-later** ([`licenses/GPL-2.0-or-later.txt`](licenses/GPL-2.0-or-later.txt)) for the WordPress PHP runtime plugins (`spacepress-runtime`, `spacepress-identity`, `spacepress-admin`). Generated app plugins keep your chosen license. See [`LICENSING.md`](LICENSING.md) for the complete path-by-path map and third-party notices.
+SpacePress is licensed by component: **MIT** ([`LICENSE`](LICENSE)) for the Rust compiler, CLI, npm packages, typed client, examples, docs, and website (except the Wapuu artwork), and **GPL-2.0-or-later** ([`licenses/GPL-2.0-or-later.txt`](licenses/GPL-2.0-or-later.txt)) for the Wapuu artwork and WordPress PHP runtime plugins (`spacepress-runtime`, `spacepress-identity`, `spacepress-admin`). Generated app plugins keep your chosen license. See [`LICENSING.md`](LICENSING.md) for the complete path-by-path map and third-party notices.

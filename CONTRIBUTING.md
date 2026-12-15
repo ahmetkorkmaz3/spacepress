@@ -256,10 +256,13 @@ files or keys), installs the packed `spacepress` from a local copy of the releas
 and runs the packed starter end to end on WordPress. Every archive carries its source
 revision, editor types, `Cargo.lock`, `LICENSE`, `LICENSING.md` and every upstream notice.
 
-PRs and manual runs keep everything as an Actions artifact. A tag also attaches the archives,
+PRs and manual runs upload Actions artifacts. A tag also attaches the archives,
 checksums, wasm, the trimmed `spacepress-source.zip` (with `SOURCE.json`), `compiler-assets.json`
 (the revision and SHA-256 of each asset), the exact full source archive and the npm tarballs to a
-GitHub release, and publishes the CLI npm packages (`@spacepress/cli-*`, `spacepress`, and `create-spacepress`) via npm Trusted Publishing (`publish-npm` in `.github/workflows/release.yml`). See [`www/content/docs/getting-started/installation.md`](www/content/docs/getting-started/installation.md) for installation details.
+GitHub release. A version tag publishes the CLI packages
+(`@spacepress/cli-*`, `spacepress`, and `create-spacepress`) via npm Trusted Publishing.
+A manual run also publishes them when dispatched from `main` with `publish_npm` enabled.
+See [Installation & Setup](www/content/docs/getting-started/installation.md) for installation details.
 
 ## Layout
 
@@ -292,9 +295,8 @@ GitHub release, and publishes the CLI npm packages (`@spacepress/cli-*`, `spacep
 
 ## Licensing
 
-Changes under `runtime/SpacePress`, `runtime/identity`, `runtime/admin`, `runtime/wp-plugin`,
-`runtime/spacepress-plugin`, and `migrate/zero/wp` are GPL-2.0-or-later; everything else
-is MIT, and bundled third-party code keeps its own license. [`LICENSING.md`](LICENSING.md) has the map.
+Check [`LICENSING.md`](LICENSING.md) for the license of each path, including
+the exceptions for artwork, shared data and templates. Third-party code keeps its own license.
 Don't add a dependency to the runtime whose license is incompatible with
 GPL-2.0-or-later, and don't copy GPL code into the MIT side.
 
