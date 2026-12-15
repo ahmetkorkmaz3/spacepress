@@ -13,6 +13,7 @@ import { PostLastRevision, store as editorStore } from '@wordpress/editor';
 // @ts-expect-error - @wordpress/block-editor does not ship declarations.
 import { store as blockStore } from '@wordpress/block-editor';
 import { useDispatch, useSelect } from '@wordpress/data';
+import { store as coreStore } from '@wordpress/core-data';
 import { useRefEffect } from '@wordpress/compose';
 import { __ } from '@wordpress/i18n';
 import { store as adminStore } from '../../store';
@@ -77,6 +78,15 @@ export function usePageCanvas( postType: string, postId: string, preview: boolea
 	const [ styled, setStyled ] = useState( true );
 	const [ resolved, setResolved ] = useState< SiteLayout | null >( null );
 	const supported = ! preview && ! postType.startsWith( 'wp_' ) && /^[1-9][0-9]*$/.test( postId );
+	// The same editor stays mounted after the first save. Refresh the layout
+	// and field permissions only when the server confirms the new status or slug.
+	const { status, slug } = useSelect( ( select ) => {
+		const saved = supported && select( coreStore ).getEntityRecord( 'postType', postType, postId );
+		return {
+			status: saved && 'status' in saved ? saved.status : undefined,
+			slug: saved && 'slug' in saved ? saved.slug : undefined,
+		};
+	}, [ supported, postType, postId ] );
 	const site = supported && resolved?.postId === postId && resolved.postType === postType ? resolved : null;
 	useEffect( () => {
 		if ( ! supported ) return;
@@ -91,7 +101,7 @@ export function usePageCanvas( postType: string, postId: string, preview: boolea
 			if ( ! controller.signal.aborted ) setResolved( { postId, postType, styles: [], layout: null, canCopyPage: false } );
 		} );
 		return () => controller.abort();
-	}, [ postId, postType, supported ] );
+	}, [ postId, postType, supported, status, slug ] );
 	const focused = useRef< PageEditing | null >( null );
 	const clientId = useSelect( ( select ) => {
 		if ( page?.block == null || focused.current === page ) return null;

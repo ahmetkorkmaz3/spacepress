@@ -86,8 +86,8 @@
   "content/docs/operations/admin.md": {
     "uid": "zr_626d1bb925432e521de2",
     "before": "sha256:4738a7e7856ccec0019760682585c4c5a652c2ebf15c46f9988ea4fd06da0aca",
-    "after": "sha256:00f51cc652d94a17d9d951ee86b0c134bbca528c5435050e3cced971f55bc3fa",
-    "source": "sha256:0cf4064bd14cf31b00ccf2d3d71be3b195b1d34ecab38e24510a22b1cc4a5413"
+    "after": "sha256:6b9b6d31d850dfb834e4b9165d0585d632be58e87c61e42ca441c32bfd0edc5f",
+    "source": "sha256:2736c745a8960c141ac1131d9c94d0fa3ffed6a048470ed1636d486e093a63b3"
   },
   "content/docs/operations/cli-and-deploy.md": {
     "uid": "zr_3f4039830d3c09ef98d3",

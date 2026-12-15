@@ -1,6 +1,7 @@
+import { waitFor } from '@testing-library/react';
 import { mountCanvasStyles } from '../site-layout';
 
-it( 'activates only permitted layout images and leaves the title and article in Gutenberg', () => {
+it( 'activates only permitted layout images and leaves the title and article in Gutenberg', async () => {
 	const frame = document.createElement( 'iframe' );
 	document.body.append( frame );
 	const { body } = frame.contentDocument;
@@ -24,6 +25,8 @@ it( 'activates only permitted layout images and leaves the title and article in 
 	expect( body.querySelectorAll( 'h1' ) ).toHaveLength( 1 );
 	expect( title ).toHaveTextContent( 'Draft title' );
 	expect( title ).toHaveClass( 'native', 'headline' );
+	title.className = 'native is-selected';
+	await waitFor( () => expect( title ).toHaveClass( 'native', 'is-selected', 'headline' ) );
 	expect( body.querySelectorAll( 'svg path' ) ).toHaveLength( 1 );
 	expect( body.querySelector( '[href], [onload], use, path[fill]' ) ).toBeNull();
 	expect( targets ).toHaveLength( 1 );
@@ -36,5 +39,25 @@ it( 'activates only permitted layout images and leaves the title and article in 
 	expect( title ).not.toHaveClass( 'headline' );
 	expect( body.querySelector( '[data-sp-layout]' ) ).toBeNull();
 	expect( body.querySelector( 'main' ) ).toHaveTextContent( 'Article' );
+	frame.remove();
+} );
+
+it( 'keeps unstyled chrome out of the autofocus path and cancels pending layouts', () => {
+	const frame = document.createElement( 'iframe' );
+	document.body.append( frame );
+	const { body, head } = frame.contentDocument;
+	const layout = '<nav>Navigation</nav><div data-sp-page-slot></div>';
+	const dispose = mountCanvasStyles( body, layout, [ '/main.css', '/missing.css' ] );
+	const [ main, missing ] = head.querySelectorAll( 'link' );
+	main.dispatchEvent( new Event( 'load' ) );
+	expect( body.querySelector( 'nav' ) ).toBeNull();
+	missing.dispatchEvent( new Event( 'error' ) );
+	expect( body.querySelector( 'nav' ) ).toHaveTextContent( 'Navigation' );
+	dispose();
+	const cancel = mountCanvasStyles( body, layout, [ '/late.css' ] );
+	const late = head.querySelector( 'link' );
+	cancel();
+	late.dispatchEvent( new Event( 'load' ) );
+	expect( body.querySelector( 'nav' ) ).toBeNull();
 	frame.remove();
 } );

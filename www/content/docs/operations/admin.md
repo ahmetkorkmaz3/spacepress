@@ -116,7 +116,9 @@ Sync editable pages before publishing code that changes their source. A sync wri
 
 ## Edit a title and cover in a post layout
 
-Keep the navigation, byline and footer in the route's layout. Put the post body in the page. Gutenberg opens the layout around the saved blocks. The editor can show the title and cover in place when the published post has a matching route.
+Open a draft from **Posts** in SpacePress Admin. You can edit the title, cover and body together before the post has a slug. Choose **Save draft** to keep it unpublished.
+
+Keep the navigation, byline and footer in the route's layout. Put the post body in the page. In `sp/app/blog/[slug]/page.tsx`, export `const canonical = "posts"`. In the layout, use `db.posts.get({ slug: params.slug })` to load the post. In the editor, this lookup uses the draft's ID even if a published post shares its slug.
 
 Use an image field such as `cover: f.media({ accept: "image" }).optional()` on the posts collection. Load the post with `{ with: { cover: true } }` so the layout has the image URL. Mark the title and image inside the layout.
 

@@ -231,7 +231,7 @@ title: Grid example
   await action('Undo').first().click();
   await expect(canvas.locator('.slide')).toHaveCount(2);
   await focus.click();
-  await canvas.locator('.slide').last().evaluate((el) => el.closest('[data-block]').focus());
+  await canvas.locator('.is-root-container > [data-block]:has(.slide)').last().focus();
   await page.keyboard.press('ControlOrMeta+Shift+d');
   await expect(canvas.locator('.slide')).toHaveCount(3);
   const added = canvas.locator('.slide').last().getByText('Edited mission', { exact: true });
@@ -403,23 +403,32 @@ title: Grid example
   await exit.click();
   await expect(page.getByRole('link', { name: 'Edit', exact: true })).toBeVisible();
 
-  await t.test('edit the post title and cover in the layout without changing the body', async () => {
-    const headers = { Authorization: 'Basic ' + Buffer.from(users.admin.appPassword).toString('base64') };
-    const upload = await fetch(url + '/wp-json/wp/v2/media?alt_text=New%20cover', {
-      method: 'POST',
-      headers: { ...headers, 'Content-Disposition': 'attachment; filename="replacement.png"', 'Content-Type': 'image/png' },
-      body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'),
-    });
-    assert.equal(upload.status, 201);
-    const media = await upload.json();
-    const meta = { byline: 'Editor', image: { src: '/wp-includes/images/blank.gif', alt: 'Original cover', width: 40, height: 20 } };
-    const body = '<!-- wp:paragraph -->\n<p>Article body</p>\n<!-- /wp:paragraph -->';
+  const headers = { Authorization: 'Basic ' + Buffer.from(users.admin.appPassword).toString('base64') };
+  const upload = await fetch(url + '/wp-json/wp/v2/media?alt_text=New%20cover', {
+    method: 'POST',
+    headers: { ...headers, 'Content-Disposition': 'attachment; filename="replacement.png"', 'Content-Type': 'image/png' },
+    body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'),
+  });
+  assert.equal(upload.status, 201);
+  const media = await upload.json();
+  async function createPost(data) {
     const created = await fetch(url + '/wp-json/wp/v2/posts', {
       method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: 'Field notes', slug: 'field-notes', status: 'publish', content: body, meta }),
+      body: JSON.stringify(data),
     });
     assert.equal(created.status, 201);
-    const post = await created.json();
+    return created.json();
+  }
+  async function pickImage(editor) {
+    const library = editor.getByRole('dialog', { name: 'Media Library' });
+    await library.getByRole('option', { name: /replacement/i }).click();
+    await library.getByRole('button', { name: 'Select', exact: true }).click();
+  }
+
+  await t.test('edit the post title and cover in the layout without changing the body', async () => {
+    const meta = { byline: 'Editor', image: { src: '/wp-includes/images/blank.gif', alt: 'Original cover', width: 40, height: 20 } };
+    const body = '<!-- wp:paragraph -->\n<p>Article body</p>\n<!-- /wp:paragraph -->';
+    const post = await createPost({ title: 'Field notes', slug: 'field-notes', status: 'publish', content: body, meta });
     await page.goto(url + '/blog/field-notes/');
     await expect(page.getByAltText('Original cover')).toBeVisible();
     await edit.click();
@@ -437,14 +446,11 @@ title: Grid example
     // At phone widths the full editor must still receive clicks above the list view.
     await page.setViewportSize({ width: 390, height: 844 });
     await replace.click();
-    const library = host.getByRole('dialog', { name: 'Media Library' });
-    await library.getByRole('option', { name: /replacement/i }).click();
-    await library.getByRole('button', { name: 'Select', exact: true }).click();
+    await pickImage(host);
     await expect(canvas.locator('img')).toHaveAttribute('src', media.source_url);
     await page.setViewportSize({ width: 1280, height: 720 });
     await canvas.getByRole('button', { name: 'Add image' }).click();
-    await library.getByRole('option', { name: /replacement/i }).click();
-    await library.getByRole('button', { name: 'Select', exact: true }).click();
+    await pickImage(host);
     await expect(replace.getByAltText('New cover')).toHaveCount(2);
     await action('Save').first().click();
     await host.getByText('updated.', { exact: false }).first().waitFor();
@@ -462,5 +468,74 @@ title: Grid example
     assert.equal(record.meta.thumbnail, media.id);
     assert.equal(record.meta.byline, meta.byline);
     assert.equal(record.content.raw, post.content.raw);
+  });
+
+  await t.test('a slugless draft uses its own post layout before publication', async () => {
+    const post = await createPost({
+      title: 'New field notes', status: 'draft', meta: { byline: 'Draft author' },
+      content: '<!-- wp:paragraph -->\n<p>Draft body</p>\n<!-- /wp:paragraph -->',
+    });
+    assert.equal(post.slug, '');
+    await page.goto(url + '/wp-admin/new/collections/posts/' + post.id);
+    const editor = page.frameLocator('iframe[name="editor-canvas"]');
+    await expect(editor.locator('header a')).toHaveText('Site navigation', { timeout: 30000 });
+    await expect(editor.getByText('Draft author Today')).toBeVisible();
+    await expect(editor.locator('footer')).toHaveText('Site footer');
+    await expect(editor.locator('h1')).toHaveText('New field notes');
+    const title = editor.getByRole('textbox', { name: 'Add title', exact: true });
+    await title.fill('Unpublished notes');
+    await editor.getByText('Draft body', { exact: true }).fill('Unpublished body');
+    await editor.getByRole('button', { name: 'Add image' }).first().click();
+    await pickImage(page);
+    await expect(editor.getByAltText('New cover')).toHaveAttribute('src', media.source_url);
+    const saved = page.waitForResponse(response =>
+      new URL(response.url()).pathname.endsWith('/wp/v2/posts/' + post.id) &&
+      ['POST', 'PUT'].includes(response.request().method()));
+    await page.getByRole('button', { name: 'Save draft', exact: true }).click();
+    assert.equal((await saved).status(), 200);
+    const postUrl = url + '/wp-json/wp/v2/posts/' + post.id;
+    const persisted = await fetch(postUrl + '?context=edit', { headers });
+    assert.equal(persisted.status, 200);
+    const record = await persisted.json();
+    assert.equal(record.status, 'draft');
+    assert.equal(record.title.raw, 'Unpublished notes');
+    assert.match(record.content.raw, /Unpublished body/);
+    assert.equal(record.meta.image.src, media.source_url);
+    assert.equal(record.meta.byline, 'Draft author');
+    assert.equal((await fetch(postUrl)).status, 404);
+    assert.equal((await fetch(url + '/wp-json/spacepress-admin/v1/page-canvas/' + post.id)).status, 401);
+  });
+
+  await t.test('a draft sharing a slug with a published post keeps its own byline', async () => {
+    // Core's REST endpoint suffixes duplicate slugs even on drafts. The collection API lets WordPress keep one.
+    const created = await fetch(url + '/wp-json/spacepress/v1/posts', {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Private notes', slug: 'field-notes', status: 'draft', byline: 'Another author' }),
+    });
+    assert.equal(created.status, 201);
+    const { data: draft } = await created.json();
+    assert.equal(draft.slug, 'field-notes');
+    assert.equal(draft.status, 'draft');
+    await page.goto(url + '/wp-admin/new/collections/posts/' + draft.id);
+    const editor = page.frameLocator('iframe[name="editor-canvas"]');
+    await expect(editor.getByText('Another author Today')).toBeVisible({ timeout: 30000 });
+    await expect(editor.locator('h1')).toHaveText('Private notes');
+    const published = await fetch(url + '/blog/field-notes/', { redirect: 'manual' });
+    assert.equal(published.status, 200);
+    const html = await published.text();
+    assert.match(html, /Updated notes/);
+    assert.doesNotMatch(html, /Another author|Private notes/);
+  });
+
+  await t.test('New Post opens a blank Gutenberg title and cover inside the post layout', async () => {
+    await page.goto(url + '/wp-admin/new/collections/posts');
+    await page.getByRole('button', { name: 'New Post', exact: true }).click();
+    const editor = page.frameLocator('iframe[name="editor-canvas"]');
+    await expect(editor.locator('header a')).toHaveText('Site navigation', { timeout: 30000 });
+    const title = editor.getByRole('textbox', { name: 'Add title', exact: true });
+    await expect(title).toHaveText('');
+    await expect(title).toBeEditable();
+    await expect(editor.getByRole('button', { name: 'Add image' }).first()).toBeVisible();
+    await expect(editor.locator('footer')).toHaveText('Site footer');
   });
 });
