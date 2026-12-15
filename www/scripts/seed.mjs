@@ -31,7 +31,11 @@ for (const [position, name] of featured.entries()) {
     const existing = current.data[0];
     const patch = {};
     if (existing.position !== position) patch.position = position;
-    if (name === "website" && oldWebsiteDescriptions.has(existing.summary)) patch.summary = build.examples.website.summary;
+    // A concurrent edit must win even if it lands between this read and the PATCH.
+    if (name === "website" && oldWebsiteDescriptions.has(existing.summary) && existing._rev) {
+      patch.summary = build.examples.website.summary;
+      patch._rev = existing._rev;
+    }
     if (Object.keys(patch).length) {
       await request(`${api}/${existing.id}`, { method: "PATCH", body: JSON.stringify(patch) });
       updated++;
