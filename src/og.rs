@@ -7,7 +7,9 @@
 //! fonts. Inter (SIL OFL 1.1, `src/og-fonts/`) is bundled; it is the only font the cards use.
 
 mod dynamic;
+mod serve;
 pub use dynamic::render_image;
+pub use serve::{PngCache, PngResponse, image_extension};
 
 use crate::meta::{Image, Resolved as Meta};
 use crate::style::Resolved as Style;

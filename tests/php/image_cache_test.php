@@ -12,6 +12,8 @@ require __DIR__ . '/harness.php';
 // Two one-pixel PNGs let a changed renderer reveal whether an old artifact was reused.
 $black = base64_decode( 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC' );
 $white = base64_decode( 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC' );
+$jpeg  = base64_decode( '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==' );
+$webp  = base64_decode( 'UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAgA0JaQAA3AA/vuUAAA=' );
 $wp    = wpSite(
 	'image-cache',
 	array(
@@ -54,6 +56,9 @@ add_action( 'init', static function (): void {
 				},
 			);
 			return match ( $_SERVER['HTTP_X_PROVIDER'] ) {
+				'asset' => array( 'bytes' => $bytes ),
+				'both' => $provider + array( 'bytes' => $bytes ),
+				'oversize' => array( 'bytes' => substr( $bytes, 0, -2 ) . str_repeat( 'x', 4194304 ) . substr( $bytes, -2 ) ),
 				'ttl' => $provider + array( 'ttl' => 60 ),
 				'none' => $provider,
 				default => $provider + array( 'revision' => $_SERVER['HTTP_X_PROVIDER'] ),
@@ -139,6 +144,9 @@ $fetch = static function ( string $color, array $headers = array(), string $meth
 	$data = curl_exec( $ch );
 	$code = curl_getinfo( $ch, CURLINFO_RESPONSE_CODE );
 	eq( "$code disallows shared caches", array( $seen['cache-control'] ?? '', $seen['a8c-edge-cache'] ?? '' ), array( Cache::PRIVATE, 'no-cache' ) );
+	if ( 200 === $code && 'GET' === $method ) {
+		eq( 'response type matches image bytes', $seen['content-type'] ?? null, getimagesizefromstring( $data )['mime'] );
+	}
 	return array( $code, $data, $seen['etag'] ?? null );
 };
 
@@ -243,6 +251,17 @@ eq( 'unversioned external input cannot reuse', $fetch( $black, array( 'X-Provide
 eq( 'a provider disappearing mid-render discards its output', $fetch( $white, array( 'X-Provider: ttl', 'X-Remove-Provider: yes' ) )[0], 503 );
 eq( 'provider TTL enables reuse', $fetch( $black, array( 'X-Provider: ttl' ) )[1], $black );
 eq( 'provider TTL hit', $fetch( '', array( 'X-Provider: ttl' ) )[1], $black );
+$asset = array( 'X-Provider: asset' );
+eq( 'supplied JPEG bytes', $fetch( $jpeg, $asset ), array( 200, $jpeg, \SpacePress\Validator::bytes( $jpeg ) ) );
+eq( 'replacement asset changes validators without a provider revision', $fetch( $webp, array( ...$asset, 'If-None-Match: ' . \SpacePress\Validator::bytes( $jpeg ) ) ), array( 200, $webp, \SpacePress\Validator::bytes( $webp ) ) );
+eq( 'asset access checked before a conditional hit', $fetch( $webp, array( ...$asset, 'X-Private: yes', 'If-None-Match: *' ) )[0], 404 );
+eq( 'reject truncated WebP', $fetch( substr( $webp, 0, -1 ), $asset )[0], 503 );
+eq( 'reject truncated JPEG', $fetch( substr( $jpeg, 0, -1 ), $asset )[0], 503 );
+eq( 'a URL is not image bytes', $fetch( 'https://example.invalid/card.jpg', $asset )[0], 503 );
+eq( 'reject ambiguous provider', $fetch( $jpeg, array( 'X-Provider: both' ) )[0], 503 );
+eq( 'oversized assets are refused', $fetch( $jpeg, array( 'X-Provider: oversize' ) )[0], 503 );
+eq( 'lazy WebP supplied by provider', $fetch( $webp, array( 'X-Provider: r3' ) )[1], $webp );
+eq( 'warm WebP with no renderer', $fetch( '', array( 'X-Provider: r3' ) )[1], $webp );
 eq( 'a redirect has no public card', $fetch( $white, array( 'X-Redirect: yes' ) )[0], 404 );
 eq( 'a concurrent purge discards an unfinished render', $fetch( $white, array( 'X-Race: yes' ) )[0], 503 );
 eq( 'revocation during rendering discards the result', $fetch( $white, array( 'X-Revoke: yes' ) )[0], 404 );

@@ -85,7 +85,7 @@ final class ImageCache {
 		return @unlink( $file ) || ! file_exists( $file );
 	}
 
-	/** Each file stores the exact URL on its first line, then a SHA-256 key, Unix expiry and PNG. */
+	/** Each file stores the exact URL on its first line, then a SHA-256 key, Unix expiry and image bytes. */
 	private static function owner( string $file ): ?string {
 		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A missing slot has no owner.
 		$handle = @fopen( $file, 'rb' );
@@ -102,7 +102,7 @@ final class ImageCache {
 		return $image . "\n" . hash( 'sha256', "$key:{$versions[1]}:{$versions[2]}" );
 	}
 
-	/** @return array{?string, int} The matching PNG, if any, and the generation for a cold render. */
+	/** @return array{?string, int} The matching image, if any, and the generation for a cold render. */
 	private static function read( Connection $db, string $slot, string $file, string $image, string $key ): array {
 		$offset = strlen( $image ) + 1 + 64;
 		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Missing slots are ordinary misses.

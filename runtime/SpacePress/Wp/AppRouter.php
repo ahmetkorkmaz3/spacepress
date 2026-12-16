@@ -1697,11 +1697,13 @@ final class AppRouter {
 				return;
 			}
 		}
+		// Do not run providers while rendering the page, or advertise the native renderer's defaults for their output.
+		$custom                     = Images::customized();
 		$head['openGraph']          = array(
 			'image'       => home_url( $path ),
-			'imageType'   => 'image/png',
-			'imageWidth'  => 1200,
-			'imageHeight' => 630,
+			'imageType'   => $custom ? null : 'image/png',
+			'imageWidth'  => $custom ? null : 1200,
+			'imageHeight' => $custom ? null : 630,
 		) + ( $head['openGraph'] ?? array() );
 		$head['twitter']['image'] ??= $head['openGraph']['image'];
 		$head['twitter']['card']  ??= 'summary_large_image';

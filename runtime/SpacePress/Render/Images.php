@@ -34,7 +34,11 @@ final class Images {
 	/** A WordPress install without any renderer keeps the site's build-time card. */
 	public static function available(): bool {
 		return ( defined( 'SP_IMAGE_BINARY' ) && is_string( SP_IMAGE_BINARY ) && '' !== SP_IMAGE_BINARY && function_exists( 'proc_open' ) )
-			|| has_filter( 'sp_image_provider' ) || has_filter( 'sp_render_image' );
+			|| self::customized();
+	}
+
+	public static function customized(): bool {
+		return has_filter( 'sp_image_provider' ) || has_filter( 'sp_render_image' );
 	}
 
 	/** Both paths are relative to the site's home URL. */
@@ -110,10 +114,24 @@ final class Images {
 			&& array() === preg_grep( '/^set-cookie:/i', headers_list() );
 	}
 
-	private static function png( mixed $bytes ): bool {
-		return is_string( $bytes ) && strlen( $bytes ) <= ImageRenderer::OUTPUT_LIMIT
-			&& str_starts_with( $bytes, "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" )
-			&& str_ends_with( $bytes, "\x00\x00\x00\x00IEND\xae\x42\x60\x82" );
+	/** Derive headers from the artifact itself, including on a cache hit. */
+	private static function media_type( mixed $bytes ): ?string {
+		$length = is_string( $bytes ) ? strlen( $bytes ) : 0;
+		if ( $length < 20 || $length > ImageRenderer::OUTPUT_LIMIT ) {
+			return null;
+		}
+		$type = match ( true ) {
+			str_starts_with( $bytes, "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" ) && str_ends_with( $bytes, "\x00\x00\x00\x00IEND\xae\x42\x60\x82" ) => IMAGETYPE_PNG,
+			str_starts_with( $bytes, "\xff\xd8\xff" ) && str_ends_with( $bytes, "\xff\xd9" ) => IMAGETYPE_JPEG,
+			str_starts_with( $bytes, 'RIFF' ) && substr( $bytes, 8, 7 ) === 'WEBPVP8' && unpack( 'V', $bytes, 4 )[1] === $length - 8 => IMAGETYPE_WEBP,
+			default => null,
+		};
+		if ( null === $type ) {
+			return null;
+		}
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A malformed image header is a failed render.
+		$info = @getimagesizefromstring( $bytes );
+		return ( $info[2] ?? null ) === $type && $info[0] > 0 && $info[1] > 0 ? image_type_to_mime_type( $type ) : null;
 	}
 
 	/**
@@ -124,16 +142,31 @@ final class Images {
 	 */
 	private static function provider( string $page, string $image, string $revision ): array {
 		$provider = apply_filters( 'sp_image_provider', null, $page, $image );
-		if ( null !== $provider && ( ! is_array( $provider ) || ! is_callable( $provider['render'] ?? null ) ) ) {
-			throw new \UnexpectedValueException( 'Invalid image provider' );
+		if ( null !== $provider ) {
+			if ( ! is_array( $provider ) || array_key_exists( 'bytes', $provider ) === array_key_exists( 'render', $provider ) ) {
+				throw new \UnexpectedValueException( 'Supply either image bytes or a renderer' );
+			}
+			if ( array_key_exists( 'bytes', $provider ) ) {
+				$bytes = $provider['bytes'];
+				if ( null === self::media_type( $bytes ) ) {
+					throw new \UnexpectedValueException( 'Invalid image bytes' );
+				}
+				// Prebuilt bytes are data, never a path or callable. A replacement must evict the previous artifact.
+				$provider['render'] = static fn () => $bytes;
+			} elseif ( ! is_callable( $provider['render'] ) ) {
+				throw new \UnexpectedValueException( 'Invalid image renderer' );
+			}
 		}
 		$version = $provider['revision'] ?? '';
 		if ( ! is_string( $version ) ) {
 			throw new \UnexpectedValueException( 'Invalid image revision' );
 		}
+		if ( isset( $provider['bytes'] ) ) {
+			$version = hash( 'sha256', $provider['bytes'] ) . ':' . $version;
+		}
 		$ttl = $provider['ttl'] ?? ( null === $provider || '' !== $version ? DAY_IN_SECONDS : 0 );
 		$ttl = is_int( $ttl ) && '' !== $revision ? min( $ttl, DAY_IN_SECONDS ) : 0;
-		$key = hash( 'sha256', json_encode( array( 'image-v1', home_url( '/' ), $image, $revision, null === $provider, $version, $ttl ), JSON_THROW_ON_ERROR ) );
+		$key = hash( 'sha256', json_encode( array( 'image-v2', home_url( '/' ), $image, $revision, null === $provider, isset( $provider['bytes'] ), $version, $ttl ), JSON_THROW_ON_ERROR ) );
 		return array( $provider['render'] ?? null, $key, $ttl );
 	}
 
@@ -151,25 +184,25 @@ final class Images {
 					Halt::notFound();
 				}
 				if ( null !== $render ) {
-					$png = $render( $page, $image );
+					$result = $render( $page, $image );
 				} else {
 					$spec = $template();
 					if ( null === $spec ) {
 						Halt::notFound();
 					}
-					$png = ImageRenderer::render( $spec );
+					$result = ImageRenderer::render( $spec );
 				}
 				if ( ! self::allowed( $image, $page, $allowed ) ) {
 					Halt::notFound();
 				}
-				return self::png( $png ) && self::provider( $page, $image, $revision )[1] === $key ? $png : null;
+				return null !== self::media_type( $result ) && self::provider( $page, $image, $revision )[1] === $key ? $result : null;
 			}
 		);
 		// The host can revoke access while this request waits behind another renderer.
 		if ( ! self::allowed( $image, $page, $allowed ) ) {
 			Halt::notFound();
 		}
-		return self::png( $bytes ) ? $bytes : null;
+		return $bytes;
 	}
 
 	/**
@@ -191,12 +224,13 @@ final class Images {
 		}
 		Cache::send( Cache::PRIVATE );
 		header( 'X-Content-Type-Options: nosniff' );
-		if ( null === $bytes ) {
+		$type = self::media_type( $bytes );
+		if ( null === $type ) {
 			status_header( $status );
 			exit;
 		}
 		$etag = Validator::bytes( $bytes );
-		header( 'Content-Type: image/png' );
+		header( 'Content-Type: ' . $type );
 		header( 'ETag: ' . $etag );
 		if ( Validator::matches( $etag ) ) {
 			status_header( 304 );

@@ -895,12 +895,23 @@ add_filter( 'sp_image_provider', static function ( $provider, $page ) {
 ```
 
 Keep the filter cheap. SpacePress checks it on every request and calls `render`
-only when it needs fresh PNG bytes. Change `revision` when the renderer or its
+only when it needs fresh bytes. Change `revision` when the renderer or its
 external inputs change. For time-sensitive data, supply a positive `ttl` in
 seconds. SpacePress caps reuse at a day. Omitting both settings or setting
 `ttl` to zero renders on every request. A provider must produce the same public
-card for every visitor. For complete control over delivery and caching, point
-`ogImage` at your own route instead.
+card for every visitor.
+
+For a prebuilt image already in memory, return `array( 'bytes' => $cover )`
+instead of a `render` callback. SpacePress hashes the bytes, so replacing them
+changes the cache key even without a revision. It never interprets the bytes as
+a file name or fetches a URL. Use a revision and a lazy callback when loading
+the image is expensive.
+
+Both provider forms and the `sp_render_image` filter accept a PNG, JPEG or WebP
+up to 4 MiB. SpacePress determines the response type from the bytes and exports
+the original image with the matching file extension. With either filter installed,
+page metadata omits the native renderer's size and format hints. For complete
+control over delivery and caching, point `ogImage` at your own route instead.
 
 ### `style`
 

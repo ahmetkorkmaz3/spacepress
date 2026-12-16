@@ -34,7 +34,11 @@ $fetch = static function ( string $path, bool $offline = false ) use ( $wp ): ar
 	return array( curl_getinfo( $request, CURLINFO_RESPONSE_CODE ), $body );
 };
 $image = '/__sp/og/notes/hello/image';
-check( 'inherited card URL includes the home subdirectory', str_contains( $fetch( '/notes/hello/' )[1], $wp->url() . $image ) );
+$head = $fetch( '/notes/hello/' )[1];
+check( 'inherited card URL includes the home subdirectory', str_contains( $head, $wp->url() . $image ) );
+check( 'native renderer has known image type', str_contains( $head, 'property="og:image:type" content="image/png"' ) );
+$filtered = $fetch( '/notes/filtered/', true )[1];
+check( 'unknown renderer metadata keeps only the address', str_contains( $filtered, $wp->url() . '/__sp/og/notes/filtered/image' ) && ! str_contains( $filtered, 'property="og:image:' ) );
 $custom = '/cards/custom/image';
 check( 'custom image URL in metadata', str_contains( $fetch( '/news/custom/' )[1], $wp->url() . $custom ) );
 check( 'custom image wins over a public file', str_starts_with( $fetch( $custom )[1], "\x89PNG\r\n\x1a\n" ) );
