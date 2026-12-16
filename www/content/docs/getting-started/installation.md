@@ -92,7 +92,7 @@ Run `npm run status` in the project directory to check the site. Run `npm run st
 <File name=".mcp.json" />
 </FileTree>
 
-- `spacepress.config.ts` defines a synced `notes` collection. The 1.0.1 starter stores the site name in the `site` global.
+- `spacepress.config.ts` defines a synced `notes` collection and the site title in `meta.title`.
 - `sp/server.ts` exports the [`greet` mutation](/docs/core/actions-jobs-routes#server-functions). The [home page form](/docs/core/pages-and-islands#forms-that-post-to-an-action) submits to it.
 - `sp/app/notes/[slug]/page.tsx` renders one note. `sp/app/account/page.tsx` requires a signed-in visitor.
 - `content/notes/` holds the [Markdown files that sync with WordPress](/docs/integrations/markdown-sync).
@@ -105,14 +105,15 @@ Start from a clean branch. In a project created with npm, update the local CLI a
 ```bash
 npm install --save-dev spacepress@latest
 npm ls spacepress
+npx spacepress generate
 npx spacepress init
 npx spacepress check
 npx spacepress build
 ```
 
-Compare the installed version with the [release notes](/changelog). In 1.0.1, `build` also writes the editor types and typed client. Review the package lock, agent instructions, [migration files and plugin locks](/docs/getting-started/project-structure#what-to-commit) before committing. A build writes files locally. It leaves the running site unchanged.
+Compare the installed version with the [release notes](/changelog). If your CLI has no `generate` command, check which version npm installed. Review the package lock, agent instructions, [migration files and plugin locks](/docs/getting-started/project-structure#what-to-commit) before committing. A build writes files locally. It leaves the running site unchanged.
 
-- When moving public defaults to [`meta`](/docs/core/schema-and-storage#site-settings), update any layout that reads the old settings record before removing it.
+- Move public site identity from a legacy global into [`meta`](/docs/core/schema-and-storage#site-settings).
 - Check for [missing related records](/docs/integrations/astro-and-clients#filtered-relations) before using their fields in a browser client.
 - If editors changed a page in WordPress, [review those edits](/docs/integrations/markdown-sync#pull-page-edits) before publishing.
 

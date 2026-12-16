@@ -10,17 +10,7 @@ Components, imports, loops, and conditionals execute once at build time and seri
 
 ## Installation
 
-For `spacepress-blocks content`, download `spacepress-blocks-0.1.0.tgz` from the [SpacePress 1.0.1 release](https://github.com/spacefast/spacepress/releases/tag/v1.0.1).
-
-For the unreleased `editable` and `import` commands, build a fresh archive in a checkout of `main` with pnpm and npm. Run these commands from the repository root.
-
-```bash
-cd packages/blocks
-pnpm install --frozen-lockfile
-npm pack
-```
-
-Copy the chosen archive into your project and run the following there.
+Download the Blocks archive from the [SpacePress release](https://github.com/spacefast/spacepress/releases) that matches your CLI. Releases can reuse the same filename. Save the archive in your project and substitute its filename below if the adapter version differs.
 
 ```bash
 npm install ./spacepress-blocks-0.1.0.tgz @wordpress/blocks @wordpress/block-library @wordpress/element

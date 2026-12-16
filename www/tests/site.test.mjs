@@ -145,21 +145,13 @@ test("search, navigation and Markdown cover the same published reference pages",
   await page.locator('.sp-search-results a[href="/docs/core/actions-jobs-routes/"]').waitFor();
 });
 
-test("the 1.0.1 starter and build instructions use the released CLI", async () => {
-  const version = await releaseVersion();
+test("Quick Start shows the matching starter command and form handler", async () => {
   const response = await fetch(base + "/md/quick-start.md");
   assert.equal(response.status, 200);
   const quickStart = await response.text();
-  assert.ok(quickStart.includes(`npm create spacepress@${version} my-app`));
-  if (version !== "1.0.1") return;
-  assert.ok(quickStart.includes(readFileSync(new URL("../lib/starter-1.0.1.ts.txt", import.meta.url), "utf8").trim()));
-  for (const path of ["/md/docs/getting-started/installation.md", "/md/docs/operations/cli-and-deploy.md", "/rules.md"]) {
-    const response = await fetch(base + path);
-    assert.equal(response.status, 200, path);
-    const instructions = await response.text();
-    assert.match(instructions, /npx spacepress build\b/, path);
-    assert.doesNotMatch(instructions, /npx spacepress generate\b/, path);
-  }
+  const starter = new URL("../../packages/create-spacepress/template/sp/server.ts", import.meta.url);
+  assert.ok(quickStart.includes(`npm create spacepress@${await releaseVersion()} my-app`));
+  assert.ok(quickStart.includes(readFileSync(starter, "utf8").trim()));
 });
 
 test("the changelog matches its Markdown export and links to published documentation", async (t) => {
@@ -172,7 +164,6 @@ test("the changelog matches its Markdown export and links to published documenta
   const headings = await releases.locator("h2").allTextContents();
   assert.deepEqual(headings, [...markdown.matchAll(/^## (.+)$/gm)].map((match) => match[1]));
   assert.ok(headings.includes("1.0.1"));
-  if (await releaseVersion() === "1.0.1") assert.equal(headings[0], "Unreleased");
   const changes = await releases.locator("dd").allTextContents();
   assert.deepEqual(changes, [...markdown.matchAll(/^### .+\n\n(.+)$/gm)].map((match) => match[1].replaceAll("`", "")));
   const docs = await releases.locator("dt a").evaluateAll((links) =>

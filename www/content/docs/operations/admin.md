@@ -31,14 +31,13 @@ If you have delete permission, you can select several rows on the current page a
 
 Use Node.js 22 or later. Run the importer on trusted source. Choose a new directory for a complete site, or an unused route for an article in an existing project.
 
-The [1.0.1 release](https://github.com/spacefast/spacepress/releases/tag/v1.0.1) includes a Blocks archive that converts TSX to Gutenberg markup. Download `spacepress-blocks-0.1.0.tgz` into your project. For a component in `Report.tsx`, run the following.
+Download the blocks archive from the [GitHub release](https://github.com/spacefast/spacepress/releases) that matches your CLI. Use the archive from that release even if an older release has the same filename. Save it in the directory where you will run the importer, then install it locally.
 
 ```bash
 npm install --save-dev ./spacepress-blocks-0.1.0.tgz
-npx spacepress-blocks content Report.tsx
 ```
 
-The `editable` and `import` commands below require the unreleased importer on `main`. To try them, [build the Blocks archive from source](https://github.com/spacefast/spacepress/tree/main/packages/blocks#installation) and install that archive in your project. Both archives use the same filename.
+If the archive has a different version, substitute its filename. The commands below use the installed `spacepress-blocks` executable.
 
 ### Start a new project from HTML or React
 

@@ -145,7 +145,7 @@ Choose imports for the environment that runs the code.
 | `"spacepress"` | Build time (schema and config) | `defineConfig`, `definePlugin`, `collection`, `table`, `taxonomy`, `extend`, `files`, `f` field builders, `query`, `mutation`, `job`, `cron`, `env`, shared types |
 | `"spacepress/server"` | Server (PHP) | `db` for standalone server components and helpers, `HttpError` |
 | `"spacepress/server/wp"` | Server (PHP) | `wp` (`wp.action`, `wp.filter`), `abilities`, WordPress core functions, `WP_Post` / `WP_User` / `WP_Query` |
-| `"spacepress/app"` | Pages and layouts, plus `Link` in React on `main` | `Link`, `CollectionLoop` (on `main`), `FileList`, `Content`, `Html`, `Image`, `Live`, `Comments`, `Pagination`, `Search`, `LoginForm`, `headings`, `apiReference`, `useFormState`, `notFound`, `redirect`, and the `PageProps` / `LayoutProps` / `RouteRequest` types |
+| `"spacepress/app"` | Pages and layouts, plus `Link` in React | `Link`, `CollectionLoop`, `FileList`, `Content`, `Html`, `Image`, `Live`, `Comments`, `Pagination`, `Search`, `LoginForm`, `headings`, `apiReference`, `useFormState`, `notFound`, `redirect`, and the `PageProps` / `LayoutProps` / `RouteRequest` types |
 | `"spacepress/commerce"`, `"spacepress/admin"`, `"spacepress/danger"` | Build time | Commerce builders (`store`), admin builders (`adminScreen`), and destructive-migration opt-in (`destructiveMigrations`) |
 | `"react"` | `"use client"` islands | `useState`, `useEffect`, `useRef`, compiled to the WordPress Interactivity API |
 | `"spacepress/react"` | `"use client"` islands and external React apps | `useLive`, `useMutation`, `useMount`, `useEvent`, `sharedState`, `uploadFile` |
@@ -154,13 +154,13 @@ Choose imports for the environment that runs the code.
 
 See [typed clients and React hooks](/docs/integrations/astro-and-clients) for external frontends. Configure [site styles](/docs/core/pages-and-islands#site-identity-and-style) with `defineConfig({ style })`.
 
-Keep `"spacepress/server"`, `"spacepress/server/*"` and server page helpers out of client components and their shared helpers. Use `import type` for type-only dependencies. On `main`, a named [`Link` import from `"spacepress/app"`](/docs/core/pages-and-islands#navigate-with-link) also works in a React island. For a source deployment, [bundle the island before uploading](/docs/core/pages-and-islands#publish-a-react-island-from-source).
+Keep `"spacepress/server"`, `"spacepress/server/*"` and server page helpers out of client components and their shared helpers. Use `import type` for type-only dependencies. A named [`Link` import from `"spacepress/app"`](/docs/core/pages-and-islands#navigate-with-link) also works in a React island. For a source deployment, [bundle the island before uploading](/docs/core/pages-and-islands#publish-a-react-island-from-source).
 
 Pages and layouts receive a visitor-scoped `db` in their props. Queries and mutations receive `db` in their first handler argument. Use `db.<kind>` for visitor access and `db.system.<kind>` for an explicit trusted operation. Hierarchical kinds expose `nav()` and `pager()` on the same handle.
 
 ## What to commit
 
-After cloning, run `npx spacepress build` to recreate types, API references, the typed client, OpenAPI and theme CSS. Review any changes to migrations and locks.
+After cloning, run `npx spacepress generate` to recreate the types, API references, typed client, OpenAPI document and theme CSS locally. This leaves migrations and locks unchanged. Both `spacepress build` and `spacepress dev` also generate these files.
 
 Commit your source files. Under `sp/_generated/`, keep the following inputs in Git.
 
@@ -169,7 +169,7 @@ Commit your source files. Under `sp/_generated/`, keep the following inputs in G
 - `sp/_generated/plugins.lock.json`: the capabilities granted to `use` plugin packages, including the islands they ship.
 - `sp/_generated/abilities.json` and `sp/_generated/runtime-schema.json`, when you pull Abilities or runtime schema versions.
 
-The 1.0.1 starter tracks generated files by default. Keep `sp/dist/` and local WordPress state under `.sp/` out of Git. If your team rebuilds generated files after cloning, use these `.gitignore` rules and review any tracked outputs before untracking them. Adjust `sp/` if you configured a different app directory.
+The starter ignores local compiler output, `sp/dist/` and local WordPress state under `.sp/`. For an existing app, add these rules to `.gitignore` and untrack any previously committed local outputs. Adjust `sp/` if you configured a different app directory.
 
 ```gitignore
 sp/_generated/*

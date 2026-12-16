@@ -22,7 +22,7 @@ export default function HandbookPage() {
             <PageActions mdPath="/md/handbook.md" title="The SpacePress Handbook" />
           </div>
           <p>
-            Follow a magazine article from Markdown to WordPress. The examples run on the compiler from <code>main</code>. For the npm release, start with the <a href="/quick-start">Quick Start</a>.
+            Follow a magazine article from Markdown to WordPress. Edit the examples to see how a reader’s click updates a SQL table.
           </p>
         </div>
       </section>

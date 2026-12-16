@@ -423,7 +423,7 @@ export function HomeExamples() {
             <div>
               <h2 id="server-form-title">Pages work without JavaScript.</h2>
               <p>
-                Server TSX renders HTML in PHP. A form posts to a mutation with <code>&lt;form action&gt;</code> and returns validation errors or a confirmation. These examples use the <code>input</code> option from <code>main</code>. For 1.0.1, <Link href="/docs/core/actions-jobs-routes#server-functions">type the handler parameter</Link>.
+                Server TSX renders HTML in PHP. A form posts to a mutation with <code>&lt;form action&gt;</code> and returns validation errors or a confirmation. Add <code>"use interactive"</code> or <code>"use client"</code> where you need browser code.
               </p>
             </div>
             <img src={camp} alt="" className="home-camp" loading="lazy" decoding="async" />

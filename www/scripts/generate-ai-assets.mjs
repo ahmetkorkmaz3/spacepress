@@ -76,11 +76,8 @@ const HANDBOOK_SECTIONS = [
 ];
 
 export async function generateAiAssets() {
-  const version = await releaseVersion();
-  const scaffold = `npm create spacepress@${version}`;
-  // The working template already uses the unreleased mutation input option.
-  const handler = version === "1.0.1" ? "lib/starter-1.0.1.ts.txt" : "../packages/create-spacepress/template/sp/server.ts";
-  const starterMutation = readFileSync(join(site, handler), "utf8").trim();
+  const scaffold = `npm create spacepress@${await releaseVersion()}`;
+  const starterMutation = readFileSync(join(site, "../packages/create-spacepress/template/sp/server.ts"), "utf8").trim();
   const scaffoldCommand = `${scaffold} my-app`;
   const docsDir = join(site, "content", "docs");
   const postsDir = join(site, "content", "posts");
@@ -277,8 +274,8 @@ export async function generateAiAssets() {
     "- Import `defineConfig`, `collection`, `table`, `f`, `query`, `mutation` and `job` from `spacepress`. Export definitions from the config or app directory.",
     "- Store editorial content in a collection. Use `extend(\"posts\", {})` for native posts and `table()` for relational rows.",
     "- Use queries for reads, mutations for writes and `myJob.enqueue(input)` for background work. Query and mutation handlers take context first and input second.",
-    "- Infer stored rows with `InferSelectModel<typeof tasks>`. Use `InferInsertModel<typeof tasks>` for creates.",
-    "- In 1.0.1, type the second handler parameter and validate its values in the handler. Only use the `input` option and `f.input` or `f.infer` with a compiler that supports field-based inputs. Set action access separately.",
+    "- Infer stored rows with `KindRow<\"tasks\">` or `InferSelectModel<typeof tasks>`. Use `InferInsertModel<typeof tasks>` for creates.",
+    "- Choose the fields a caller may set with `input: { title: tasks.title }`. Share plain objects of fields. Use `f.input<typeof shape>` for caller input and `f.infer<typeof shape>` for validated values. Set action access separately.",
     "",
     "## Permissions",
     "",
@@ -294,7 +291,7 @@ export async function generateAiAssets() {
     "",
     "## Schema changes",
     "",
-    "- Run `npx spacepress check` and `npx spacepress build`. The build refreshes editor types and the client. Review the SQL before applying it. Keep migrations, plugin locks and pulled schema or ability files in Git. Keep `sp/dist/` and `.sp/` local.",
+    "- Run `npx spacepress check` and `npx spacepress build`. Review the SQL before applying it. Under `sp/_generated/`, commit only migrations, plugin locks and pulled schema or ability files. Use `npx spacepress generate` after cloning. Keep `sp/dist/` and `.sp/` local.",
     "- Preserve existing migrations. To rename a field, keep the old SQL name with `.column()` and accept the old API name with `.alias()`.",
     "",
     `[Migration examples](${SITE_URL}/md/docs/reference/storage-migrations-revisions.md) | [Access rules](${SITE_URL}/md/docs/core/queries-and-access.md)`,

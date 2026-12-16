@@ -14,7 +14,7 @@ Run the project's CLI with `npx spacepress` from the directory that contains `sp
 |---|---|
 | `spacepress dev` / `dev stop` / `dev status` | Start local WordPress and rebuild on save. Use `dev --detach` to run in the background. Check the URL with `dev status --json`. Stopping the site preserves its data. |
 | `spacepress check [--json] [--frozen] [--fix]` | Compile and type-check in memory. Use `--json` for diagnostics, lint warnings, and route plans. Run `--fix` separately to apply supported lint fixes. |
-| `spacepress generate [dir] [--quiet] [--frozen]` | **Unreleased on `main`.** Recreate types, API references, the typed client, OpenAPI and theme CSS without writing migrations, locks or plugins. |
+| `spacepress generate [dir] [--quiet] [--frozen]` | Recreate editor types, API references, the typed client, OpenAPI and theme CSS. Leaves migrations, locks and WordPress plugins untouched. |
 | `spacepress build [--frozen] [--quiet] [--out dir]` | Write the WordPress plugins to `sp/dist/wp-content/plugins/`, plus migrations, types, `api`, the typed client and OpenAPI. `--frozen` fails when a lock would change. |
 | `spacepress frontend` | Bundle [browser entries and stylesheets](/docs/core/pages-and-islands#react-islands-with-npm-packages) into `public/` with Vite. Build, dev, push, and export run this step automatically. |
 | `spacepress export [--site <url>] [--subset-fonts]` | Write [static pages](/docs/core/pages-and-islands#static-export) to `sp/dist/static/` (`output: "static"`). |
@@ -35,12 +35,13 @@ Use the project's lockfile to install the same CLI as the rest of the team. In a
 
 ```bash
 npm ci
+npx spacepress generate --frozen
 npx spacepress check --frozen
 npx spacepress build --frozen --quiet
 npx spacepress doctor
 ```
 
-In 1.0.1, `build` writes both the editor files and the WordPress plugins. If a lock is out of date, run a normal build locally, review the [files to commit](/docs/getting-started/project-structure#what-to-commit) and retry CI with the reviewed changes. For a host that compiles uploaded source, [prepare browser assets](/docs/core/pages-and-islands#publish-a-react-island-from-source) before packaging.
+Use `generate` when you only need the files for your editor or a typed client. Use `build` for a deployable WordPress tree. If a lock is out of date, run a normal build locally, review the [files to commit](/docs/getting-started/project-structure#what-to-commit) and retry CI with the reviewed changes. For a host that compiles uploaded source, [prepare browser assets](/docs/core/pages-and-islands#publish-a-react-island-from-source) before packaging.
 
 ## Preview a deployment
 

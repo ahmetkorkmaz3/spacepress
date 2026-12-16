@@ -36,7 +36,7 @@ export default function Invitation({ name, url }: { name: string; url: string })
 
 ## Transactional sending
 
-Import the template in a [mutation](/docs/core/actions-jobs-routes#server-functions). The `input` option below requires `main`. On 1.0.1, type the second parameter and validate the address and URL in the handler. The handler gets `mail` from its context. Use `mail.render` for the HTML and plain text versions, then queue them with `mail.send`.
+Import the template in a [mutation](/docs/core/actions-jobs-routes#server-functions). The handler gets `mail` from its context. Use `mail.render` for the HTML and plain text versions, then queue them with `mail.send`.
 
 ```ts
 // sp/server.ts

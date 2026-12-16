@@ -9,7 +9,7 @@ Use a **SpacePress** (`spacepress.dev`) WordPress backend as the content source 
 
 ## Installation
 
-Download `spacepress-astro-0.1.0.tgz` from the [SpacePress 1.0.1 release](https://github.com/spacefast/spacepress/releases/tag/v1.0.1) into your Astro project.
+Download `spacepress-astro-0.1.0.tgz` from the [SpacePress release](https://github.com/spacefast/spacepress/releases) that matches your CLI into your Astro project. Use the filename from that release if the adapter version differs.
 
 ```bash
 npm install ./spacepress-astro-0.1.0.tgz
