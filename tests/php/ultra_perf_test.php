@@ -237,6 +237,51 @@ check( 'purged /about/index.html removed', ! is_file( $mirror_tmp . '/v/build-00
 check( 'purged /about/index.html.gz removed', ! is_file( $mirror_tmp . '/v/build-001/about/index.html.gz' ) );
 check( 'unpurged root index.html remains', is_file( $mirror_tmp . '/v/build-001/index.html' ) );
 
+// A prebuilt page shares one inode with Nginx. Each render replaces that inode by rename.
+$source = $mirror_tmp . '/prebuilt.html';
+$public = $mirror_tmp . '/c/about/index.html';
+$publish = static fn ( string $html ): bool => NginxStatic::writePage( $dummy_plugin, 'build-001', '/about', $html, $source );
+file_put_contents( $source, $big_html );
+eq( 'link a prebuilt page', $publish( $big_html ), true );
+eq( 'linked HTML is a regular file', is_link( $public ), false );
+eq( 'public and private pages share bytes', fileinode( $public ), fileinode( $source ) );
+eq( 'gzip is derived from the published HTML', gzdecode( file_get_contents( "$public.gz" ) ), $big_html );
+eq( 'replaying the same inode succeeds', $publish( $big_html ), true );
+clearstatcache();
+eq( 'replay leaves exactly two directory entries', stat( $source )['nlink'], 2 );
+$replacement = str_replace( 'About', 'Today', $big_html );
+file_put_contents( "$source.next", $replacement );
+rename( "$source.next", $source );
+eq( 'private replacement leaves the old public response intact', file_get_contents( $public ), $big_html );
+eq( 'a superseded writer cannot publish another render before it is ready', $publish( $big_html ), false );
+eq( 'superseded HTML is withdrawn', is_file( $public ), false );
+eq( 'superseded gzip is withdrawn', is_file( "$public.gz" ), false );
+eq( 'publish the replacement inode', $publish( $replacement ), true );
+eq( 'an older writer cannot publish another render', $publish( $big_html ), false );
+eq( 'new HTML survives an older writer', file_get_contents( $public ), $replacement );
+eq( 'new gzip survives an older writer', gzdecode( file_get_contents( "$public.gz" ) ), $replacement );
+$gate = static fn ( bool $allow, string $path ): bool => $allow && '/about' !== $path;
+add_filter( 'sp_prebuilt_serve', $gate, 10, 2 );
+eq( 'a gated path cannot publish even with a public homepage', $publish( $replacement ), false );
+eq( 'a path veto withdraws its HTML', is_file( $public ), false );
+eq( 'a path veto withdraws its compressed HTML', is_file( "$public.gz" ), false );
+eq( 'the private prebuild survives', file_get_contents( $source ), $replacement );
+remove_filter( 'sp_prebuilt_serve', $gate );
+eq( 'the public path can be published again', $publish( $replacement ), true );
+unlink( $source );
+symlink( $mirror_tmp . '/v/build-001/index.html', $source );
+eq( 'symlinked prebuild fails closed', $publish( $big_html ), false );
+eq( 'link failure withdraws old HTML', is_file( $public ), false );
+eq( 'link failure withdraws old gzip', is_file( "$public.gz" ), false );
+unlink( $source );
+
+$root_gate = static fn ( bool $allow, string $path ): bool => $allow && '/' !== $path;
+add_filter( 'sp_prebuilt_serve', $root_gate, 10, 2 );
+eq( 'the homepage gate refuses a new root page', NginxStatic::writePage( $dummy_plugin, 'build-001', '/', $big_html ), false );
+eq( 'a homepage veto withdraws its HTML', is_file( $mirror_tmp . '/c/index.html' ), false );
+eq( 'a homepage veto withdraws its gzip', is_file( $mirror_tmp . '/c/index.html.gz' ), false );
+remove_filter( 'sp_prebuilt_serve', $root_gate );
+
 // Whole-site purge /* triggers atomic revoke()
 NginxStatic::purgePaths( array( '/*' ) );
 eq( '/* purge unlinks c symlink (kill-switch)', is_link( $mirror_tmp . '/c' ), false );
@@ -351,6 +396,8 @@ check( 'pruneBuild removes unlisted /shrink/index.html', ! is_file( $mirror_tmp 
 $fence_before = NginxStatic::fenceToken();
 eq( 'writePage writes fenced build-003', NginxStatic::writePage( $dummy_plugin, 'build-003', '/', $big_html ), true );
 eq( 'revoke() succeeds and bumps fence token', NginxStatic::revoke(), true );
+eq( 'a revoked batch cannot write another public page', NginxStatic::writePage( $dummy_plugin, 'build-003', '/late', $big_html, null, $fence_before ), false );
+eq( 'a revoked page has no public file', is_file( $mirror_tmp . '/v/build-003/late/index.html' ), false );
 check( 'fenceToken incremented by revoke()', NginxStatic::fenceToken() > $fence_before );
 eq( 'activateBuild refuses stale fence token after concurrent revoke()', NginxStatic::activateBuild( 'build-003', $fence_before, $dummy_plugin ), false );
 eq( 'uploads/c stays unlinked after blocked stale activation', NginxStatic::hasActiveMirror(), false );

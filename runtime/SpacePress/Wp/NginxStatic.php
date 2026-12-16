@@ -83,6 +83,14 @@ final class NginxStatic {
 
 	/** Whether this site is eligible to expose public static files via the Nginx uploads mirror. */
 	public static function allowsPublicMirror( ?Plugin $plugin = null ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		return self::mirrorEnabled( $plugin ) && self::allowsPath( '/' );
+	}
+
+	private static function allowsPath( string $path ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		return ! function_exists( 'apply_filters' ) || apply_filters( 'sp_prebuilt_serve', true, $path );
+	}
+
+	private static function mirrorEnabled( ?Plugin $plugin ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
 		$env_raw     = getenv( 'SP_NGINX_STATIC_MIRROR' );
 		$env_enabled = ( defined( 'SP_NGINX_STATIC_MIRROR' ) && SP_NGINX_STATIC_MIRROR )
 			|| in_array( strtolower( is_string( $env_raw ) ? $env_raw : '' ), array( '1', 'true', 'yes' ), true );
@@ -104,14 +112,7 @@ final class NginxStatic {
 		}
 		$privacy_env = getenv( 'AT_PRIVACY_MODEL' );
 		$privacy     = defined( 'AT_PRIVACY_MODEL' ) ? strtolower( (string) AT_PRIVACY_MODEL ) : strtolower( is_string( $privacy_env ) ? $privacy_env : '' );
-		if ( '' !== $privacy && 'public' !== $privacy ) {
-			return false;
-		}
-		// Honor site-gating / membership plugins that veto prebuilt static serving via `sp_prebuilt_serve`.
-		if ( function_exists( 'has_filter' ) && has_filter( 'sp_prebuilt_serve' ) !== false && ! apply_filters( 'sp_prebuilt_serve', true, '/' ) ) {
-			return false;
-		}
-		return true;
+		return '' === $privacy || 'public' === $privacy;
 	}
 
 	/**
@@ -238,19 +239,21 @@ final class NginxStatic {
 	}
 
 	/**
-	 * Mirror a single public static HTML page into `<mirrorRoot>/v/<build>/<path>/index.html`
-	 * (plus `.html.gz` for Nginx `gzip_static on`), using atomic temp-file + `rename(2)`.
+	 * Mirror a single public static HTML page into `<mirrorRoot>/v/<build>/<path>/index.html`.
+	 * Link the private prebuild when available. The four-argument API also accepts standalone HTML.
 	 */
-	public static function writePage( Plugin $plugin, string $build, string $urlPath, string $html ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
-		if ( ! self::allowsPublicMirror( $plugin ) || ! self::isPublicInDatabase() || ! self::isValidBuildId( $build ) ) {
+	public static function writePage( Plugin $plugin, string $build, string $urlPath, string $html, ?string $prebuilt = null, ?int $expected_fence = null ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
+		if ( ! self::mirrorEnabled( $plugin ) || ! self::isValidBuildId( $build ) ) {
 			return false;
 		}
 		$root = self::mirrorRoot();
 		if ( null === $root ) {
 			return false;
 		}
-		$v_root = $root . '/v';
-		if ( ! self::ensureOwnedDir( $v_root ) ) {
+		// Apply the same URL gate as Prebuilt::serve(), including the site-wide root veto.
+		$allowed = self::allowsPath( '/' ) && ( '/' === $urlPath || self::allowsPath( $urlPath ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
+		$v_root  = $root . '/v';
+		if ( ( ! $allowed && ! is_dir( $v_root ) ) || ! self::ensureOwnedDir( $v_root ) ) {
 			return false;
 		}
 		$v_real = realpath( $v_root );
@@ -264,36 +267,83 @@ final class NginxStatic {
 		}
 		$target = $v_real . '/' . $build . '/' . $rel;
 		$dir    = dirname( $target );
-		if ( ! is_dir( $dir ) && ! @mkdir( $dir, 0755, true ) && ! is_dir( $dir ) ) {
+		if ( ! is_dir( $dir ) && ( ! $allowed || ( ! @mkdir( $dir, 0755, true ) && ! is_dir( $dir ) ) ) ) {
 			return false;
 		}
 		$dir_real = realpath( $dir );
 		if ( false === $dir_real || ! str_starts_with( $dir_real . DIRECTORY_SEPARATOR, $v_real . DIRECTORY_SEPARATOR . $build . DIRECTORY_SEPARATOR ) ) {
 			return false;
 		}
-		$tmp = $dir_real . '/' . basename( $target ) . '.tmp-' . getmypid() . '-' . bin2hex( random_bytes( 4 ) );
-		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Atomic temp-file write + rename fails closed on read-only storage.
-		if ( @file_put_contents( $tmp, $html ) === false || ! @rename( $tmp, $dir_real . '/' . basename( $target ) ) ) {
+		$target = $dir_real . '/index.html';
+		return self::withLock(
+			$v_real,
+			static function () use ( $v_real, $expected_fence, $prebuilt, $target, $html, $allowed ): bool {
+				if ( ( null !== $expected_fence && self::readFence( $v_real ) !== $expected_fence ) || ! self::isPublicInDatabase() ) {
+					return false;
+				}
+				if ( ! $allowed ) {
+					@unlink( $target . '.gz' );
+					@unlink( $target );
+					return false;
+				}
+				return self::publishPage( $target, $html, $prebuilt );
+			}
+		);
+	}
+
+	/** Publish both representations under the same lock as activation and revocation. */
+	private static function publishPage( string $target, string $html, ?string $prebuilt ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		$tmp = $target . '.tmp-' . bin2hex( random_bytes( 16 ) );
+		if ( null !== $prebuilt ) {
+			// Pin and verify the inode in private storage. A competing render may already have
+			// replaced our path. Never expose its bytes or overwrite its matching gzip with ours.
+			clearstatcache( true, $prebuilt );
+			$pin = $prebuilt . '.tmp-' . bin2hex( random_bytes( 16 ) );
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Invalidation can remove the file at any time.
+			$ready = function_exists( 'link' ) && ! is_link( $prebuilt ) && is_file( $prebuilt ) && @link( $prebuilt, $pin );
+			if ( $ready ) {
+				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A concurrent purge may remove the pin.
+				$verified = ! is_link( $pin ) && is_file( $pin ) && hash( 'sha256', $html ) === @hash_file( 'sha256', $pin );
+				if ( ! $verified && ! is_link( $pin ) && is_file( $pin ) && ! is_link( $target ) && is_file( $target ) ) {
+					$source = stat( $pin );
+					$live   = stat( $target );
+					if ( $source && $live && $source['dev'] === $live['dev'] && $source['ino'] === $live['ino'] ) {
+						@unlink( $pin );
+						return false;
+					}
+				}
+				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Cross-device links leave serving to WordPress.
+				$ready = $verified && @link( $pin, $tmp );
+				@unlink( $pin );
+			}
+		} else {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Storage can be read-only.
+			$ready = @file_put_contents( $tmp, $html ) === strlen( $html );
+		}
+		$gz_target = $target . '.gz';
+		// Remove the old encoding first so a reader can never get it with the new HTML.
+		if ( is_file( $gz_target ) && ! @unlink( $gz_target ) ) {
+			$ready = false;
+		}
+		if ( ! $ready || ! @rename( $tmp, $target ) ) {
 			@unlink( $tmp );
+			@unlink( $target );
 			return false;
 		}
-		$gz_target  = $dir_real . '/' . basename( $target ) . '.gz';
-		$wrote_gzip = false;
+		// POSIX rename is a no-op if both names already refer to the same inode.
+		if ( is_file( $tmp ) ) {
+			@unlink( $tmp );
+		}
 		if ( function_exists( 'gzencode' ) && strlen( $html ) >= 512 ) {
 			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Optional pre-compressed gzip sibling.
 			$gz = @gzencode( $html, 6 );
 			if ( is_string( $gz ) && strlen( $gz ) < strlen( $html ) ) {
-				$tmp_gz = $gz_target . '.tmp-' . getmypid() . '-' . bin2hex( random_bytes( 4 ) );
-				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Optional atomic gzip sibling write.
-				if ( @file_put_contents( $tmp_gz, $gz ) === false || ! @rename( $tmp_gz, $gz_target ) ) {
+				$tmp_gz = $gz_target . '.tmp-' . bin2hex( random_bytes( 16 ) );
+				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Serve plain HTML if compression cannot be stored.
+				if ( @file_put_contents( $tmp_gz, $gz ) !== strlen( $gz ) || ! @rename( $tmp_gz, $gz_target ) ) {
 					@unlink( $tmp_gz );
-				} else {
-					$wrote_gzip = true;
 				}
 			}
-		}
-		if ( ! $wrote_gzip && is_file( $gz_target ) ) {
-			@unlink( $gz_target );
 		}
 		return true;
 	}
@@ -651,15 +701,29 @@ final class NginxStatic {
 		if ( ! is_file( $v_root . '/' . self::OWNERSHIP_MARKER ) ) {
 			return;
 		}
-		$v_real     = realpath( $v_root );
-		$target_dir = realpath( $c );
-		if ( false === $v_real || false === $target_dir || ! is_dir( $target_dir )
-			|| ! str_starts_with( $target_dir . DIRECTORY_SEPARATOR, $v_real . DIRECTORY_SEPARATOR ) ) {
+		$v_real = realpath( $v_root );
+		if ( false === $v_real ) {
 			return;
 		}
 		$base = function_exists( 'home_url' )
 			? rtrim( (string) ( parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '' ), '/' )
 			: '';
+		// Run after any in-flight publication, including its gzip write.
+		self::withLock(
+			$v_real,
+			static function () use ( $v_real, $c, $base, $paths ): void {
+				clearstatcache( true, $c );
+				$target_dir = realpath( $c );
+				if ( false === $target_dir || ! is_dir( $target_dir )
+					|| ! str_starts_with( $target_dir . DIRECTORY_SEPARATOR, $v_real . DIRECTORY_SEPARATOR ) ) {
+					return;
+				}
+				self::removePages( $target_dir, $base, $paths );
+			}
+		);
+	}
+
+	private static function removePages( string $target_dir, string $base, array $paths ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
 		foreach ( $paths as $path ) {
 			if ( ! is_string( $path ) || str_contains( $path, '?' ) ) {
 				continue;
