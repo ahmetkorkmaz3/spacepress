@@ -1589,7 +1589,9 @@ final class Js {
 		if ( $object instanceof JsError ) {
 			if ( 'stack' === $key || ( 'cause' === $key && JsUndefined::Value !== $object->cause ) ) {
 				return true; }
-			return self::prototypeHas( 'Error', $key );
+			return ( 'code' === $key && null !== $object->node_code )
+				|| ( 'errors' === $key && null !== $object->errors )
+				|| self::prototypeHas( 'Error', $key );
 		}
 		if ( $object instanceof RegExp ) {
 			return 'lastIndex' === $key || self::prototypeHas( 'RegExp', $key ); }
@@ -1635,7 +1637,7 @@ final class Js {
 			}
 			if ( '__proto__' === $key && ! $object->nullPrototype && ! array_key_exists( $key, $object->p ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				return true; }
-			unset( $object->p[ $key ] );
+			unset( $object->p[ $key ], $object->hidden[ $key ] );
 			return true;
 		}
 		if ( $object instanceof JsArray ) {
@@ -2288,10 +2290,15 @@ final class Js {
 			}
 			while ( $iter->step() ) {
 				$entry = $iter->value;
-				if ( ! self::is_object_value( $entry ) ) {
-					throw new JsError( 'Iterator value is not an entry object', 'TypeError' ); }
-				$key   = self::dynamicGet( $entry, '0' );
-				$value = self::dynamicGet( $entry, '1' );
+				if ( $entry instanceof JsArray && count( $entry->a ) >= 2 ) {
+					[$key, $value] = $entry->a;
+				} else {
+					if ( ! self::is_object_value( $entry ) ) {
+						throw new JsError( 'Iterator value is not an entry object', 'TypeError' );
+					}
+					$key   = self::dynamicGet( $entry, '0' );
+					$value = self::dynamicGet( $entry, '1' );
+				}
 				if ( ! $out instanceof JsObject ) {
 					$out->set( $key, $value );
 					continue;

@@ -512,17 +512,15 @@ trait JsDynamic {
 			$target->class->defineSymbol( $key, $value, $flag( 'enumerable' ), $flag( 'writable' ), $flag( 'configurable' ) );
 			return $target;
 		}
-		if ( ! $target instanceof JsObject ) {
-			throw new JsError( 'Object.defineProperty is only supported on plain objects', 'TypeError' ); }
-		if ( $target->is_frozen() ) {
+		if ( ( $target instanceof JsArray && $target->frozen ) || ( $target instanceof JsObject && $target->is_frozen() ) ) {
 			$key        = $key instanceof JsSymbol ? $key : self::key( $key );
-			$enumerable = $key instanceof JsSymbol
-				? ( $target->symbols[ spl_object_id( $key ) ][2] ?? null )
-				: match ( true ) {
-					array_key_exists( $key, $target->p ) => true,
-					array_key_exists( $key, $target->hidden ) => false,
-					default => null,
-				};
+			$enumerable = match ( true ) {
+				$key instanceof JsSymbol => $target->symbols[ spl_object_id( $key ) ][2] ?? null,
+				$target instanceof JsArray && 'length' === $key => false,
+				self::hasOwn( $target, $key ) => true,
+				$target instanceof JsObject && array_key_exists( $key, $target->hidden ) => false,
+				default => null,
+			};
 			if ( null === $enumerable || $flag( 'writable' ) || $flag( 'configurable' ) || ( array_key_exists( 'enumerable', $descriptor->p ) && $flag( 'enumerable' ) !== $enumerable ) ) {
 				throw new JsError( 'Cannot redefine property of a frozen object', 'TypeError' );
 			}
@@ -533,6 +531,9 @@ trait JsDynamic {
 				}
 			}
 			return $target;
+		}
+		if ( ! $target instanceof JsObject ) {
+			throw new JsError( 'Object.defineProperty is only supported on plain objects', 'TypeError' );
 		}
 		if ( $key instanceof JsSymbol ) {
 			$id       = spl_object_id( $key );
@@ -578,7 +579,10 @@ trait JsDynamic {
 		}
 		if ( $value instanceof JsConstructor || $value instanceof Node\Dispatch ) {
 			return new JsArray(); }
-		if ( $value instanceof RegExp || $value instanceof JsSet || $value instanceof JsMap || $value instanceof JsIterator || $value instanceof JsAbortSignal || $value instanceof JsAbortController || $value instanceof JsTimeout || $value instanceof JsUrl || $value instanceof JsUrlSearchParams || $value instanceof JsFormData || $value instanceof FetchResponse || $value instanceof FetchHeaders || $value instanceof JsWeakMap || $value instanceof JsWeakSet || $value instanceof JsSymbol || $value instanceof JsDate || $value instanceof JsIntl || $value instanceof JsNamespace || $value instanceof JsError || is_scalar( $value ) || $value instanceof \Closure ) {
+		if ( $value instanceof JsError ) {
+			return $value->own_keys( true );
+		}
+		if ( $value instanceof RegExp || $value instanceof JsSet || $value instanceof JsMap || $value instanceof JsIterator || $value instanceof JsAbortSignal || $value instanceof JsAbortController || $value instanceof JsTimeout || $value instanceof JsUrl || $value instanceof JsUrlSearchParams || $value instanceof JsFormData || $value instanceof FetchResponse || $value instanceof FetchHeaders || $value instanceof JsWeakMap || $value instanceof JsWeakSet || $value instanceof JsSymbol || $value instanceof JsBigInt || $value instanceof JsDate || $value instanceof JsIntl || $value instanceof JsNamespace || is_scalar( $value ) || $value instanceof \Closure ) {
 			return new JsArray(); }
 		throw new JsError( 'Unsupported object enumeration', 'TypeError' );
 	}
@@ -1376,21 +1380,24 @@ trait JsDynamic {
 		if ( 'String' === $owner && 'fromCodePoint' === $method ) {
 			return self::fromCodePoint( ...$a ); }
 		if ( 'Reflect' === $owner && 'ownKeys' === $method ) {
-			// Own keys of a plain object: integer-like keys ascending, then other strings in
-			// insertion order, then symbols. Arrays add "length". Every compiled string key is an
-			// own enumerable data property, so this is the object's full key list.
 			$target = $get( 0 );
 			if ( $target instanceof JsPrototype ) {
 				throw new JsError( 'Reflect.ownKeys on a prototype is not supported', 'TypeError' ); }
 			if ( $target instanceof JsObject ) {
-				$keys = array_map( 'strval', self::ownKeys( $target->p ) );
+				$keys = array_map( 'strval', self::ownKeys( $target->hidden + $target->p ) );
 				foreach ( $target->symbols as [$symbol] ) {
 					$keys[] = $symbol; }
 				return new JsArray( $keys );
 			}
+			if ( $target instanceof JsError ) {
+				return $target->own_keys( false );
+			}
 			if ( $target instanceof JsArray ) {
-				$keys   = self::dynamicKeys( $target )->a;
+				$keys   = array_map( 'strval', array_keys( $target->a ) );
 				$keys[] = 'length';
+				foreach ( $target->p as $key => $_ ) {
+					$keys[] = (string) $key;
+				}
 				return new JsArray( $keys );
 			}
 			throw new JsError( 'Reflect.ownKeys needs an object', 'TypeError' );
@@ -1398,14 +1405,18 @@ trait JsDynamic {
 		if ( 'Object' === $owner ) {
 			$source = $get( 0 );
 			if ( 'freeze' === $method ) {
-				if ( $source instanceof JsObject && null === $source->class ) {
+				if ( $source instanceof JsArray ) {
+					$source->frozen = true;
+					return $source;
+				}
+				if ( $source instanceof JsObject ) {
 					$source->freeze();
 					return $source;
 				}
 				if ( is_scalar( $source ) || self::isNullish( $source ) || $source instanceof JsSymbol || $source instanceof JsBigInt ) {
 					return $source;
 				}
-				throw new JsError( 'Object.freeze only supports plain objects and primitives', 'TypeError' );
+				throw new JsError( 'Object.freeze only supports arrays, object instances and primitives', 'TypeError' );
 			}
 			if ( 'getPrototypeOf' === $method ) {
 				return self::get_prototype_of( $source ); }
@@ -1467,6 +1478,12 @@ trait JsDynamic {
 					if ( in_array( $key, array( 'toString', 'valueOf' ), true ) ) {
 						return false; }
 					throw new JsError( 'Unsupported ' . $source->name . ' property ' . $key, 'TypeError' );
+				}
+				if ( $source instanceof JsError && 'name' === $key ) {
+					return 'ABORT_ERR' === $source->node_code;
+				}
+				if ( $source instanceof JsError && ( 'code' === $key || 'errors' === $key ) ) {
+					return 'code' === $key ? null !== $source->node_code : null !== $source->errors;
 				}
 				if ( $source instanceof JsError ) {
 					return 'stack' === $key || 'cause' === $key && JsUndefined::Value !== $source->cause || 'message' === $key && $source->hasMessage; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.

@@ -919,6 +919,96 @@ $cases = array(
 	),
 	// ---- objects
 	array(
+		'(() => { const key = Symbol("key"); const object = Object.fromEntries([[key, 1], ["key", 2], [key, 3], [null, null], ["missing"], new Uint8Array([5, 7])]); return [Object.keys(object), Reflect.ownKeys(object).at(-1) === key, object[key], object.key, object.null, object.missing, object[5]]; })()',
+		static function () {
+			$key    = \SpacePress\JsSymbol::create( new JsArray( array( 'key' ) ) );
+			$object = Js::fromEntries( new JsArray( array( new JsArray( array( $key, 1 ) ), new JsArray( array( 'key', 2 ) ), new JsArray( array( $key, 3 ) ), new JsArray( array( null, null ) ), new JsArray( array( 'missing' ) ), \SpacePress\JsTypedArray::of( 'Uint8Array', array( 5, 7 ) ) ) ) );
+			$keys   = Js::dynamicStaticCall( 'Reflect', 'ownKeys', new JsArray( array( $object ) ) )->a;
+			return array( Js::dynamicKeys( $object ), end( $keys ) === $key, Js::dynamicGet( $object, $key ), $object->p['key'], $object->p['null'], $object->p['missing'], $object->p[5] );
+		},
+	),
+	array(
+		'(() => { class E extends Error {} const e = new E("m"); e.note = 1; const frozen = Object.freeze(e); let error; try { Object.defineProperty(e, "note", { value: 2 }); } catch (caught) { error = caught.name; } return [Object.freeze(e) === frozen, error, e.note]; })()',
+		function () {
+			$error            = \SpacePress\JsClass::builtin( 'Error' )->construct( 'm' );
+			$error->p['note'] = 1;
+			$frozen           = Js::dynamicStaticCall( 'Object', 'freeze', new JsArray( array( $error ) ) );
+			try {
+				Js::dynamicStaticCall( 'Object', 'defineProperty', new JsArray( array( $error, 'note', new JsObject( array( 'value' => 2 ) ) ) ) );
+				$name = Js::undefined();
+			} catch ( JsError $caught ) {
+				$name = $caught->jsName;
+			}
+			return array( Js::dynamicStaticCall( 'Object', 'freeze', new JsArray( array( $error ) ) ) === $frozen, $name, $error->p['note'] );
+		},
+	),
+	array(
+		'(() => { const a = Object.freeze([1]); let error; try { a.push(2); } catch (e) { error = e.name; } return [Object.freeze(a) === a, error, a, Object.defineProperty(a, "0", { value: 1 }) === a, Object.defineProperty(a, "length", { value: 1 }) === a]; })()',
+		function () {
+			$array  = new JsArray( array( 1 ) );
+			$frozen = Js::dynamicStaticCall( 'Object', 'freeze', new JsArray( array( $array ) ) );
+			try {
+				Js::dynamicMethod( $array, 'push' )( 2 );
+				$error = Js::undefined();
+			} catch ( JsError $caught ) {
+				$error = $caught->jsName;
+			}
+			$same = static fn ( $key ) => Js::dynamicStaticCall( 'Object', 'defineProperty', new JsArray( array( $array, $key, new JsObject( array( 'value' => 1 ) ) ) ) ) === $array;
+			return array( Js::dynamicStaticCall( 'Object', 'freeze', new JsArray( array( $array ) ) ) === $frozen, $error, $array, $same( '0' ), $same( 'length' ) );
+		},
+	),
+	array(
+		'[Object.keys(3n), Object.values(3n), Object.entries(3n), Object.hasOwn(3n, "toString")]',
+		function () {
+			$args = new JsArray( array( \SpacePress\JsBigInt::of( '3' ) ) );
+			return array( Js::dynamicStaticCall( 'Object', 'keys', $args ), Js::dynamicStaticCall( 'Object', 'values', $args ), Js::dynamicStaticCall( 'Object', 'entries', $args ), Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( $args->a[0], 'toString' ) ) ) );
+		},
+	),
+	array(
+		'(() => { const array = [1, 2]; array.extra = 3; array["4294967295"] = 4; return [Reflect.ownKeys(array), Object.keys(array)]; })()',
+		function () {
+			$array = new JsArray( array( 1, 2 ) );
+			Js::dynamicSet( $array, 'extra', 3 );
+			Js::dynamicSet( $array, '4294967295', 4 );
+			return array( Js::dynamicStaticCall( 'Reflect', 'ownKeys', new JsArray( array( $array ) ) ), Js::dynamicKeys( $array ) );
+		},
+	),
+	array(
+		'(() => { let node; try { Buffer.from(1); } catch (e) { node = e; } const abort = new Error("cancel"); abort.code = "ABORT_ERR"; abort.name = "AbortError"; return [node, new AggregateError([], "m"), new Error(), abort].map(e => [Reflect.ownKeys(e), Object.keys(e), Object.hasOwn(e, "name"), Object.hasOwn(e, "code"), "code" in e, Object.hasOwn(e, "errors"), "errors" in e]); })()',
+		static function () {
+			try {
+				\SpacePress\Node\Buffer::from( 1 );
+			} catch ( JsError $node ) {
+				$aggregate = \SpacePress\JsPromise::staticCall( 'any', array( new JsArray() ) );
+				$aggregate->then( null, null, false );
+				return array_map(
+					static fn ( $error ) => array(
+						Js::dynamicStaticCall( 'Reflect', 'ownKeys', new JsArray( array( $error ) ) ),
+						Js::dynamicKeys( $error ),
+						Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( $error, 'name' ) ) ),
+						Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( $error, 'code' ) ) ),
+						Js::hasProperty( 'code', $error ),
+						Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( $error, 'errors' ) ) ),
+						Js::hasProperty( 'errors', $error ),
+					),
+					array( $node, $aggregate->result, new JsError( '', 'Error', false ), JsError::node( 'cancel', 'AbortError', 'ABORT_ERR' ) )
+				);
+			}
+			return null;
+		},
+	),
+	array(
+		'(() => { class E extends Error {} const e = new E("m", { cause: 1 }); e.note = 1; e[2] = true; const before = Reflect.ownKeys(e); delete e.cause; return [before, Reflect.ownKeys(e), Object.keys(e), Reflect.ownKeys(new Error("m"))]; })()',
+		function () {
+			$error            = \SpacePress\JsClass::builtin( 'Error' )->construct( 'm', new JsObject( array( 'cause' => 1 ) ) );
+			$error->p['note'] = 1;
+			$error->p[2]      = true;
+			$before = Js::dynamicStaticCall( 'Reflect', 'ownKeys', new JsArray( array( $error ) ) );
+			Js::delete( $error, 'cause' );
+			return array( $before, Js::dynamicStaticCall( 'Reflect', 'ownKeys', new JsArray( array( $error ) ) ), Js::dynamicKeys( $error ), Js::dynamicStaticCall( 'Reflect', 'ownKeys', new JsArray( array( new JsError( 'm' ) ) ) ) );
+		},
+	),
+	array(
 		'(() => { const o = {b: 1, 2: "two", a: [1], 1: "one"}; return [Object.keys(o), Object.values(o), Object.entries(o)]; })()',
 		function () {
 			$o = jsValue(
