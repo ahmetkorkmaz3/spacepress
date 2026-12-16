@@ -323,9 +323,22 @@ jobs:
           tsc --project www/tsconfig.json
           target/debug/spacepress check www
           node scripts/check-www-examples.mjs
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: needs.changes.outputs.www_sync == 'true'
+        with:
+          path: .sp/cache/plugins
+          key: plugins-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json') }}
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: needs.changes.outputs.www_sync == 'true'
+        with:
+          path: tests/wp/cache/*.zip
+          key: wp-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json', 'tests/php/wp.php') }}
       - name: Check reviewed content sync
         if: needs.changes.outputs.www_sync == 'true'
+        env:
+          SP_WP_PLUGIN_CACHE: ${{ github.workspace }}/.sp/cache/plugins
         run: |
+          target/debug/spacepress build www --quiet
           cargo test --locked --example www-sync
           sudo apt-get update -qq
           sudo apt-get install -y -qq php8.3-cli php8.3-intl php8.3-sqlite3 php8.3-mbstring php8.3-gd php8.3-curl php8.3-zip
