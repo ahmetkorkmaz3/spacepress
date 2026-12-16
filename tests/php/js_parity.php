@@ -851,6 +851,61 @@ $cases = array(
 		),
 	),
 
+	// ---- AbortSignal
+	array(
+		'AbortSignal.any("").aborted',
+		static fn () => Js::dynamicStaticCall( 'AbortSignal', 'any', new JsArray( array( '' ) ) )->aborted,
+	),
+	array(
+		'AbortSignal.any([AbortSignal.abort("early"), null]).reason',
+		static fn () => \SpacePress\JsAbortSignal::any( array( \SpacePress\JsAbortSignal::aborted( 'early' ), null ) )->reason,
+	),
+	array(
+		'(() => { const c = new AbortController(); let event; let during; c.signal.addEventListener("abort", e => { event = e; during = event.currentTarget === c.signal; }); c.abort(); return [during, event.target === c.signal, event.currentTarget]; })()',
+		static function () {
+			$c      = new \SpacePress\JsAbortController();
+			$event  = null;
+			$during = false;
+			$c->signal->addEventListener(
+				'abort',
+				static function ( $e ) use ( $c, &$event, &$during ) {
+					$event  = $e;
+					$during = Js::dynamicGet( $e, 'currentTarget' ) === $c->signal;
+				}
+			);
+			$c->abort();
+			return array( $during, Js::dynamicGet( $event, 'target' ) === $c->signal, Js::dynamicGet( $event, 'currentTarget' ) );
+		},
+	),
+	array(
+		'["1", null, 1.5, Infinity, 4294967296].map(value => { try { return AbortSignal.timeout(value).aborted; } catch (error) { return error.name; } })',
+		static function () {
+			return array_map(
+				static function ( $value ) {
+					try {
+						return \SpacePress\JsAbortSignal::timeout( $value )->aborted;
+					} catch ( JsError $error ) {
+						return $error->jsName; }
+				},
+				array( '1', null, 1.5, INF, 4294967296 )
+			);
+		},
+	),
+	array(
+		'["reason", 5, null, {}].map(reason => { try { AbortSignal.abort(reason).throwIfAborted(); } catch (error) { return error === reason; } })',
+		static function () {
+			return array_map(
+				static function ( $reason ) {
+					try {
+						\SpacePress\JsAbortSignal::aborted( $reason )->throwIfAborted();
+					} catch ( JsError $error ) {
+						return Js::thrownValue( $error ) === $reason; }
+					return false;
+				},
+				array( 'reason', 5, null, new JsObject() )
+			);
+		},
+	),
 	// ---- JSON
 	array(
 		'JSON.stringify({a: [1, {b: 2}], c: "x/é \"", d: 1.0, e: NaN, f: -0, g: [], h: 1e21, i: () => 1, j: [() => 1, Infinity]}, null, 2)',
@@ -1091,6 +1146,26 @@ foreach ( $walks as $method ) {
 		);
 	}
 }
+$deviations[] = array(
+	'AbortSignal runs dependent listeners before reporting the original listener error',
+	static function () {
+		$source = new \SpacePress\JsAbortSignal();
+		$next   = \SpacePress\JsAbortSignal::any( array( $source ) );
+		$seen   = array();
+		$source->addEventListener( 'abort', static function () {
+			throw new JsError( 'source-error' );
+		} );
+		$next->addEventListener( 'abort', static function () use ( &$seen ) {
+			$seen[] = 'dependent';
+		} );
+		try {
+			$source->signalAbort( 'reason' );
+		} catch ( JsError $error ) {
+			$seen[] = $error->getMessage(); }
+		return $seen;
+	},
+	array( 'dependent', 'source-error' ),
+);
 $deviations[] = array( 'past-end writes reject sparse arrays', fn () => Js::setAt( new JsArray( array( 1 ) ), 2, 9 ), array( '$err' => 'RangeError' ) );
 $deviations[] = array(
 	'compound index write rejects a sparse result',
