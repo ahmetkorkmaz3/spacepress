@@ -206,6 +206,9 @@ remove_action( 'sp_purge_urls', array( \SpacePress\Wp\PageCaches::class, 'purge'
 $out['mirror purged'] = ! is_file( $mirror );
 $drain();
 $out['mirror restored'] = $cached_about();
+$private = stat( $dir . '/about.html' );
+$public  = stat( $mirror );
+$out['shared HTML'] = array( $private['dev'] === $public['dev'], $private['ino'] === $public['ino'] );
 remove_filter( 'sp_nginx_static_mirror', '__return_true' );
 
 // A note published later gets its file from the same action, and unpublishing removes it.
@@ -418,6 +421,68 @@ update_option( 'sp_prebuilt_stale', $marks, false );
 		);
 	}
 );
+
+// A cold mirror needs the final Action Scheduler batch before it can serve the site.
+// Use the HTTP filter for the many pages here. The earlier cases exercise the loopback.
+add_filter(
+	'pre_http_request',
+	static fn ( $result, $args, $url ) => array(
+		'response' => array( 'code' => 200 ),
+		'headers'  => array( 'x-spacepress-prerendered' => '1' ),
+		'body'     => str_repeat( $url, 24 ),
+	),
+	99,
+	3
+);
+wp_set_current_user( 1 );
+$rows = array();
+for ( $i = 1; $i <= \SpacePress\Render\Prebuilt::BATCH; ++$i ) {
+	$rows[] = array( 'title' => "Page $i", 'slug' => "page-$i", 'status' => 'published' );
+}
+$added = \SpacePress\db()->insert( 'notes', $rows, true );
+\SpacePress\Wp\Purges::flush();
+$site->actAs( null );
+$drain();
+$cold = $site->content . '/multi-batch';
+add_filter( 'sp_nginx_static_dir', static fn () => $cold );
+add_filter( 'sp_nginx_static_mirror', '__return_true' );
+\SpacePress\Render\Prebuilt::build();
+$out['before last batch'] = is_link( "$cold/c" );
+\SpacePress\Wp\NginxStatic::revoke();
+$drain();
+$out['revoked batch'] = is_link( "$cold/c" );
+\SpacePress\Render\Prebuilt::build();
+// Withdraw an article already staged in the first batch, before the next one activates it.
+$staged = glob( "$cold/v/*/notes/page-*/index.html" );
+$slug   = basename( dirname( $staged[1] ) );
+$ids    = array_column( $added, 'id', 'slug' );
+wp_set_current_user( 1 );
+\SpacePress\db()->update( 'notes', array( 'status' => 'draft' ), array( 'id' => (int) $ids[ $slug ] ) );
+$site->actAs( null );
+\SpacePress\Render\Prebuilt::stale( array( "/notes/$slug/" ) );
+$out['staged withdrawal'] = array( is_file( $staged[1] ), is_file( $staged[1] . '.gz' ) );
+$drain();
+$out['withdrawn after activation'] = array( is_file( "$cold/c/notes/$slug/index.html" ), is_file( "$cold/c/notes/$slug/index.html.gz" ) );
+$out['after last batch'] = array(
+	is_file( "$cold/c/notes/page-1/index.html" ),
+	is_file( "$cold/c/about/index.html" ),
+);
+$link = lstat( "$cold/c" );
+\SpacePress\Wp\NginxStatic::purgePaths( array( '/about' ) );
+\SpacePress\Render\Prebuilt::build( array( '/about' ) );
+clearstatcache();
+$out['targeted batch'] = array(
+	is_file( "$cold/c/about/index.html" ),
+	$link['ino'] === lstat( "$cold/c" )['ino'],
+);
+// The host may rotate the public generation without changing the app build.
+do_action( 'init' );
+$out['warm generation'] = $pending();
+$next_generation = $site->content . '/new-generation';
+add_filter( 'sp_nginx_static_dir', static fn () => $next_generation, 20 );
+do_action( 'init' );
+$drain();
+$out['new generation'] = is_file( "$next_generation/c/about/index.html" );
 
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT ), "\n";
 $site->destroy();
