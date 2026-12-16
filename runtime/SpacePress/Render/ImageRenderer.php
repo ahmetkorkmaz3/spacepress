@@ -22,19 +22,31 @@ final class ImageRenderer {
 		if ( ! defined( 'SP_IMAGE_BINARY' ) || ! is_string( SP_IMAGE_BINARY ) || '' === SP_IMAGE_BINARY || ! function_exists( 'proc_open' ) ) {
 			return null;
 		}
-		// The executable is supplied by the host, never by the app or the request. Studio's
-		// open_basedir may hide the binary from stat() while still allowing its execution.
-		$command = array( SP_IMAGE_BINARY, 'render-image' );
-		return 'Windows' === PHP_OS_FAMILY ? self::run_files( $command, $input ) : self::run( $command, $input );
+		return 'Windows' === PHP_OS_FAMILY ? self::run_files( $input ) : self::run( $input );
+	}
+
+	/**
+	 * Only the host can select the executable. No app or request data goes into
+	 * the argument list or environment. Studio may hide the binary from stat().
+	 *
+	 * @return resource|false
+	 */
+	private static function start( array $descriptors, array &$pipes ) {
+		return proc_open(
+			array( SP_IMAGE_BINARY, 'render-image' ),
+			$descriptors,
+			$pipes,
+			null,
+			array(),
+			array( 'bypass_shell' => true )
+		);
 	}
 
 	/**
 	 * Windows cannot select() on process pipes. Hand the child private, self-cleaning
 	 * file handles instead. Limit the result while it runs and again on the final read.
-	 *
-	 * @param list<string> $command
 	 */
-	private static function run_files( array $command, string $input ): ?string {
+	private static function run_files( string $input ): ?string {
 		$stdin   = tmpfile();
 		$stdout  = tmpfile();
 		$process = null;
@@ -43,14 +55,8 @@ final class ImageRenderer {
 				return null;
 			}
 			$null    = 'Windows' === PHP_OS_FAMILY ? 'NUL' : '/dev/null';
-			$process = proc_open(
-				$command,
-				array( $stdin, $stdout, array( 'file', $null, 'wb' ) ),
-				$pipes,
-				null,
-				array(),
-				array( 'bypass_shell' => true )
-			);
+			$pipes   = array();
+			$process = self::start( array( $stdin, $stdout, array( 'file', $null, 'wb' ) ), $pipes );
 			if ( ! is_resource( $process ) ) {
 				return null;
 			}
@@ -89,18 +95,10 @@ final class ImageRenderer {
 	/**
 	 * Drain both outputs while writing stdin. The request and the PNG can each exceed the
 	 * kernel's pipe buffer. Keep the deadline even if the child closes its pipes before exit.
-	 *
-	 * @param list<string> $command
 	 */
-	private static function run( array $command, string $input ): ?string {
-		$process = proc_open(
-			$command,
-			array( array( 'pipe', 'r' ), array( 'pipe', 'w' ), array( 'pipe', 'w' ) ),
-			$pipes,
-			null,
-			array(),
-			array( 'bypass_shell' => true )
-		);
+	private static function run( string $input ): ?string {
+		$pipes   = array();
+		$process = self::start( array( array( 'pipe', 'r' ), array( 'pipe', 'w' ), array( 'pipe', 'w' ) ), $pipes );
 		if ( ! is_resource( $process ) ) {
 			return null;
 		}
