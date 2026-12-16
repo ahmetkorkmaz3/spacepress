@@ -861,8 +861,24 @@ if ( ! class_exists( Store::class, false ) ) {
 		 * @return array<string,string>
 		 */
 		public static function asset_paths( array $manifest ): array {
-			// A URL-safe prefix of the first 96 bits. Keep the rest of the tree
-			// intact so module imports and CSS still resolve relative to their file.
+			$prefixes = $manifest['assets']['prefixes'] ?? null;
+			if ( is_array( $prefixes ) && array() !== $prefixes ) {
+				$validated = array();
+				foreach ( $prefixes as $store => $compact ) {
+					if ( is_string( $store ) && is_string( $compact )
+						&& '' !== $store && '' !== $compact
+						&& ! str_contains( $store, '..' ) && ! str_contains( $compact, '..' )
+						&& ! str_contains( $store, '\\' ) && ! str_contains( $compact, '\\' )
+						&& ! str_starts_with( $store, '/' ) && ! str_starts_with( $compact, '/' ) ) {
+						$validated[ $store ] = $compact;
+					}
+				}
+				if ( array() !== $validated ) {
+					return $validated;
+				}
+			}
+			// Fallback for pre-inventory manifests: derive the 96-bit base64url prefix from the hashes.
+			// Keep the rest of the tree intact so module imports and CSS still resolve relative to their file.
 			$token = static fn ( string $hash ): string => strtr( base64_encode( hex2bin( substr( $hash, 0, 24 ) ) ), '+/', '-_' );
 			$app   = 'app/' . $manifest['app'] . '/plugins/spacepress-app-' . $manifest['name'];
 			$id    = $token( $manifest['app'] );

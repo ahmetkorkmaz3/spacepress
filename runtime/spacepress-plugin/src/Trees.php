@@ -93,9 +93,10 @@ final class Trees {
 		if ( is_dir( $target ) ) {
 			return;
 		}
-		$from  = "$root/$kind/$id" . ( 'app' === $kind ? '/plugins' : '' );
-		$files = array();
-		if ( is_dir( $from ) ) {
+		$from      = "$root/$kind/$id" . ( 'app' === $kind ? '/plugins' : '' );
+		$inventory = self::inventory_files( "$root/$kind/$id/assets.json", $kind );
+		$files     = array();
+		if ( null === $inventory && is_dir( $from ) ) {
 			self::walk( $from, '', $files );
 		}
 		if ( ! wp_mkdir_p( "$public/.tmp" ) ) {
@@ -122,8 +123,12 @@ final class Trees {
 		$staged = "$public/.tmp/" . bin2hex( random_bytes( 8 ) );
 		$to     = $staged . ( 'app' === $kind ? '/plugins' : '' );
 		wp_mkdir_p( $to );
-		foreach ( $files as $relative ) {
-			if ( self::mirrorable( $kind, $relative ) ) {
+		$mirror_list = null !== $inventory ? $inventory : $files;
+		foreach ( $mirror_list as $relative ) {
+			if ( null !== $inventory ? self::safe_inventory_path( $relative ) : self::mirrorable( $kind, $relative ) ) {
+				if ( is_link( "$from/$relative" ) || ! is_file( "$from/$relative" ) ) {
+					continue;
+				}
 				wp_mkdir_p( dirname( "$to/$relative" ) );
 				if ( ! copy( "$from/$relative", "$to/$relative" ) ) {
 					self::remove( $staged );
@@ -135,6 +140,65 @@ final class Trees {
 		if ( is_dir( $target ) || ! rename( $staged, $target ) ) {
 			self::remove( $staged );
 		}
+	}
+
+	/**
+	 * Read the compiler-emitted `assets.json` (`spacepress.assets.v1`) when present.
+	 * Returns paths relative to `$from` (`plugins/` stripped for `app`), or null when absent/invalid.
+	 *
+	 * @return ?list<string>
+	 */
+	private static function inventory_files( string $path, string $kind ): ?array {
+		if ( is_link( $path ) || ! is_file( $path ) ) {
+			return null;
+		}
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Fall back to walking when unreadable.
+		$raw = @file_get_contents( $path );
+		if ( ! is_string( $raw ) ) {
+			return null;
+		}
+		$data = json_decode( $raw, true, 16 );
+		if ( ! is_array( $data ) || 'spacepress.assets.v1' !== ( $data['format'] ?? null ) || ! is_array( $data['files'] ?? null ) ) {
+			return null;
+		}
+		$out = array();
+		foreach ( $data['files'] as $entry ) {
+			$entry_path = is_array( $entry ) ? ( $entry['path'] ?? null ) : null;
+			if ( ! is_string( $entry_path ) || '' === $entry_path ) {
+				continue;
+			}
+			if ( 'app' === $kind ) {
+				if ( ! str_starts_with( $entry_path, 'plugins/' ) ) {
+					continue;
+				}
+				$entry_path = substr( $entry_path, strlen( 'plugins/' ) );
+			}
+			$out[] = $entry_path;
+		}
+		return $out;
+	}
+
+	/** Defensive check on every inventory path before copying it to the public directory. */
+	private static function safe_inventory_path( string $relative ): bool {
+		if ( '' === $relative || str_starts_with( $relative, '/' ) || str_contains( $relative, '\\' ) || str_contains( $relative, "\0" ) ) {
+			return false;
+		}
+		foreach ( explode( '/', $relative ) as $segment ) {
+			if ( '' === $segment || '.' === $segment || '..' === $segment || str_starts_with( $segment, '.' )
+				|| str_contains( $segment, ':' ) || str_ends_with( $segment, '.' ) || str_ends_with( $segment, ' ' ) ) {
+				return false;
+			}
+		}
+		$base = strtolower( basename( $relative ) );
+		if ( in_array( $base, self::REFUSED, true ) ) {
+			return false;
+		}
+		foreach ( explode( '.', $base ) as $part ) {
+			if ( in_array( $part, self::REFUSED, true ) ) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**

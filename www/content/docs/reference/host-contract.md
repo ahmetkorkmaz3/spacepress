@@ -74,10 +74,13 @@ The app API is `/wp-json/spacepress/v1`; actions are `POST /wp-json/spacepress/v
 
 ### Browser assets
 
-Pass `url` to `Loader::load` for the store's browser files. A host that publishes shorter paths can use
-`Loader::asset_paths($manifest)` to map store directories to compact directories. The runtime and app
-take separate URL-safe prefixes from the first 12 bytes of their SHA-256 digests. Preserve the paths
-beneath each directory for imports and stylesheets. Publish only browser files allowed by the host.
+Pass `url` to `Loader::load` for the store's browser files. Each compiled `runtime/<revision>/` and
+`app/<hash>/` tree carries a canonical `assets.json` (`spacepress.assets.v1`) listing every browser-exposed
+file, its SHA-256 digest, logical bucket, and optional `sharedPath` for content-addressed imported assets.
+`BuildManifest.assets` links both inventories and provides the compact directory `prefixes` map that
+`Loader::asset_paths($manifest)` returns (falling back to the derived prefix map for older builds). The
+runtime and app take separate URL-safe prefixes from the first 12 bytes of their SHA-256 digests. Preserve
+the paths beneath each directory for imports and stylesheets. Publish only browser files allowed by the host.
 
 The optional `assetUrl` callback receives the compact path and the original store path, both relative.
 Return a URL only when the host can serve it for this request. Return `null` to use the ordinary
