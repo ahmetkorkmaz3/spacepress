@@ -1233,8 +1233,6 @@ final class Js {
 
 	public static function replace( string $s, string|RegExp $pattern, string|\Closure $replacement ): string {
 		if ( $pattern instanceof RegExp ) {
-			if ( $pattern->sticky ) {
-				throw new JsError( 'Sticky replacement is not supported', 'TypeError' ); }
 			if ( $pattern->global ) {
 				$pattern->lastIndex = 0; } // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			$matches = $pattern->global ? $pattern->matchAll( $s ) : array_filter( array( $pattern->execMatch( $s ) ) );
@@ -1348,9 +1346,12 @@ final class Js {
 	}
 
 	public static function repeat( string $s, int|float $n ): string {
-		$n = self::toInteger( $n );
+		$n = is_int( $n ) ? $n : self::toInteger( $n );
 		if ( $n < 0 || is_infinite( $n ) ) {
 			throw new JsError( 'Invalid count value: ' . self::numStr( $n ), 'RangeError' );
+		}
+		if ( '' === $s ) {
+			return '';
 		}
 		if ( $n * strlen( $s ) > 536870888 ) {
 			throw new JsError( 'Invalid string length', 'RangeError' );

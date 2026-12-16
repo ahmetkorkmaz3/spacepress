@@ -29,6 +29,29 @@ $re = Js::re( ... );
 
 $cases = array(
 	array(
+		'["".repeat(1e19), "".repeat(1e100), "".repeat(1e300), "".repeat(-0.5), "x".repeat(NaN), "x".repeat(2.9)]',
+		fn () => array( Js::repeat( '', 1e19 ), Js::repeat( '', 1e100 ), Js::repeat( '', 1e300 ), Js::repeat( '', -0.5 ), Js::repeat( 'x', NAN ), Js::repeat( 'x', 2.9 ) ),
+	),
+	array(
+		'(() => { const r = /a/y; r.lastIndex = 1; const a = "baa".replace(r, "X"); const b = r.lastIndex; const g = /a/gy; g.lastIndex = 4; return [a, b, "aaba".replaceAll(g, "X"), g.lastIndex]; })()',
+		function () use ( $re ) {
+			$r            = $re( 'a', 'y' );
+			$r->lastIndex = 1;
+			$a            = Js::replace( 'baa', $r, 'X' );
+			$g            = $re( 'a', 'gy' );
+			$g->lastIndex = 4;
+			return array( $a, $r->lastIndex, Js::replaceAll( 'aaba', $g, 'X' ), $g->lastIndex );
+		},
+	),
+	array(
+		'["😀x".includes("x", 1), "😀x".includes("😀", 1), "😀x".startsWith("x", 1), "a😀".endsWith("a", 2), "a😀".endsWith("", 2), "abc".startsWith("b", 1.8), "abc".endsWith("bc", Infinity), "abc".includes("a", 1)]',
+		static function () {
+			$call = static fn ( $source, $method, $value, $at ) => Js::dynamicCallMethod( $source, $method, new JsArray( array( $value, $at ) ) );
+			return array( $call( '😀x', 'includes', 'x', 1 ), $call( '😀x', 'includes', '😀', 1 ), $call( '😀x', 'startsWith', 'x', 1 ), $call( 'a😀', 'endsWith', 'a', 2 ), $call( 'a😀', 'endsWith', '', 2 ), $call( 'abc', 'startsWith', 'b', 1.8 ), $call( 'abc', 'endsWith', 'bc', INF ), $call( 'abc', 'includes', 'a', 1 ) );
+		},
+	),
+	array( '"".repeat(Infinity)', fn () => Js::repeat( '', INF ) ),
+	array(
 		'[undefined, null, false, 0, -0, NaN, "", "0", 3].map(v => v ?? "fallback")',
 		fn () => array_map( static fn ( $v ) => Js::coalesce( $v, 'fallback' ), array( Js::undefined(), null, false, 0, -0.0, NAN, '', '0', 3 ) ),
 	),
