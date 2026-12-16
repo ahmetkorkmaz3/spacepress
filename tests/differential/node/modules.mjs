@@ -144,7 +144,7 @@ export function nodeEvents() {
   const first = (n) => result.push(`first:${n}`);
   const single = (n) => result.push(`once:${n}`);
   const chain = counter.setMaxListeners(4).on("count", listener).once("count", single).prependListener("count", first);
-  const before = [counter.listeners("count").length, counter.listeners("count")[2] === single, counter.listenerCount("count")];
+  const before = [counter.listeners("count").length, counter.listeners("count")[2] === single, counter.listenerCount("count"), counter.listenerCount("count", null)];
   counter.increment();
   counter.removeListener("count", first);
   counter.increment();
@@ -163,10 +163,44 @@ export function nodeEvents() {
   return [
     EventEmitter === NamedEmitter, EventEmitter.EventEmitter === NamedEmitter, EventEmitter.once === once, eventClassIdentity(),
     EventEmitter.defaultMaxListeners, counter.getMaxListeners(), chain === counter,
+    caught(() => counter.setMaxListeners("4")), caught(() => counter.setMaxListeners(-1)),
     counter.on === counter.addListener, counter.off === counter.removeListener,
     counter instanceof EventEmitter, counter instanceof Counter, new DefaultCounter().value, before, result, empty,
     events, leftover, counter.eventNames(), propagated, caught(() => counter.emit("error", "bad")),
   ];
+}
+
+export function nodeEventRegistrationName() {
+  const emitter = new EventEmitter();
+  const names = [];
+  emitter.on("newListener", name => names.push([typeof name, name]));
+  const removed = [];
+  const listener = () => {};
+  emitter.on("removeListener", name => removed.push([typeof name, name]));
+  emitter.on("1", listener);
+  emitter.off(1, listener);
+  emitter.once(2, listener);
+  emitter.emit("2");
+  emitter.on(3, listener);
+  once(emitter, 3);
+  emitter.emit(3);
+  emitter.on("label", () => {});
+  emitter.on(4, listener);
+  emitter.removeAllListeners(4);
+  return [names, removed, emitter.eventNames(), emitter.listenerCount("3")];
+}
+
+export function nodeEventRemovalSnapshot() {
+  const emitter = new EventEmitter();
+  const removed = [];
+  const listener = () => {};
+  emitter.on("x", listener);
+  emitter.on("removeListener", name => {
+    removed.push(name);
+    if (name === "x") emitter.on("z", listener);
+  });
+  emitter.removeAllListeners();
+  return [removed, emitter.eventNames()];
 }
 
 export async function nodeEventsAsync() {
@@ -180,5 +214,18 @@ export async function nodeEventsAsync() {
   try { await failed; } catch (error) { message = error.message; }
   const pendingError = once(emitter, "error");
   emitter.emit("error", "caught");
-  return [resolved, message, await pendingError, emitter.eventNames()];
+  const failedSetup = new EventEmitter();
+  failedSetup.on("newListener", name => {
+    if (name === "error") throw new Error("registration");
+  });
+  let registration;
+  let mode = "synchronous";
+  try {
+    const rejectedRegistration = once(failedSetup, "data");
+    mode = "promise";
+    await rejectedRegistration;
+  } catch (error) {
+    registration = [mode, error.message, failedSetup.listenerCount("data")];
+  }
+  return [resolved, message, await pendingError, emitter.eventNames(), registration];
 }
