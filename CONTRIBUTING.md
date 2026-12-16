@@ -218,7 +218,7 @@ subdirectory lane) below the system temporary directory, printed at the start
 of the run, or to `SP_ADMIN_BROWSER_OUTPUT`.
 The committed admin bundle is rebuilt on Linux; CI checks it byte-for-byte.
 
-`tests/wp/coediting/run.sh` runs the separate Gutenberg 24.4.1 collaboration
+`tests/wp/coediting/run.sh` runs the separate Gutenberg 24.6.0 collaboration
 fixture after building the compiler and admin bundle. It creates a new local
 WordPress/MariaDB stack and retains its database, audit history, and ownership
 receipt. `SP_COEDITING_COMPILER` selects a compiler outside `target/debug`.
