@@ -429,7 +429,7 @@ add_filter(
 	static fn ( $result, $args, $url ) => array(
 		'response' => array( 'code' => 200 ),
 		'headers'  => array( 'x-spacepress-prerendered' => '1' ),
-		'body'     => $url,
+		'body'     => str_repeat( $url, 24 ),
 	),
 	99,
 	3
@@ -439,7 +439,7 @@ $rows = array();
 for ( $i = 1; $i <= \SpacePress\Render\Prebuilt::BATCH; ++$i ) {
 	$rows[] = array( 'title' => "Page $i", 'slug' => "page-$i", 'status' => 'published' );
 }
-\SpacePress\db()->insert( 'notes', $rows );
+$added = \SpacePress\db()->insert( 'notes', $rows, true );
 \SpacePress\Wp\Purges::flush();
 $site->actAs( null );
 $drain();
@@ -452,7 +452,17 @@ $out['before last batch'] = is_link( "$cold/c" );
 $drain();
 $out['revoked batch'] = is_link( "$cold/c" );
 \SpacePress\Render\Prebuilt::build();
+// Withdraw an article already staged in the first batch, before the next one activates it.
+$staged = glob( "$cold/v/*/notes/page-*/index.html" );
+$slug   = basename( dirname( $staged[1] ) );
+$ids    = array_column( $added, 'id', 'slug' );
+wp_set_current_user( 1 );
+\SpacePress\db()->update( 'notes', array( 'status' => 'draft' ), array( 'id' => (int) $ids[ $slug ] ) );
+$site->actAs( null );
+\SpacePress\Render\Prebuilt::stale( array( "/notes/$slug/" ) );
+$out['staged withdrawal'] = array( is_file( $staged[1] ), is_file( $staged[1] . '.gz' ) );
 $drain();
+$out['withdrawn after activation'] = array( is_file( "$cold/c/notes/$slug/index.html" ), is_file( "$cold/c/notes/$slug/index.html.gz" ) );
 $out['after last batch'] = array(
 	is_file( "$cold/c/notes/page-1/index.html" ),
 	is_file( "$cold/c/about/index.html" ),

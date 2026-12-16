@@ -221,6 +221,13 @@ check( 'root index.html exists', is_file( $mirror_tmp . '/v/build-001/index.html
 check( 'root index.html.gz sibling exists', is_file( $mirror_tmp . '/v/build-001/index.html.gz' ) );
 check( 'about/index.html exists', is_file( $mirror_tmp . '/v/build-001/about/index.html' ) );
 
+// A withdrawal between batches must reach a staged build even before c exists.
+NginxStatic::writePage( $dummy_plugin, 'build-001', '/withdrawn', $big_html );
+$staged = $mirror_tmp . '/v/build-001/withdrawn/index.html';
+check( 'first batch staged both representations', is_file( $staged ) && is_file( "$staged.gz" ) );
+NginxStatic::purgePaths( array( '/withdrawn/' ) );
+check( 'cold purge withdraws staged plain and compressed pages', ! is_file( $staged ) && ! is_file( "$staged.gz" ) );
+
 // Foreign non-symlink uploads/c/ must not be overwritten
 mkdir( $mirror_tmp . '/c', 0755, true );
 eq( 'activateBuild refuses non-symlink foreign c/ directory', NginxStatic::activateBuild( 'build-001' ), false );
@@ -231,10 +238,16 @@ eq( 'activateBuild atomically links c -> v/build-001', NginxStatic::activateBuil
 eq( 'c symlink target is relative v/build-001', readlink( $mirror_tmp . '/c' ), 'v/build-001' );
 eq( 'hasActiveMirror is true after activation', NginxStatic::hasActiveMirror(), true );
 
+check( 'activating a later batch keeps only listed pages', ! is_file( $mirror_tmp . '/c/withdrawn/index.html' ) && is_file( $mirror_tmp . '/c/about/index.html' ) );
+NginxStatic::writePage( $dummy_plugin, 'next', '/about', $big_html );
+NginxStatic::writePage( $dummy_plugin, 'next', '/keep', $big_html );
+
 // Selective purge deletes only the invalidated page + .gz sibling
 NginxStatic::purgePaths( array( '/about' ) );
 check( 'purged /about/index.html removed', ! is_file( $mirror_tmp . '/v/build-001/about/index.html' ) );
 check( 'purged /about/index.html.gz removed', ! is_file( $mirror_tmp . '/v/build-001/about/index.html.gz' ) );
+check( 'purge covers the pending build beside an active one', ! is_file( $mirror_tmp . '/v/next/about/index.html' ) && ! is_file( $mirror_tmp . '/v/next/about/index.html.gz' ) );
+check( 'another staged page survives the purge', is_file( $mirror_tmp . '/v/next/keep/index.html' ) );
 check( 'unpurged root index.html remains', is_file( $mirror_tmp . '/v/build-001/index.html' ) );
 
 // A prebuilt page shares one inode with Nginx. Each render replaces that inode by rename.

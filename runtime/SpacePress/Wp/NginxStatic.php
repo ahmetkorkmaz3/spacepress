@@ -543,16 +543,21 @@ final class NginxStatic {
 	private static function sweepOldBuilds( string $v_real, string $keep_build, string $c_link ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
 		$live_target = is_link( $c_link ) ? readlink( $c_link ) : false;
 		$live_build  = is_string( $live_target ) && str_starts_with( $live_target, 'v/' ) ? substr( $live_target, 2 ) : '';
-		$scanned     = @scandir( $v_real );
+		foreach ( self::buildDirectories( $v_real ) as $entry => $dir ) {
+			if ( (string) $entry !== $keep_build && (string) $entry !== $live_build ) {
+				self::removeTree( $dir );
+			}
+		}
+	}
+
+	/** Owned builds only, including the one still being rendered before activation. */
+	private static function buildDirectories( string $v_real ): \Generator { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		$scanned = @scandir( $v_real );
 		foreach ( is_array( $scanned ) ? $scanned : array() as $entry ) {
-			if ( '.' === $entry || '..' === $entry || $entry === $keep_build || $entry === $live_build || str_starts_with( $entry, '.' ) || ! self::isValidBuildId( $entry ) ) {
-				continue;
-			}
 			$dir = $v_real . '/' . $entry;
-			if ( is_link( $dir ) || ! is_dir( $dir ) ) {
-				continue;
+			if ( self::isValidBuildId( $entry ) && ! is_link( $dir ) && is_dir( $dir ) ) {
+				yield $entry => $dir;
 			}
-			self::removeTree( $dir );
 		}
 	}
 
@@ -689,10 +694,6 @@ final class NginxStatic {
 		if ( null === $root ) {
 			return;
 		}
-		$c = $root . '/c';
-		if ( ! is_link( $c ) ) {
-			return;
-		}
 		if ( in_array( '/*', $paths, true ) ) {
 			self::revoke();
 			return;
@@ -711,14 +712,11 @@ final class NginxStatic {
 		// Run after any in-flight publication, including its gzip write.
 		self::withLock(
 			$v_real,
-			static function () use ( $v_real, $c, $base, $paths ): void {
-				clearstatcache( true, $c );
-				$target_dir = realpath( $c );
-				if ( false === $target_dir || ! is_dir( $target_dir )
-					|| ! str_starts_with( $target_dir . DIRECTORY_SEPARATOR, $v_real . DIRECTORY_SEPARATOR ) ) {
-					return;
+			static function () use ( $v_real, $base, $paths ): void {
+				// A later batch can activate an already rendered page even if c is absent.
+				foreach ( self::buildDirectories( $v_real ) as $dir ) {
+					self::removePages( $dir, $base, $paths );
 				}
-				self::removePages( $target_dir, $base, $paths );
 			}
 		);
 	}
@@ -738,6 +736,10 @@ final class NginxStatic {
 				continue;
 			}
 			$file = $target_dir . '/' . $rel;
+			// A symlink in a nested page path must never redirect a purge outside this build.
+			if ( realpath( dirname( $file ) ) !== dirname( $file ) ) {
+				continue;
+			}
 			if ( is_file( $file ) ) {
 				@unlink( $file );
 			}

@@ -1032,6 +1032,8 @@ final class Prebuilt {
 			$marks[ $path ] = microtime( true );
 		}
 		update_option( self::MARKS, array_slice( $marks, -500, null, true ), false );
+		// Invalidate the public hardlinks too, even without a host purge callback.
+		\SpacePress\Wp\NginxStatic::purgePaths( $paths );
 
 		return array_keys( $hit );
 	}
