@@ -936,6 +936,49 @@ $cases = array(
 			);
 		},
 	),
+	array(
+		'["Created", "café", "snow ☃", "line\nnext", null, undefined].map(statusText => { try { return new Response(null, {statusText}).statusText; } catch (e) { return e.name; } })',
+		fn () => array_map(
+			static function ( $status_text ) {
+				try {
+					return \SpacePress\FetchResponse::from( null, new JsObject( array( 'statusText' => $status_text ) ) )->statusText;
+				} catch ( JsError $error ) {
+					return $error->jsName;
+				}
+			},
+			array( 'Created', 'café', 'snow ☃', "line\nnext", null, Js::undefined() )
+		),
+	),
+	array(
+		'[Response.json(null).headers.get("content-type"), Response.json(null, { headers: {"Content-Type": "application/problem+json"} }).headers.get("content-type")]',
+		fn () => array( \SpacePress\FetchResponse::from_json( null )->headers->get( 'content-type' ), \SpacePress\FetchResponse::from_json( null, array( 'headers' => array( 'Content-Type' => 'application/problem+json' ) ) )->headers->get( 'content-type' ) ),
+	),
+	array(
+		'[undefined, null, NaN, () => 1, Symbol("x")].map(value => { try { return Response.json(value).ok; } catch (e) { return e.name; } })',
+		fn () => array_map(
+			static function ( $value ) {
+				try {
+					return \SpacePress\FetchResponse::from_json( $value )->ok;
+				} catch ( JsError $error ) {
+					return $error->jsName;
+				}
+			},
+			array( Js::undefined(), null, NAN, static fn () => 1, \SpacePress\JsSymbol::create( new JsArray( array( 'x' ) ) ) )
+		),
+	),
+	array(
+		'[199, 200, 201.9, 65736, -65336, 599, 600, null, NaN].map(status => { try { return new Response(null, {status}).status; } catch (e) { return e.name; } })',
+		fn () => array_map(
+			static function ( $status ) {
+				try {
+					return \SpacePress\FetchResponse::from( null, new JsObject( array( 'status' => $status ) ) )->status;
+				} catch ( JsError $error ) {
+					return $error->jsName;
+				}
+			},
+			array( 199, 200, 201.9, 65736, -65336, 599, 600, null, NAN )
+		),
+	),
 	// ---- JSON
 	array(
 		'JSON.stringify({a: [1, {b: 2}], c: "x/é \"", d: 1.0, e: NaN, f: -0, g: [], h: 1e21, i: () => 1, j: [() => 1, Infinity]}, null, 2)',
