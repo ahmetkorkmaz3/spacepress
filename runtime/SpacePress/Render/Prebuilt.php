@@ -1057,8 +1057,8 @@ final class Prebuilt {
 				// Remember the newest evicted timestamp. A slow render of an evicted
 				// path must still be rejected, even during a large bulk edit.
 				if ( count( $marks ) > 500 ) {
-					$floor     = max( array_slice( $marks, 0, -499, true ) );
-					$marks     = array( '' => $floor ) + array_slice( $marks, -499, null, true );
+					$floor = max( array_slice( $marks, 0, -499, true ) );
+					$marks = array( '' => $floor ) + array_slice( $marks, -499, null, true );
 				}
 				update_option( self::MARKS, $marks, false );
 				foreach ( $files as $pair ) {
