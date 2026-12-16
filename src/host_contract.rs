@@ -64,12 +64,12 @@ pub const HOOKS: &[(&str, &str, &str)] = &[
     (
         "sp_image_provider",
         "filter",
-        "supply a custom PNG provider for a page and image path. Return `null` for the compiled template, or an array with a `render` callback and an optional `revision` or `ttl` for cache reuse",
+        "supply a PNG, JPEG or WebP up to 4 MiB for a page and image path. Return `null` for the compiled template, or an array with either prebuilt `bytes` or a lazy `render` callback. SpacePress hashes prebuilt bytes. For callback reuse, supply a `revision` or a positive `ttl` in seconds",
     ),
     (
         "sp_render_image",
         "filter",
-        "render the supplied image description as PNG bytes, or return `null` to delegate to the binary configured with `SP_IMAGE_BINARY`",
+        "render the supplied image description as PNG, JPEG or WebP bytes up to 4 MiB, or return `null` to delegate to the binary configured with `SP_IMAGE_BINARY`",
     ),
     (
         "sp_image_cache_dir",
