@@ -439,13 +439,7 @@ final class Cache {
 	}
 
 	private static function dependency_written( string $key ): void {
-		$found = self::run( 'SELECT DISTINCT "url" FROM {reads} WHERE "kind" = ? AND "item" = ?', array( $key, '*' ) );
-		\SpacePress\Wp\Purges::recorded(
-			array(
-				...RoutePlan::urls( Plugin::instance(), $key ),
-				...array_map( static fn ( array $r ): string => self::address( (string) $r['url'] ), $found ),
-			)
-		);
+		self::changed( $key, '*' );
 	}
 
 	/** Extensions::onWritten: inside the write's transaction; Wp\Purges announces after commit. */
@@ -457,18 +451,26 @@ final class Cache {
 		if ( null === $spec ) {
 			return;
 		}
-		$pk    = $spec['primaryKey'] ?? 'id';
-		$id    = $row[ $pk ] ?? $previous[ $pk ] ?? null;
-		$found = self::run(
-			'SELECT DISTINCT "url" FROM {reads} WHERE "kind" = ? AND ("item" = ? OR "item" = ?)',
-			array( $collection, '*', (string) $id ),
-		);
-		\SpacePress\Wp\Purges::recorded(
-			array(
-				...RoutePlan::urls( Plugin::instance(), $collection ),
+		$pk = $spec['primaryKey'] ?? 'id';
+		self::changed( $collection, (string) ( $row[ $pk ] ?? $previous[ $pk ] ?? '' ) );
+	}
+
+	private static function changed( string $key, string $item ): void {
+		$images = false !== has_action( 'sp_purge_urls', array( ImageCache::class, 'purge' ) );
+		$lookup = static function () use ( $key, $item, $images ): array {
+			$found = self::run(
+				'SELECT DISTINCT "url" FROM {reads} WHERE "kind" = ? AND ("item" = ? OR "item" = ?)',
+				array( $key, '*', $item ),
+				$images
+			);
+			return array(
+				...RoutePlan::urls( Plugin::instance(), $key ),
 				...array_map( static fn ( array $r ): string => self::address( (string) $r['url'] ), $found ),
-			)
-		);
+			);
+		};
+		// With private image files, do the lookup after commit on the primary. A first
+		// render might publish between the write transaction's snapshot and its commit.
+		\SpacePress\Wp\Purges::recorded( $images ? $lookup : $lookup() );
 	}
 
 	/**
@@ -487,6 +489,10 @@ final class Cache {
 		return array_map( static fn ( array $r ): string => self::address( (string) $r['url'] ), $found );
 	}
 
+	private static function canonical( string $path ): string {
+		return null === Images::source( $path ) ? \SpacePress\Wp\AppRouter::address( $path ) : $path;
+	}
+
 	/**
 	 * The address a recorded URL is cached under, absolute: the page as WordPress links it, the one
 	 * spelling the router answers (the other redirects there). A row recorded before addresses were
@@ -495,7 +501,7 @@ final class Cache {
 	private static function address( string $url ): string {
 		$path  = (string) ( wp_parse_url( $url, PHP_URL_PATH ) ?? '/' );
 		$query = (string) ( wp_parse_url( $url, PHP_URL_QUERY ) ?? '' );
-		return home_url( \SpacePress\Wp\AppRouter::address( $path ) . ( '' !== $query ? '?' . $query : '' ) );
+		return home_url( self::canonical( $path ) . ( '' !== $query ? '?' . $query : '' ) );
 	}
 
 	/**
@@ -511,7 +517,7 @@ final class Cache {
 		if ( '' !== $base && str_starts_with( $path, $base ) ) {
 			$path = substr( $path, strlen( $base ) ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 		}
-		return \SpacePress\Wp\AppRouter::address( $path ) . ( '' !== $query ? '?' . $query : '' );
+		return self::canonical( $path ) . ( '' !== $query ? '?' . $query : '' );
 	}
 
 	/** @param list<int|float|string|null> $params @return list<array<string, mixed>> */

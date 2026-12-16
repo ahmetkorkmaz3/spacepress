@@ -43,7 +43,7 @@ static CANONICAL: LazyLock<regex::Regex> =
     LazyLock::new(|| pattern(r#"(?i)<link[^>]*\brel=["']canonical["'][^>]*>\s*"#));
 static META_URL: LazyLock<regex::Regex> = LazyLock::new(|| {
     pattern(
-        r#"(?i)<meta[^>]*\b(?:property|name)=["'](?:og:url|og:image|og:image:url|og:image:secure_url|twitter:image|twitter:url)["'][^>]*>\s*"#,
+        r#"(?i)<meta[^>]*\b(?:property|name)=["'](og:url|og:image|og:image:url|og:image:secure_url|twitter:image|twitter:url)["'][^>]*>\s*"#,
     )
 });
 static CONTENT: LazyLock<regex::Regex> = LazyLock::new(|| pattern(r#"(?i)\bcontent=("([^"]*)"|'([^']*)')"#));
@@ -334,7 +334,13 @@ struct Report {
 }
 
 /// The exported file paths and optional queries used to fetch their contents.
-type Assets = BTreeMap<String, String>;
+#[derive(Default)]
+struct Assets {
+    files: BTreeMap<String, String>,
+    // A card can be addressed solely by its query. Fetch every variant so differing
+    // responses for one output file trigger the same refusal as module imports.
+    images: AssetRequests,
+}
 type AssetRequests = BTreeSet<(String, String)>;
 
 struct Export<'a> {
@@ -343,6 +349,7 @@ struct Export<'a> {
     origin: String,
     home: String,
     flags: &'a Flags,
+    image_paths: Vec<String>,
     listing: &'a Value,
     name: String,
     /// Public actions by name: a client component may call them on `--site`.
@@ -369,6 +376,11 @@ impl<'a> Export<'a> {
             .into();
         Ok(Export {
             agent,
+            image_paths: schema
+                .app
+                .iter()
+                .flat_map(|app| app.image_paths.values().cloned())
+                .collect(),
             origin,
             home: home.path().trim_end_matches('/').to_string(),
             flags,
@@ -493,7 +505,7 @@ impl<'a> Export<'a> {
             .prefix(".spacepress-export-")
             .tempdir_in(parent)
             .map_err(|e| e.to_string())?;
-        let mut assets = Assets::new();
+        let mut assets = Assets::default();
         let mut refusals = Vec::new();
         for page in &pages {
             let mut html = self.rewrite(&page.html, &page.path, &exported, &moved, &mut assets, &mut refusals);
@@ -525,8 +537,9 @@ impl<'a> Export<'a> {
         }
         // Assets, and what they reference in turn (a stylesheet's fonts and images, a module's imports).
         let mut files = 0;
-        let mut queue: Vec<_> = assets.into_iter().collect();
-        let mut seen: AssetRequests = queue.iter().cloned().collect();
+        let mut seen = assets.images;
+        seen.extend(assets.files);
+        let mut queue: Vec<_> = seen.iter().cloned().collect();
         let mut written = BTreeSet::new();
         while let Some((path, query)) = queue.pop() {
             let (status, _, body) = self.get(&format!("{}{path}{query}", self.home), None)?;
@@ -535,7 +548,12 @@ impl<'a> Export<'a> {
                     "{path}{query} answered {status}; the pages reference it, so the export needs it"
                 ));
             }
-            let output = stage.path().join(asset_file(&path)?);
+            if managed_image(&path, &self.image_paths) && !body.starts_with(b"\x89PNG\r\n\x1a\n") {
+                return Err(format!("{path}: the managed card did not return a PNG"));
+            }
+            let output = stage
+                .path()
+                .join(asset_file(&exported_asset(&path, &self.image_paths))?);
             let mut body = body;
             if path.ends_with(".css") || crate::assets::is_javascript(&path) {
                 let text = String::from_utf8_lossy(&body);
@@ -557,6 +575,9 @@ impl<'a> Export<'a> {
                 body = rewritten.into_bytes();
             }
             if written.insert(output.clone()) {
+                if output.exists() {
+                    return Err(format!("{path}: asset conflicts with an exported page"));
+                }
                 write(&output, &body)?;
                 files += 1;
             } else if std::fs::read(&output).map_err(|e| format!("{}: {e}", output.display()))? != body {
@@ -707,7 +728,7 @@ impl<'a> Export<'a> {
         refusals: &mut Vec<String>,
     ) -> String {
         let html = &self.srcsets(html, assets);
-        let html = &self.meta_urls(html, page);
+        let html = &self.meta_urls(html, page, assets);
         let attribute = &*URL_ATTRIBUTE;
         let mut out = String::with_capacity(html.len());
         let mut last = 0;
@@ -809,7 +830,7 @@ impl<'a> Export<'a> {
     /// `<link rel="canonical">` and Open Graph and Twitter URLs name where the export is served:
     /// `--site-url` and the page's path. Without `--site-url` they are left out (a relative one is
     /// not a valid canonical), so no page names the WordPress that rendered it.
-    fn meta_urls(&self, html: &str, page: &str) -> String {
+    fn meta_urls(&self, html: &str, page: &str, assets: &mut Assets) -> String {
         let (canonical, meta, content) = (&*CANONICAL, &*META_URL, &*CONTENT);
         let html = match &self.flags.site_url {
             Some(_) => canonical
@@ -833,11 +854,21 @@ impl<'a> Export<'a> {
                 .replace("&#038;", "&")
                 .replace("&amp;", "&");
             match (self.local_path(&value), &self.flags.site_url) {
-                (Some(local), Some(site)) => tag.replacen(
-                    m.get(0).expect("m").as_str(),
-                    &format!("content=\"{}\"", xml(&format!("{site}{}{local}", self.flags.base))),
-                    1,
-                ),
+                (Some(local), Some(site)) => {
+                    let target = if c[1].to_ascii_lowercase().contains(":image") {
+                        let (path, suffix) = split_suffix(&local);
+                        let query = suffix.split('#').next().unwrap_or_default();
+                        assets.images.insert((path.to_owned(), query.to_owned()));
+                        format!("{}{suffix}", exported_asset(path, &self.image_paths))
+                    } else {
+                        local
+                    };
+                    tag.replacen(
+                        m.get(0).expect("m").as_str(),
+                        &format!("content=\"{}\"", xml(&format!("{site}{}{target}", self.flags.base))),
+                        1,
+                    )
+                }
                 (Some(_), None) => String::new(),
                 (None, _) => tag.to_string(),
             }
@@ -850,7 +881,7 @@ impl<'a> Export<'a> {
         STYLE
             .replace_all(html, |c: &regex::Captures| {
                 for found in self.referenced_styles(&c[2], "/inline.css") {
-                    assets.entry(found).or_default();
+                    assets.files.entry(found).or_default();
                 }
                 format!("{}{}{}", &c[1], self.relink(&c[2]), &c[3])
             })
@@ -1154,7 +1185,7 @@ fn public_module_query(suffix: &str) -> Option<&str> {
 }
 
 fn record_asset(assets: &mut Assets, path: &str, suffix: &str) {
-    let versioned = assets.entry(path.to_string()).or_default();
+    let versioned = assets.files.entry(path.to_string()).or_default();
     if let Some(query) = public_module_query(suffix) {
         *versioned = query.to_string();
     }
@@ -1192,6 +1223,22 @@ fn file_of(path: &str, extension: &str) -> Result<PathBuf, String> {
         }
     }
     Ok(file)
+}
+
+// Live card URLs avoid host rules that make all PNGs immutable. The exported
+// file needs an extension so a static host can infer its media type.
+fn managed_image(path: &str, paths: &[String]) -> bool {
+    (path.starts_with("/__sp/og/") && path.ends_with("/image"))
+        || (!path.rsplit('/').next().unwrap_or("").contains('.')
+            && paths.iter().any(|pattern| crate::app::image_overlaps(pattern, path)))
+}
+
+fn exported_asset(path: &str, paths: &[String]) -> String {
+    if managed_image(path, paths) {
+        format!("{path}.png")
+    } else {
+        path.to_string()
+    }
 }
 
 /// The file an asset path is written to: its decoded segments, refused as for a page.
@@ -1376,6 +1423,49 @@ mod tests {
     }
 
     #[test]
+    fn metadata_only_images_become_files_at_the_export_origin() {
+        let listing = serde_json::json!({});
+        let flags = parse(&[
+            "--base".into(),
+            "/docs".into(),
+            "--site-url".into(),
+            "https://public.test".into(),
+        ])
+        .unwrap();
+        let export = Export::new(
+            "https://render.test",
+            &flags,
+            &crate::schema::Schema::default(),
+            &listing,
+        )
+        .unwrap();
+        let html = concat!(
+            r#"<meta property="og:url" content="https://render.test/news">"#,
+            r#"<meta property="og:image" content="https://render.test/__sp/og/news/image">"#,
+            r#"<meta name="twitter:image" content="/covers/news.png?slug=one#cover">"#,
+            r#"<meta property="og:image" content="/covers/news.png?slug=two">"#,
+            r#"<meta property="og:image" content="https://external.test/image">"#
+        );
+        let mut assets = Assets::default();
+        let output = export.meta_urls(html, "/news", &mut assets);
+        assert!(
+            output.contains("https://public.test/docs/__sp/og/news/image.png"),
+            "{output}"
+        );
+        assert!(output.contains("https://public.test/docs/covers/news.png"));
+        assert!(output.contains("https://external.test/image"));
+        assert_eq!(
+            assets.images,
+            AssetRequests::from([
+                ("/__sp/og/news/image".into(), String::new()),
+                ("/covers/news.png".into(), "?slug=one".into()),
+                ("/covers/news.png".into(), "?slug=two".into())
+            ])
+        );
+        assert_eq!(exported_asset("/__sp/og/image", &[]), "/__sp/og/image.png");
+    }
+
+    #[test]
     fn the_export_fetches_the_versioned_public_module() {
         let flags = parse(&["--base".into(), "/docs".into()]).unwrap();
         let listing = serde_json::json!({});
@@ -1390,7 +1480,7 @@ mod tests {
             r#"<script type="module" src="https://render.example.test/module.mjs?mode=one&#038;spv=6a43#ready"></script>"#,
             r#"<link rel="modulepreload" href="https://render.example.test/module.mjs">"#,
         );
-        let mut assets = Assets::new();
+        let mut assets = Assets::default();
         let mut refusals = Vec::new();
         let output = export.rewrite(
             html,
@@ -1405,7 +1495,7 @@ mod tests {
             "{output}"
         );
         assert!(refusals.is_empty());
-        assert_eq!(assets["/module.mjs"], "?mode=one&spv=6a43");
+        assert_eq!(assets.files["/module.mjs"], "?mode=one&spv=6a43");
         assert_eq!(
             export
                 .rewrite_module(r#"import { name } from "./other.mjs";"#, "/scripts/module.mjs")

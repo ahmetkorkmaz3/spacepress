@@ -15,6 +15,29 @@ impl Compiler<'_, '_> {
         }
         let mut props = IndexMap::new();
         props.insert("params".to_string(), (Ty::Obj(params), false));
+        if crate::app::is_image_template(file) {
+            let strings =
+                |names: &[&str]| Ty::Obj(names.iter().map(|name| (name.to_string(), (Ty::Str, false))).collect());
+            let colors = Ty::Obj(
+                crate::style::COLOR_TOKENS
+                    .iter()
+                    .map(|key| (crate::style::color_key(key), (Ty::Str, false)))
+                    .collect(),
+            );
+            props.insert("path".into(), (Ty::Str, false));
+            props.insert("meta".into(), (strings(&["title", "description", "logo"]), false));
+            props.insert(
+                "style".into(),
+                (
+                    Ty::Obj(IndexMap::from([
+                        ("colors".into(), (colors, false)),
+                        ("radius".into(), (Ty::Str, false)),
+                        ("fonts".into(), (strings(&["sans", "heading", "mono"]), false)),
+                    ])),
+                    false,
+                ),
+            );
+        }
         let app = self.schema.app.as_ref().expect("app routes");
         if let Some(search) = app.files.get(file).and_then(|f| f.search.as_ref()) {
             props.insert(
@@ -51,7 +74,7 @@ impl Compiler<'_, '_> {
             {
                 specs.iter().any(|s| {
                     s.local == *name
-                        && matches!(&s.imported, ImportName::Named(n) if n == "PageProps" || n == "LayoutProps" || n == "LoginProps")
+                        && matches!(&s.imported, ImportName::Named(n) if n == "PageProps" || n == "LayoutProps" || n == "LoginProps" || n == "ImageProps")
                 })
             }
             _ => false,

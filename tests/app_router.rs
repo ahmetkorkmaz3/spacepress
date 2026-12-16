@@ -10830,3 +10830,77 @@ export default async function Note({ params }: PageProps<"notes/[slug]">) {
     );
     println!("{}", String::from_utf8_lossy(&out.stdout));
 }
+
+#[test]
+fn managed_cards_follow_the_page_and_track_card_only_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path();
+    for (name, source) in [
+        (
+            "spacepress.config.ts",
+            r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "cardtest", admin: false, meta: { title: "Test" } });"#,
+        ),
+        (
+            "sp/app/notes/[slug]/page.tsx",
+            r#"import { notFound, type PageProps } from "spacepress/app";
+export default function Page({ params }: PageProps<"notes/[slug]">) {
+  if (params.slug === "missing") notFound();
+  return <main>{params.slug}</main>;
+}"#,
+        ),
+        (
+            "sp/app/notes/notice.ts",
+            r#"import { get_option } from "spacepress/server/wp";
+export function notice() { return String(get_option("cardtest_notice") || "No notice"); }"#,
+        ),
+        (
+            "sp/app/notes/opengraph-image.tsx",
+            r#"import { notice } from "./notice";
+import type { ImageProps } from "spacepress/app";
+export default function Card({ path }: ImageProps) {
+  return <div style={{width:"100%",height:"100%",fontSize:64}}>{notice()} {path}</div>;
+}"#,
+        ),
+        (
+            "sp/app/news/[slug]/page.tsx",
+            "export default function Page() { return <main>News</main>; }",
+        ),
+        (
+            "sp/app/news/[slug]/opengraph-image.tsx",
+            r#"import type { ImageProps } from "spacepress/app";
+export const imagePath = "/cards/:slug/image";
+export default function Card({ params }: ImageProps<"news/[slug]">) {
+  return <div>{params.slug}</div>;
+}"#,
+        ),
+        (
+            "sp/app/notes/manual/page.tsx",
+            r#"export const metadata = { ogImage: "/custom.png" };
+export default function Page() { return <main>Explicit</main>; }"#,
+        ),
+        (
+            "sp/app/notes/private/page.tsx",
+            r#"export const access = "subscriber";
+export default function Page() { return <main>Members</main>; }"#,
+        ),
+    ] {
+        let path = project.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    }
+    build(project);
+    let output = Command::new("php")
+        .arg(root().join("tests/php/managed_cards.php"))
+        .arg(project.join("sp/dist/wp-content"))
+        .env("SP_TEST_RENDERER", env!("CARGO_BIN_EXE_spacepress"))
+        .env("SP_WP_THEMES", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

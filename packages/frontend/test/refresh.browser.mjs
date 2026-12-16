@@ -211,11 +211,9 @@ test('React Fast Refresh preserves state on a real Studio WordPress page', { tim
     await waitForOutput('Updated.');
     assert.match(await bundle(), /Built again/);
     const rebuiltButton = page.getByRole('button', { name: 'Built again 0', exact: true });
-    for (let attempt = 0; attempt < 20 && !await rebuiltButton.isVisible(); attempt++) {
-      await new Promise((done) => setTimeout(done, 500));
-      await page.reload();
-    }
-    await rebuiltButton.waitFor();
+    // The live client reloads after a changed build. Manually reloading here races
+    // that navigation and can abort it before the new entry runs.
+    await rebuiltButton.waitFor({ timeout: 30000 });
     await page.close();
     await stop();
     await shut(plain);

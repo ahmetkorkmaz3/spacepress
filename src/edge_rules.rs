@@ -49,6 +49,9 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
     let mut bare_dir_redirects: BTreeSet<String> = BTreeSet::new();
 
     if let Some(app) = &schema.app {
+        for path in app.image_paths.values() {
+            private_prefixes.insert(path.split(':').next().unwrap_or(path).to_owned());
+        }
         for route in &app.routes {
             let is_literal = !route.pattern.split('/').any(|s| s.starts_with([':', '*']));
             let class = route.plan.as_ref().map(|p| p.class);
@@ -91,6 +94,9 @@ pub(crate) fn render_edge_rules_json(schema: &Schema) -> String {
         json!({ "field": "http.path", "op": "starts_with", "value": "/wp-json/" }),
         json!({ "field": "http.path", "op": "starts_with", "value": "/identity/" }),
     ];
+    if schema.app.as_ref().is_some_and(|app| app.image_revision.is_some()) {
+        bypass_conditions.push(json!({ "field": "http.path", "op": "starts_with", "value": "/__sp/og/" }));
+    }
     // Deduplicate redundant child prefixes (e.g. `/portal/` already covers `/portal/tickets/`)
     // to conserve WP Cloud's 50-condition rule budget.
     let mut minimal_private_prefixes: Vec<String> = Vec::new();

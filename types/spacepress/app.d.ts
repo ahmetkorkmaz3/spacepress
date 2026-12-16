@@ -34,6 +34,15 @@ export interface PageProps<R extends keyof Routes | string = string, S = Record<
   db: ReadOnlyDb;
 }
 
+/** A public social image receives the canonical page path and anonymous read-only data. */
+export interface ImageProps<R extends keyof Routes | string = string> {
+  params: Params<R>;
+  path: string;
+  meta: { title: string; description: string; logo: string };
+  style: { colors: Record<string, string>; radius: string; fonts: { sans: string; heading: string; mono: string } };
+  db: ReadOnlyDb;
+}
+
 /** What a layout receives: its params, current user, read-only db, and the rendered children. */
 export interface LayoutProps<R extends keyof Routes | string = string> {
   params: Params<R>;

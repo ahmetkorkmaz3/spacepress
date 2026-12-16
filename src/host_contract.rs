@@ -57,6 +57,26 @@ pub const LIVE_UPDATES: &[(&str, &str)] = &[
 /// Filters and actions a host implements or listens to. Every one is called by the runtime.
 pub const HOOKS: &[(&str, &str, &str)] = &[
     (
+        "sp_image_allowed",
+        "filter",
+        "veto a managed card with `false` when the source page or image is restricted. Receives the current decision and the page and image paths, including any home subdirectory",
+    ),
+    (
+        "sp_image_provider",
+        "filter",
+        "supply a custom PNG provider for a page and image path. Return `null` for the compiled template, or an array with a `render` callback and an optional `revision` or `ttl` for cache reuse",
+    ),
+    (
+        "sp_render_image",
+        "filter",
+        "render the supplied image description as PNG bytes, or return `null` to delegate to the binary configured with `SP_IMAGE_BINARY`",
+    ),
+    (
+        "sp_image_cache_dir",
+        "filter",
+        "a dedicated private directory for revocable generated images, isolated by site and preview. It must never be directly web-accessible",
+    ),
+    (
         "sp_mail_transport",
         "filter",
         "optional: delivers `mail.send` messages itself by returning `true`, refuses one for a retry with `false` or a throw, or returns `null` to leave it to WordPress's `wp_mail()` (before this, `null` was a refusal and managed builds refused mail without a transport)",
