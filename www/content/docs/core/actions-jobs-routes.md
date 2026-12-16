@@ -12,6 +12,20 @@ Use `query()` to read data and `mutation()` to write it. SpacePress validates
 the input before passing it to the handler as the second parameter.
 The first parameter supplies the context, including the visitor's `db`.
 
+In 1.0.1, type the second parameter and check its values in the handler.
+For example, the [starter](/quick-start) checks the length of the submitted name.
+
+```ts
+import { query } from "spacepress";
+
+export const greeting = query({ access: "anyone" }, (_ctx, { name }: { name: string }) => {
+  return { message: `Hello, ${name}!` };
+});
+```
+
+The `input` option in the examples below requires the unreleased compiler on `main`.
+It lets you declare validation rules with the same fields you use for storage.
+
 Put the exports in `sp/server.ts` or another `.ts` file under `sp/` outside
 the reserved directories. In this shared task board, any signed-in member
 can read, create and complete tasks. For private projects, [filter rows by

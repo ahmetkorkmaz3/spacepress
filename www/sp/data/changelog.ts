@@ -12,20 +12,25 @@ type Release = {
 export const releases: Release[] = [
   {
     id: "latest",
-    title: "Latest release",
+    title: "Unreleased",
     date: "",
     dateLabel: "Changes since 1.0.1",
-    compare: "v1.0.1...09b7164a3857ffd57147a66f796cc0b47fc6d8e2",
+    compare: "v1.0.1...main",
     changes: [
       {
-        topic: "Upgrade",
+        topic: "Local builds",
         href: "/docs/getting-started/installation#upgrade-an-existing-app",
-        text: "Update the project CLI, then run `spacepress generate` to recreate local types, the client, OpenAPI and theme CSS. Commit migrations and locks alongside the source.",
+        text: "On 1.0.1, use `spacepress build`. The new `spacepress generate` command on `main` refreshes types, the client, OpenAPI and theme CSS without writing migrations, locks or plugins.",
+      },
+      {
+        topic: "Action inputs",
+        href: "/docs/core/actions-jobs-routes#server-functions",
+        text: "Declare query and mutation inputs with field builders or reuse a column’s constraints. On 1.0.1, type the handler’s second parameter and validate its values in the handler.",
       },
       {
         topic: "Editable imports",
         href: "/docs/operations/admin#import-an-editable-page",
-        text: "Preview an HTML or React page with `npx spacepress-blocks editable` and `--dry-run`. Generate a project to let editors change text, images and links in Gutenberg.",
+        text: "With Blocks built from `main`, preview an HTML or React page with `npx spacepress-blocks editable` and `--dry-run`. Generate a project to let editors change text, images and links in Gutenberg.",
       },
       {
         topic: "In-place editing",

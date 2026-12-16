@@ -150,7 +150,7 @@ import { f, mutation, table } from "spacepress";
 export const rsvps = table({
   email: f.email().max(191),
   seats: f.integer().min(1).max(5),
-});
+}, { access: { read: "editor" } });
 
 export const reserve = mutation(
   { access: "anyone", rateLimit: "30/min", input: { email: rsvps.email, seats: rsvps.seats } },
@@ -423,7 +423,7 @@ export function HomeExamples() {
             <div>
               <h2 id="server-form-title">Pages work without JavaScript.</h2>
               <p>
-                Server TSX renders HTML in PHP. A form posts to a mutation with <code>&lt;form action&gt;</code> and returns validation errors or a confirmation. Add <code>"use interactive"</code> or <code>"use client"</code> where you need browser code.
+                Server TSX renders HTML in PHP. A form posts to a mutation with <code>&lt;form action&gt;</code> and returns validation errors or a confirmation. These examples use the <code>input</code> option from <code>main</code>. For 1.0.1, <Link href="/docs/core/actions-jobs-routes#server-functions">type the handler parameter</Link>.
               </p>
             </div>
             <img src={camp} alt="" className="home-camp" loading="lazy" decoding="async" />

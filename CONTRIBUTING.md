@@ -237,7 +237,7 @@ the server's access boundaries against the real pinned Gutenberg plugin.
 
 ## Releases
 
-The repository publishes four npm packages:
+The release workflow publishes `spacepress`, `create-spacepress` and the platform binaries to npm. Download the Astro and Blocks tarballs from [GitHub Releases](https://github.com/spacefast/spacepress/releases).
 
 | Package | Directory | Version | What |
 |---|---|---|---|

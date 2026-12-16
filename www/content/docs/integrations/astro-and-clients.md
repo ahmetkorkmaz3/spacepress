@@ -6,9 +6,8 @@ order: 4
 status: published
 publishedAt: 2026-11-21T09:12:00.000Z
 ---
-After cloning a project or changing the schema, run `npx spacepress generate`
-to refresh the frontend types and client locally. It leaves migrations and
-lock files alone. Both `spacepress dev` and `spacepress build` also write
+After cloning a project or changing the schema, run `npx spacepress build`
+to refresh the frontend types and client. The development server also writes
 these files to `sp/_generated/` (or `<dir>/_generated/` with `defineConfig({ dir })`).
 Neither import includes server code. See [what to commit](/docs/getting-started/project-structure#what-to-commit).
 
@@ -33,7 +32,7 @@ A query or mutation with `agents: false` stays off REST discovery and MCP, but t
 
 ## The typed client
 
-Run `npx spacepress generate` in the [starter project](/docs/getting-started/installation). Use the generated client from a server script or external frontend. Replace the example REST root with your WordPress site's URL followed by `/wp-json`.
+Run `npx spacepress build` in the [starter project](/docs/getting-started/installation). Use the generated client from a server script or external frontend. Replace the example REST root with your WordPress site's URL followed by `/wp-json`.
 
 ```ts
 import { createClient, SpacePressError } from "./sp/_generated/client/index.ts";
@@ -56,7 +55,7 @@ On a SpacePress page, `createClient()` reads the REST root, API namespace, and s
 
 For external sign-in, set `auth: { clientId, redirectUri }` to use SpacePress Identity. Keep application passwords in server-side code.
 
-For a changing feed use `client.notes.paginate({ keyset: "desc", limit: 10 })`.
+With a client built from `main`, use `client.notes.paginate({ keyset: "desc", limit: 10 })` for a changing feed. On 1.0.1, omit `keyset`.
 Both awaiting and subscribing use the same [ID boundary](/docs/core/queries-and-access#page-a-changing-feed-by-id)
 through `_live`. In a client component, use `useLive(api.notes.paginate({ keyset: "desc", limit: 10 }))`. Omit `orderBy`, `offset` and `deleted` in this mode.
 The `#sp/api` reference returns plain rows. Use `client.notes.paginate()` or a
@@ -154,10 +153,10 @@ The `spacepress` npm package also exports `spacepress/client` and `spacepress/re
 
 ## `@spacepress/astro`
 
-Use Node.js 22.23.4 or later and Astro 7.4 or later within the 7.x series. The [Astro integration](https://github.com/spacefast/spacepress/tree/main/packages/astro) ships in the SpacePress repository. With a checkout at `../spacepress`, run this command in your Astro project.
+Use Node.js 22.23.4 or later and Astro 7.4 or later within the 7.x series. Download `spacepress-astro-0.1.0.tgz` from the [1.0.1 release](https://github.com/spacefast/spacepress/releases/tag/v1.0.1) into your Astro project, then install it locally.
 
 ```bash
-npm install --install-links ../spacepress/packages/astro
+npm install ./spacepress-astro-0.1.0.tgz
 ```
 
 Set `SP_URL` to the WordPress site URL in the Astro environment. Choose a loader based on when you need the data.

@@ -149,7 +149,7 @@ add nonces or manage scripts see them.
 
 ### Navigate with Link
 
-Import `Link` from `"spacepress/app"` in a page or a React island. A root-relative
+Import `Link` from `"spacepress/app"` in a server page. A root-relative
 document link keeps visitors on the current host, including an embedded preview.
 The next example uses a native server component. Its `prefetch` prop is only
 available with the WordPress router. For `sp/app/notes/page.tsx` and
@@ -163,20 +163,21 @@ export function Navigation() {
   return (
     <nav>
       <Link href="/notes" prefetch>Notes</Link>
-      <Link href="/map" reloadDocument>Open map</Link>
+      <a href="/map">Open map</a>
     </nav>
   );
 }
 ```
 
-Use `prefetch` to prepare a page for navigation and `reloadDocument` for a
+Use `prefetch` to prepare a page for navigation. Use an ordinary anchor for a
 page that runs a script on document load. On server pages rendered per request,
 `requireAuth` tells WordPress to build a sign-in URL for signed-out visitors.
 Enforce access on the destination page too.
 
-In a React island, write `<Link href="/notes">Notes</Link>`. It renders an
-ordinary anchor. React accepts `reloadDocument` and excludes the WordPress
-options `prefetch` and `requireAuth`.
+In a React island on 1.0.1, write `<a href="/notes">Notes</a>`.
+The unreleased compiler on `main` also supports `<Link href="/notes">Notes</Link>`
+in React and adds `reloadDocument` to force a full page load. The WordPress
+options `prefetch` and `requireAuth` apply only to server pages.
 
 ### Render a nested document
 
@@ -208,7 +209,9 @@ so the renderer escapes it.
 
 ### List a collection
 
-`<CollectionLoop>` lists a collection's items. Use it instead of mapping over `db.<kind>.list()` yourself: WordPress runs the loop (`core/query` and `core/post-template`), so plugins and themes see each post, and SpacePress pages it and purges it for you.
+On 1.0.1, map over the rows returned by `db.notes.list()`. The `CollectionLoop` component and `KindRow` type below require `main`.
+
+`<CollectionLoop>` runs the WordPress Query Loop (`core/query` and `core/post-template`) so plugins and themes see each post. SpacePress handles pagination and cache invalidation.
 
 ```tsx
 // sp/app/whats-new/page.tsx
@@ -345,6 +348,8 @@ return path and, for a signed-in render, the REST nonce. The browser comes back
 to the page with a `303`. Once the router script runs, the same post goes
 through `fetch` and the page swaps in place.
 
+The `input` option below requires `main`. For 1.0.1, see [typed handler parameters](/docs/core/actions-jobs-routes#server-functions).
+
 ```ts
 // sp/server.ts
 import { f, mutation } from "spacepress";
@@ -448,7 +453,7 @@ with the island. Inside `<Live>`, SpacePress also keeps server-rendered props
 so a change to the description can refresh the island.
 
 <Warning title="Server modules stay on the server">
-A `"use client"` file cannot import runtime values from `"spacepress/server"` or `"spacepress/server/*"`, even through another module. From `"spacepress/app"`, you can import types and the named [`Link`](#navigate-with-link) component. Importing `Link` as a value selects the React runtime. Keep helpers such as `notFound` in the server page. Use `api` to read and write data.
+A `"use client"` file cannot import runtime values from `"spacepress/server"` or `"spacepress/server/*"`, even through another module. From `"spacepress/app"`, you can import types and, on `main`, the named [`Link`](#navigate-with-link) component. Importing `Link` as a value selects the React runtime. Keep helpers such as `notFound` in the server page. Use `api` to read and write data.
 </Warning>
 
 ### Defer an island

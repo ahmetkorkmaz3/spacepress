@@ -95,6 +95,8 @@ Use `f.number()` for a finite number, including fractions. Store a calendar date
 
 ## Reuse fields and infer types
 
+Reusing columns in a mutation’s `input` requires `main`. On 1.0.1, [type the handler parameter](/docs/core/actions-jobs-routes#server-functions).
+
 Define a plain object of field builders or columns once. Pass it to a table,
 collection, group, repeater or
 [server function](/docs/core/actions-jobs-routes#server-functions).
@@ -126,7 +128,7 @@ Use `f.ref()` for a new relationship. Each list of relationships needs its own
 `f.ref(kind).many()` or `f.terms(taxonomy)` declaration. To accept an array of
 IDs in an action, use `f.json<number[]>()`.
 
-Use `KindRow<"orders">` to refer to the registered row by name in a reusable
+On `main`, use `KindRow<"orders">` to refer to the registered row by name in a reusable
 package. Use `InferInsertModel<typeof orders>` for a create operation and
 `Pick<Order, "id" | "lines">` for selected columns. Use `f.json<T>()` for a
 predefined JSON format such as a signed manifest. SpacePress handles serialization.

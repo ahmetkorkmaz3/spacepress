@@ -1,9 +1,9 @@
 {
   "content/docs/core/actions-jobs-routes.md": {
     "uid": "zr_cafaa9320a72607c6f4f",
-    "before": "sha256:ae382a01ad0ddc0bf27283708a9cfc242e14ff1ca2759ef27431864223bd8234",
-    "after": "sha256:5ede6de3db13f586dea3434d3d77076fe38d34259b6be9fa88ce801d9ec93197",
-    "source": "sha256:6f10409d9e10d0ea5858aa8580a28a95015167308cdbf160d7db6292227a4331"
+    "before": "sha256:5ede6de3db13f586dea3434d3d77076fe38d34259b6be9fa88ce801d9ec93197",
+    "after": "sha256:765cfd467b2854f91943559ce22478ecc45588d666420141bd8aa616c35f6ac6",
+    "source": "sha256:a49024b5fc3e98751ee21caaeb245afc969a2d63408918a171106654efcec029"
   },
   "content/docs/core/index.md": {
     "uid": "zr_d0b2392cf818d42828f0",
@@ -13,21 +13,21 @@
   },
   "content/docs/core/pages-and-islands.md": {
     "uid": "zr_8ef18da62562fe42af48",
-    "before": "sha256:a9e408b89e9a2696f41ba2d3ec869acdc3b667cadfb2b8f03ea13092c6b7618a",
-    "after": "sha256:86a7466880a019b300bfb8c05a0a8fbf82970cdbecd61204bffca9153c5ea152",
-    "source": "sha256:6482ba6f6963168883015921b804b331ec105eef51e9f88a94d620a04cf2a977"
+    "before": "sha256:86a7466880a019b300bfb8c05a0a8fbf82970cdbecd61204bffca9153c5ea152",
+    "after": "sha256:9f16e75859428d3ef2ae9e487e4047a0206b454562537b65766f7893cd3fce83",
+    "source": "sha256:07af3cc61d1b19382fdebe69e3b605726668b2a2ba0f7ce4766bc49f46b9e24d"
   },
   "content/docs/core/queries-and-access.md": {
     "uid": "zr_863af58e96e756fc5907",
-    "before": "sha256:99a63b487bdeafa29f99072100aebe28a89b8b7e586ab2c5f428bf4e5e2b2c2a",
-    "after": "sha256:d74e25a6518aeefbe0bd477b80798a31dc7698c40b80701566d19f0ce01501e1",
-    "source": "sha256:15f4d3e67fa813aaf3be70de6a07afdbcef1b2c72f196c411dab331b355a61cf"
+    "before": "sha256:d74e25a6518aeefbe0bd477b80798a31dc7698c40b80701566d19f0ce01501e1",
+    "after": "sha256:5ea053ca95a2395f946978d0d43a4b58880cc08f849ebe73723c7de7bee2fe9e",
+    "source": "sha256:0fe9cb7fda29b74d43d881f749013f2fab364fbe2e351efcc1046c81f8a9d334"
   },
   "content/docs/core/schema-and-storage.md": {
     "uid": "zr_79c58e3d26cdbacc20be",
-    "before": "sha256:ce351c36e457245dff1e6497828ad5b72f4aec17b5343915eb50f11e79aae9ea",
-    "after": "sha256:ba148f243a75edf7b2f7a8d113f6f597f76911e9b97bc51cc4c7e168ffedfa4a",
-    "source": "sha256:fcb06d23c8611f5f8d5f31c7c7e6606e1468dee34ef4b37297c06e9141128acc"
+    "before": "sha256:ba148f243a75edf7b2f7a8d113f6f597f76911e9b97bc51cc4c7e168ffedfa4a",
+    "after": "sha256:e1fd156c744c7906010ca26ac9a8c0344c85aa0b6f54fc5247fff32c73068c19",
+    "source": "sha256:b9c7bd18ba3a94d735e7ce42b40f1ae5282facd4d12e6fc29edf79ca8ca2e94e"
   },
   "content/docs/getting-started/index.md": {
     "uid": "zr_cee836123fa953ed9100",
@@ -37,21 +37,21 @@
   },
   "content/docs/getting-started/installation.md": {
     "uid": "zr_7920cac7a56f3e471e53",
-    "before": "sha256:c2b862241b160df12ee7348f60d196163c3b2fa105af8a42cd3e4325b4b765bd",
-    "after": "sha256:1d6488710e41910cd61e3ce1170d8d86b826243776dab4b07be0a6d85d6b1c14",
-    "source": "sha256:b29eb44435221b667c7ce2f13e98767b0396e72c12700c5f711485fd4548cf4c"
+    "before": "sha256:1d6488710e41910cd61e3ce1170d8d86b826243776dab4b07be0a6d85d6b1c14",
+    "after": "sha256:1cd6a82bb080590d561c57edb9557b704e868cea1c1d2a00755a4e5bc6da96ac",
+    "source": "sha256:d7789343abdf975d042e57b35858be8b05b37e56d6b5d0b7228b545b72360741"
   },
   "content/docs/getting-started/project-structure.md": {
     "uid": "zr_e76e7a887030c99a122b",
-    "before": "sha256:08d819ec9dbd563c474f63c32ae7b7f0896f7efdc25fb8e2a944c722db8d1fa9",
-    "after": "sha256:1580c35587c346863f285c3a80db6273242de936e0e433af07beecebf86b1730",
-    "source": "sha256:0295621c0d1ad02b711e5ba76c5341215df31083898d3efe0418bef7f06d3607"
+    "before": "sha256:1580c35587c346863f285c3a80db6273242de936e0e433af07beecebf86b1730",
+    "after": "sha256:14131b51c2aa706203b99e5fed4d5984cca5cca0e9732641ab36837ebaf5cc03",
+    "source": "sha256:38998e58fef4f0c411f704d24616db171ec69f0daf430973b7b6e73175b79765"
   },
   "content/docs/integrations/astro-and-clients.md": {
     "uid": "zr_989fad54379af473492f",
-    "before": "sha256:8d08395791a3663e44b7a16f9ea636cd1c2c13a20d1c3dd84b2865d09ec4021b",
-    "after": "sha256:c7fb8db4c661ef0edb867480fe67baa112df1b57c7af9985544ca552dca48dae",
-    "source": "sha256:216d563745a2336461980d58e7427d471cd990204b59402582186eb55060702d"
+    "before": "sha256:c7fb8db4c661ef0edb867480fe67baa112df1b57c7af9985544ca552dca48dae",
+    "after": "sha256:d21b789618ae69de69e916bce55cf0507d7a2382cf4f0b3e121f88b0c0cf9eeb",
+    "source": "sha256:4e3cac0ef6eb87f51ce9195c50368800fa4bc965909d4a357a8ddfa4437c43e1"
   },
   "content/docs/integrations/docs-package.md": {
     "uid": "zr_6b4be474d059a9533797",
@@ -73,9 +73,9 @@
   },
   "content/docs/integrations/react-email.md": {
     "uid": "zr_b8218b94d9e38e5891cc",
-    "before": "sha256:8e569a01a129a2f263802169cc3ae3c58ed26d7f5b1d5f84d35a30bbb404435c",
-    "after": "sha256:cfd9db968a59531bc9b53490de5f2ec1a391c6e176fef768f938927be90cc69d",
-    "source": "sha256:28e40d4d02aded13e02edd3cae407a2e20477517c3b0ebcfa031afee50b384ec"
+    "before": "sha256:cfd9db968a59531bc9b53490de5f2ec1a391c6e176fef768f938927be90cc69d",
+    "after": "sha256:b30077b9fa0eaf07ffd191b97dc59544c7da34b660cfd09784fb6eb476ac07e2",
+    "source": "sha256:d657c3499312af8a99cb23aebecb4a0cdb99e1b75c4454596489b750272c76a9"
   },
   "content/docs/integrations/woocommerce.md": {
     "uid": "zr_9ea0ec70d2a7500a544d",
@@ -85,15 +85,15 @@
   },
   "content/docs/operations/admin.md": {
     "uid": "zr_626d1bb925432e521de2",
-    "before": "sha256:00f51cc652d94a17d9d951ee86b0c134bbca528c5435050e3cced971f55bc3fa",
-    "after": "sha256:6b9b6d31d850dfb834e4b9165d0585d632be58e87c61e42ca441c32bfd0edc5f",
-    "source": "sha256:2736c745a8960c141ac1131d9c94d0fa3ffed6a048470ed1636d486e093a63b3"
+    "before": "sha256:6b9b6d31d850dfb834e4b9165d0585d632be58e87c61e42ca441c32bfd0edc5f",
+    "after": "sha256:1892e8eda8a015df8c5d01fd48bea6c546016dc127db32b4cf4de550f4940d06",
+    "source": "sha256:8eb33c20854344165a70e6739de30fc9b6e91f3d09ec20e1c1838e56c5bf3c6e"
   },
   "content/docs/operations/cli-and-deploy.md": {
     "uid": "zr_3f4039830d3c09ef98d3",
     "before": "sha256:7efd802310f2c9abf09d048521066930a7f36cd1b95d2549b75390edfd9f0a48",
-    "after": "sha256:09eab33fc2f6057f9e30732743a305e443cafd8427a04744bf99ab49b6613b70",
-    "source": "sha256:f42bd23358a6ef13dafb1f40126cf17d2deeb534c40838d922c5fb76c753d279"
+    "after": "sha256:be09c53214d0565ed20dbad4e9e483a2691d4cb41622b4379220d95f15d8714e",
+    "source": "sha256:46b566065174b7bc4813f8a10e2d55b0a4daefec5d9404adb396e22f23d03826"
   },
   "content/docs/operations/deploy-self-hosted.md": {
     "uid": "zr_41c9d0b1a28e7f34c004",

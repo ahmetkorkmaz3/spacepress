@@ -244,14 +244,14 @@ export function Part3Ecosystem() {
         <span className="sp-guide-num">14</span>
         <h2>Build and deployment<HeadingAnchor id="deploy-cli" label="Build and deployment" /></h2>
         <p>
-          After cloning a project, run <code>npx spacepress generate</code> to recreate editor types and the typed client. The checker compiles the project in memory and reports type errors
+          The checker compiles the project in memory and reports type errors
           and lint warnings. Add <code>--json</code> for diagnostics a coding agent can read.
         </p>
         <Cmd command="npx spacepress check" />
         <p>
           Run <code>npx spacepress dev</code> to try the site locally. Publish an article in SpacePress Admin and leave another as a draft. Open the published article as a signed-out
           reader, clap, and reload the page to verify the count persists. Confirm a draft stays private.
-          When the behavior matches your expectations, build the plugin files.
+          When the behavior matches your expectations, build the plugins, editor types and typed client.
         </p>
         <Cmd command="npx spacepress build" />
         <p>

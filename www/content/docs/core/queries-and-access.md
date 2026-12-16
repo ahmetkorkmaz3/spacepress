@@ -46,11 +46,11 @@ the next request, keeping the filters and sort order the same. A `null`
 cursor means the list has ended.
 
 ```ts
-import { f, query } from "spacepress";
+import { query } from "spacepress";
 
 export const noteTitles = query(
-	{ access: "anyone", input: { cursor: f.text().optional() } },
-	async ({ db }, { cursor }) => {
+	{ access: "anyone" },
+	async ({ db }, { cursor }: { cursor?: string }) => {
 		return await db.notes.paginate({
 			columns: { id: true, title: true },
 			orderBy: { publishedAt: "desc" },
@@ -65,6 +65,8 @@ For example, the first request can omit `cursor`. To start over after changing
 the filters, omit it again.
 
 ### Page a changing feed by ID
+
+Keyset pagination is unreleased on `main`. On 1.0.1, use the cursor example above.
 
 Use `keyset: "desc"` for highest IDs first or `"asc"` for lowest IDs first.
 The server reads past the last returned ID. Publishing a new item at the top
