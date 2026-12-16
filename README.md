@@ -94,7 +94,7 @@ Every capability is documented in [`www/content/docs/`](www/content/docs/) (publ
 |---|---|
 | `src/`, `crates/` | Rust compiler, type checker, linter, WASM compiler, and CLI (`spacepress`) |
 | `runtime/` | WordPress PHP runtime, identity, admin UI, plugin templates, and typed JS client |
-| `packages/` | Published npm packages (`spacepress`, `create-spacepress`, `@spacepress/astro`, `@spacepress/blocks`) and internal modules (`docs`, `frontend`, `client`, `todo`, `admin-ui`, `ui`) |
+| `packages/` | Published npm packages (`spacepress`, `create-spacepress`, plus per-platform `@spacepress/cli-*`), GitHub release adapter tarballs (`@spacepress/astro`, `@spacepress/blocks`), and internal modules (`docs`, `frontend`, `client`, `todo`, `admin-ui`, `ui`) |
 | [`examples/`](examples/) | Complete apps: `todo`, `drive-store`, `docs-site`, `full-site`, `blog`, `kitchen-sink`, `astro-garden`, `tauri-notes-with-signin` |
 | [`migrate/`](migrate/README.md) | Standalone `spacepress-migrate` importer (Astro, EmDash, Payload, Sanity, Zero) |
 | `skills/` | Agent skills embedded in `spacepress init` |
