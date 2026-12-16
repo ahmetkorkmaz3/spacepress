@@ -13,19 +13,13 @@ final class JsFormData implements \JsonSerializable, \Stringable {
 	private array $entries = array();
 
 	public function append( mixed $name, mixed $value, mixed $filename = JsUndefined::Value ): JsUndefined {
-		$this->entries[] = array(
-			'name'  => Js::str( $name ),
-			'value' => self::entry_value( $value, $filename, 'append' ),
-		);
+		$this->entries[] = self::entry( $name, $value, $filename, func_num_args() === 3 );
 		return JsUndefined::Value;
 	}
 
 	public function set( mixed $name, mixed $value, mixed $filename = JsUndefined::Value ): JsUndefined {
-		$name  = Js::str( $name );
-		$entry = array(
-			'name'  => $name,
-			'value' => self::entry_value( $value, $filename, 'set' ),
-		);
+		$entry = self::entry( $name, $value, $filename, func_num_args() === 3 );
+		$name  = $entry['name'];
 		$out   = array();
 		$added = false;
 		foreach ( $this->entries as $existing ) {
@@ -171,18 +165,23 @@ final class JsFormData implements \JsonSerializable, \Stringable {
 		return '[object FormData]';
 	}
 
-	private static function entry_value( mixed $value, mixed $filename, string $method ): string|JsBlob {
-		if ( $value instanceof JsBlob ) {
-			$resolved_name = JsUndefined::Value !== $filename ? Js::str( $filename ) : ( $value->name ?? 'blob' );
-			if ( $resolved_name === $value->name ) {
-				return $value;
-			}
-			return new JsBlob( $value->bytes, $value->type, $resolved_name, $value->lastModified ?: Js::now(), $value->parts ); // phpcs:ignore Universal.Operators.DisallowShortTernary.Found, WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Keep existing JsBlob property name.
+	/** @return array{name: string, value: string|JsBlob} */
+	private static function entry( mixed $name, mixed $value, mixed $filename, bool $has_filename ): array {
+		if ( $has_filename && ! $value instanceof JsBlob ) {
+			throw new JsError( 'FormData filename requires a Blob', 'TypeError' );
 		}
-		if ( JsUndefined::Value !== $filename ) {
-			throw new JsError( "Failed to execute '{$method}' on 'FormData': parameter 2 is not of type 'Blob'.", 'TypeError' );
+		$name = Js::str( $name );
+		if ( ! $value instanceof JsBlob ) {
+			$value = Js::str( $value );
+		} elseif ( $has_filename || null === $value->name ) {
+			$filename = $has_filename ? Js::str( $filename ) : 'blob';
+			$modified = null === $value->name ? Js::now() : $value->lastModified; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Keep the existing JsBlob property name.
+			$value    = new JsBlob( $value->bytes, $value->type, $filename, $modified, $value->parts );
 		}
-		return Js::str( $value );
+		return array(
+			'name'  => $name,
+			'value' => $value,
+		);
 	}
 
 	private static function escape_param( string $value ): string {

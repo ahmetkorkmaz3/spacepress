@@ -889,14 +889,17 @@ trait JsDynamic {
 			};
 		}
 		if ( $receiver instanceof JsFormData ) {
+			$required = match ( $name ) {
+				'append', 'set' => 2,
+				'delete', 'get', 'getAll', 'has', 'forEach' => 1,
+				default => 0,
+			};
+			if ( count( $a ) < $required ) {
+				throw new JsError( "FormData.$name requires at least $required arguments", 'TypeError' );
+			}
 			return match ( $name ) {
-				'append' => $receiver->append( $get( 0 ), $get( 1 ), $get( 2 ) ),
-				'set' => $receiver->set( $get( 0 ), $get( 1 ), $get( 2 ) ),
-				'delete' => $receiver->delete( $get( 0 ) ),
-				'get' => $receiver->get( $get( 0 ) ),
-				'getAll' => $receiver->getAll( $get( 0 ) ),
-				'has' => $receiver->has( $get( 0 ) ),
-				'forEach' => $get( 1 ) !== JsUndefined::Value ? throw new JsError( 'forEach thisArg is not supported', 'TypeError' ) : $receiver->forEach( self::callback( $get( 0 ) ) ),
+				'append', 'set', 'get', 'getAll', 'has', 'delete' => $receiver->$name( ...$a ),
+				'forEach' => $receiver->forEach( self::callback( $a[0], $get( 1 ) ) ),
 				'keys' => new JsIterator( $receiver->keysIterator(), 'FormData Iterator' ),
 				'values' => new JsIterator( $receiver->valuesIterator(), 'FormData Iterator' ),
 				'entries' => new JsIterator( $receiver->entriesIterator(), 'FormData Iterator' ),
@@ -1623,7 +1626,11 @@ trait JsDynamic {
 		if ( 'URLSearchParams' === $constructor ) {
 			return JsUrlSearchParams::construct( ...$a ); }
 		if ( 'FormData' === $constructor ) {
-			return new JsFormData(); }
+			if ( array_key_exists( 0, $a ) && JsUndefined::Value !== $a[0] ) {
+				throw new JsError( 'FormData requires a supported form or no constructor argument', 'TypeError' );
+			}
+			return new JsFormData();
+		}
 		if ( 'Headers' === $constructor ) {
 			return FetchHeaders::construct( ...$a );
 		}
