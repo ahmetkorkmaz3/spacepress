@@ -17,7 +17,6 @@ import {
 import {
 	BlockIcon,
 	privateApis as blockEditorPrivateApis,
-	// @ts-expect-error - No type declarations available for @wordpress/block-editor
 } from '@wordpress/block-editor';
 import { useDebounce } from '@wordpress/compose';
 import { speak } from '@wordpress/a11y';

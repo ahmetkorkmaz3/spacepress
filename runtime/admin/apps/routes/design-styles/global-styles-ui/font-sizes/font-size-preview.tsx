@@ -1,5 +1,4 @@
 import type { FontSize } from '@spacepress-admin/global-styles-engine';
-// @ts-expect-error - WordPress block-editor package doesn't have complete type definitions
 import { getComputedFluidTypographyValue } from '@wordpress/block-editor';
 import { __ } from '@wordpress/i18n';
 import { useStyle } from '../hooks';
@@ -28,7 +27,7 @@ function FontSizePreview( { fontSize }: FontSizePreviewProps ) {
 		<div
 			className="spacepress-admin-typography-preview"
 			style={ {
-				fontSize: computedFontSize,
+				fontSize: computedFontSize ?? undefined,
 				fontFamily: font?.fontFamily ?? 'serif',
 			} }
 		>

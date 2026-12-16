@@ -87,25 +87,23 @@ export default function useGlobalStylesRevisions( {
 			const _revisionsCount: number =
 				// @ts-expect-error - _links is not typed
 				globalStyles?._links?.[ 'version-history' ]?.[ 0 ]?.count ?? 0;
-			const globalStylesRevisions =
-				getRevisions(
+			const globalStylesRevisions = globalStylesId
+				? getRevisions( 'root', 'globalStyles', globalStylesId, _query )
+				: undefined;
+			const _authors = getUsers( SITE_EDITOR_AUTHORS_QUERY ) || [];
+			const _isResolving =
+				! globalStylesId ||
+				isResolving( 'getRevisions', [
 					'root',
 					'globalStyles',
 					globalStylesId,
-					_query
-				) || EMPTY_ARRAY;
-			const _authors = getUsers( SITE_EDITOR_AUTHORS_QUERY ) || [];
-			const _isResolving = isResolving( 'getRevisions', [
-				'root',
-				'globalStyles',
-				globalStylesId,
-				_query,
-			] );
+					_query,
+				] );
 			return {
 				authors: _authors,
 				currentUser: _currentUser,
 				isDirty: _isDirty,
-				revisions: globalStylesRevisions as Revision[],
+				revisions: ( globalStylesRevisions ?? EMPTY_ARRAY ) as Revision[],
 				isLoadingGlobalStylesRevisions: _isResolving,
 				revisionsCount: _revisionsCount,
 			};

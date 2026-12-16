@@ -22,8 +22,8 @@
   },
   "files": ["dist", "src/styles", "LICENSE", "README.md"],
   "dependencies": {
-    "@wordpress/icons": "21.1.0",
-    "@wordpress/ui": "0.28.0"
+    "@wordpress/icons": "21.2.1",
+    "@wordpress/ui": "0.29.1"
   },
   "peerDependencies": {
     "react": "^18.0.0 || ^19.0.0",

@@ -54,8 +54,9 @@ beforeAll( () => {
 } );
 
 it( 'distinguishes components by content in List View and preserves their type in the inspector', () => {
-	const { title, __experimentalLabel: label } = blocks.getBlockType( 'demo/price-card' );
+	const { title, label, __experimentalLabel } = blocks.getBlockType( 'demo/price-card' );
 	expect( title ).toBe( 'Price Card' );
+	expect( __experimentalLabel ).toBe( label );
 	const attributes = { title: {}, headline: 'Business plan' };
 	expect( label( attributes, { context: 'list-view' } ) ).toBe( 'Business plan' );
 	expect( label( attributes, { context: 'visual' } ) ).toBeUndefined();

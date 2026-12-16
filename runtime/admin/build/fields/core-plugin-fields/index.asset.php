@@ -1,1 +1,1 @@
-<?php return array('name' => 'core-plugin-fields', 'dependencies' => array('react', 'react-dom', 'wp-compose', 'wp-element', 'wp-i18n', 'wp-primitives', 'wp-private-apis', 'wp-theme', 'wp-warning'), 'moduleDependencies' => array('@wordpress/a11y'), 'version' => 'b9a15846302d4dc35515');
+<?php return array('name' => 'core-plugin-fields', 'dependencies' => array('react', 'react-dom', 'wp-compose', 'wp-element', 'wp-i18n', 'wp-primitives', 'wp-warning'), 'moduleDependencies' => array('@wordpress/a11y'), 'version' => '8920187b8ef579dfdc5a');

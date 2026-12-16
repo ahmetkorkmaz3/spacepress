@@ -23,4 +23,11 @@ $before = json_decode((string) end($out), true);
 unlink($errors);
 register_shutdown_function(static fn () => getenv('SP_WP_KEEP') === '1' || exec('rm -rf ' . escapeshellarg($before['dir'])));
 
+// Upgrade core and the SQLite driver before activating current plugins on the legacy data.
+$dir = $before['dir'];
+$site = json_decode((string) file_get_contents("$dir/site.json"), true, 512, JSON_THROW_ON_ERROR);
+file_put_contents("$dir/site.json", json_encode(['core' => wpCore(), 'salts' => 'typedpress-test-'] + $site, JSON_THROW_ON_ERROR));
+rename("$dir/content/plugins/sqlite-database-integration", "$dir/legacy-sqlite");
+wpInstallSqlite($dir);
+
 return $before;

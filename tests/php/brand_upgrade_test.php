@@ -30,9 +30,6 @@ $schema['collections']['replies'] = ['key' => 'replies', 'editor' => false, 'tab
         'commentId' => ['type' => 'integer', 'notNull' => true, 'references' => ['collection' => 'comments', 'column' => 'id', 'onDelete' => 'cascade']],
         'body' => ['type' => 'text', 'notNull' => true]],
     'access' => array_fill_keys(['read', 'create', 'update', 'delete'], ['role' => 'editor'])];
-// Upgrade WordPress before activating the current plugins. Keep the legacy database and signing keys.
-$site = json_decode((string) file_get_contents("{$before['dir']}/site.json"), true, 512, JSON_THROW_ON_ERROR);
-file_put_contents("{$before['dir']}/site.json", json_encode(['core' => wpCore(), 'salts' => 'typedpress-test-'] + $site, JSON_THROW_ON_ERROR));
 $wp = WpSite::adopt($before['dir'], ['schema' => $schema, 'identity' => true, 'functions' => file_get_contents(dirname(__DIR__) . '/fixtures/blog/functions.php')],
     ['typedpress-app-blog', 'typedpress-identity', 'typedpress-runtime']);
 

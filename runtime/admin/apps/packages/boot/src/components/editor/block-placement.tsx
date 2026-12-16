@@ -1,26 +1,14 @@
 import { useEffect, useState } from 'react';
 import { speak } from '@wordpress/a11y';
-// @ts-expect-error - @wordpress/block-editor does not ship declarations.
 import { BlockTitle, store as blockStore } from '@wordpress/block-editor';
 import { DropdownMenu, MenuGroup, MenuItem } from '@wordpress/components';
-import { useDispatch, useSelect } from '@wordpress/data';
+import { useDispatch, useSelect, type CurriedSelectorsOf } from '@wordpress/data';
 import { store as editorStore } from '@wordpress/editor';
 import { __ } from '@wordpress/i18n';
 import { arrowDown, arrowUp, group, moveTo } from '@wordpress/icons';
 
 type Position = 'before' | 'inside' | 'after';
-type BlockSelectors = {
-	getBlockRootClientId( id: string ): string | null;
-	getBlockParents( id: string ): string[];
-	getBlockIndex( id: string ): number;
-	getBlockOrder( root: string ): string[];
-	getBlockEditingMode( id: string ): string;
-	areInnerBlocksControlled( id: string ): boolean;
-	hasInserterItems( root: string ): boolean;
-	canMoveBlock( id: string ): boolean;
-	canRemoveBlock( id: string ): boolean;
-	canInsertBlocks( ids: string[], root: string ): boolean;
-};
+type BlockSelectors = CurriedSelectorsOf< typeof blockStore >;
 
 // Never cross an entity boundary (for example into a synced pattern).
 function movable( blocks: BlockSelectors, id: string ) {

@@ -6,14 +6,15 @@ Components, imports, loops, and conditionals execute once at build time and seri
 
 ## Requirements
 
-- **Node.js 22+**
+- **Node.js 22.13.0+**
+- **WordPress 7.2+** for the block library and serializer
 
 ## Installation
 
 Download the Blocks archive from the [SpacePress release](https://github.com/spacefast/spacepress/releases) that matches your CLI. Releases can reuse the same filename. Save the archive in your project and substitute its filename below if the adapter version differs.
 
 ```bash
-npm install ./spacepress-blocks-0.1.0.tgz @wordpress/blocks @wordpress/block-library @wordpress/element
+npm install ./spacepress-blocks-0.1.0.tgz @wordpress/blocks@wp-7.2 @wordpress/block-library@wp-7.2 @wordpress/element@wp-7.2
 ```
 
 Configure TSX to use `@spacepress/blocks` in `tsconfig.json`:

@@ -28,8 +28,8 @@ if ( -1 !== (int) ini_get( 'memory_limit' ) && (int) ini_get( 'memory_limit' ) <
 
 const WP_CORE_VERSION     = '7.2';
 const WP_CORE_SHA256      = '1c2cc8b25bf47aedc0bf5efcdd3188280cadab326ef40f2f90f84940517889a7';
-const WP_SQLITE_VERSION   = '3.1.2';
-const WP_SQLITE_SHA256    = '04c43be5e200a1633499f7577f3fdc25345d389e1a8ffa64dbd6a4eacfbaaaf6';
+const WP_SQLITE_VERSION   = '3.2.1';
+const WP_SQLITE_SHA256    = '931fb6767b8296e69eb6e681725f4b194cc7faabb9b0976150553d14277bf798';
 const WP_CLI_PHAR_VERSION = '2.12.0';
 const WP_CLI_PHAR_SHA256  = 'ce34ddd838f7351d6759068d09793f26755463b4a4610a5a5c0a97b68220d85c';
 
@@ -91,17 +91,8 @@ final class WpSite {
 		foreach ( array( 'content/plugins', 'content/mu-plugins', 'content/themes', 'content/database', 'content/uploads' ) as $d ) {
 			mkdir( "$dir/$d", 0777, true );
 		}
-		$core   = wpCore();
-		$sqlite = wpPlugin( 'sqlite-database-integration', WP_SQLITE_VERSION, WP_SQLITE_SHA256 );
-		wpCopy( $sqlite, "$dir/content/plugins/sqlite-database-integration" );
-		file_put_contents(
-			"$dir/content/db.php",
-			str_replace(
-				array( '{SQLITE_IMPLEMENTATION_FOLDER_PATH}', '{SQLITE_PLUGIN}' ),
-				array( "$dir/content/plugins/sqlite-database-integration", 'sqlite-database-integration/load.php' ),
-				(string) file_get_contents( "$sqlite/db.copy" ),
-			)
-		);
+		$core = wpCore();
+		wpInstallSqlite( $dir );
 		$activate = array();
 		if ( isset( $fixture['wpContent'] ) ) {
 			if ( is_dir( $fixture['wpContent'] . '/mu-plugins' ) ) {
@@ -1014,6 +1005,20 @@ function wpCoreHtmlApi(): void {
 
 function wpPlugin( string $slug, string $version, string $sha256 ): string {
 	return wpArchive( "$slug.$version.zip", "https://downloads.wordpress.org/plugin/$slug.$version.zip", $sha256, $slug );
+}
+
+/** Install the current driver and drop-in without changing the site's database. */
+function wpInstallSqlite( string $dir ): void {
+	$sqlite = wpPlugin( 'sqlite-database-integration', WP_SQLITE_VERSION, WP_SQLITE_SHA256 );
+	wpCopy( $sqlite, "$dir/content/plugins/sqlite-database-integration" );
+	file_put_contents(
+		"$dir/content/db.php",
+		str_replace(
+			array( '{SQLITE_IMPLEMENTATION_FOLDER_PATH}', '{SQLITE_PLUGIN}' ),
+			array( "$dir/content/plugins/sqlite-database-integration", 'sqlite-database-integration/load.php' ),
+			(string) file_get_contents( "$sqlite/db.copy" ),
+		)
+	);
 }
 
 /** Copy a tree (the app's plugins are copies, never symlinks: WordPress resolves plugin paths). */

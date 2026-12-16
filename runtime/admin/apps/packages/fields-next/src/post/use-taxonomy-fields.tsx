@@ -61,7 +61,7 @@ export function useTaxonomyFields(postType: string): Field<Post>[] {
 	return taxonomies.map((taxonomy: Taxonomy) => {
 		const getTermIds = (item: Post): number[] => {
 			const termIds = item[taxonomy.rest_base as keyof Post];
-			return Array.isArray(termIds) ? termIds : [];
+			return Array.isArray(termIds) ? termIds.filter((id) => typeof id === 'number') : [];
 		};
 
 		return {
