@@ -2,7 +2,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-const STUDIO: &str = "wp-studio@2.5.0";
+const STUDIO: &str = "wp-studio@2.7.0";
 const NO_SITE: &str = "No dev site is running for this project.";
 const TOOLS: &[(&str, &str)] = &[
     ("frontend.mjs", include_str!("../../scripts/dev/frontend.mjs")),

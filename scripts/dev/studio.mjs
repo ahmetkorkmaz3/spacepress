@@ -9,11 +9,13 @@ import { lookup } from 'node:dns/promises';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const STUDIO_VERSION = '2.5.0';
+const STUDIO_VERSION = '2.7.0';
 const NO_SITE = 'No dev site is running for this project.';
 // The supported floor (src/platform.rs WORDPRESS). Studio's version picker only offers current releases,
 // so the floor resolves to the stable update WordPress offers from it; setup.php also runs Platform::problems().
 const WORDPRESS_VERSION = '7.2';
+const SQLITE_VERSION = '3.2.1';
+const SQLITE_SHA256 = '931fb6767b8296e69eb6e681725f4b194cc7faabb9b0976150553d14277bf798';
 const modulePath = await realpath(fileURLToPath(import.meta.url));
 const here = dirname(modulePath);
 const exists = async (path) => access(path).then(() => true, () => false);
@@ -180,6 +182,53 @@ function executeStudio(studio, site, args, options) {
 async function plainDirectory(path) {
   if ((await lstat(path)).isSymbolicLink()) throw new Error(`Refusing a symbolic link at ${path}`);
   if (!(await lstat(path)).isDirectory()) throw new Error(`Expected a directory at ${path}`);
+}
+
+// Studio 2.7.0 keeps an installed SQLite driver newer than the one it ships. Replace only
+// its bundled copy, before activating any app plugins. Studio owns db.php and the database.
+export async function updateStudioSqlite(site, run, fetcher = fetch) {
+  const slug = 'sqlite-database-integration';
+  const mu = join(site, 'wp-content/mu-plugins');
+  const driver = join(mu, slug);
+  if (!await exists(driver)) return; // setup.php reports a missing SQLite integration.
+  await plainDirectory(join(site, 'wp-content'));
+  await plainDirectory(mu);
+  await plainDirectory(driver);
+  const header = await readFile(join(driver, 'load.php'), 'utf8');
+  if (!/^\s*\* Version:\s*3\.2\.0\s*$/m.test(header)) return;
+
+  const url = `https://downloads.wordpress.org/plugin/${slug}.${SQLITE_VERSION}.zip`;
+  const response = await fetcher(url, { signal: AbortSignal.timeout(60000) });
+  if (!response.ok) throw new Error(`SQLite Database Integration download failed: HTTP ${response.status} (${url})`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (createHash('sha256').update(bytes).digest('hex') !== SQLITE_SHA256) throw new Error(`SQLite Database Integration checksum mismatch (${url})`);
+
+  // Extract with Studio's PHP. A failed download or extraction leaves the previous driver usable.
+  const stage = await mkdtemp(join(site, '.spacepress-sqlite-'));
+  const directory = relative(site, stage);
+  let preserveBackup = false;
+  try {
+    await writeFile(join(stage, 'driver.zip'), bytes);
+    await run(['wp', 'eval', '--skip-wordpress', `
+      $zip = new ZipArchive();
+      if ($zip->open('${directory}/driver.zip') !== true || !$zip->extractTo('${directory}')) {
+        WP_CLI::error('Could not unpack SQLite Database Integration.');
+      }
+    `], { capture: true });
+    const previous = join(stage, 'previous');
+    await plainDirectory(join(stage, slug));
+    await rename(driver, previous);
+    try {
+      await rename(join(stage, slug), driver);
+    } catch (error) {
+      preserveBackup = true;
+      await rename(previous, driver);
+      preserveBackup = false;
+      throw error;
+    }
+  } finally {
+    if (!preserveBackup) await rm(stage, { recursive: true, force: true });
+  }
 }
 
 export async function ownedState(project, create) {
@@ -353,7 +402,7 @@ export async function publishPlugins(content, managed, changed = () => true) {
   }
   const spec = {
     site: managed.owner.site,
-    wordpress: WORDPRESS_VERSION, sqlite: '3.1.2', localized: manifest.locales !== null,
+    wordpress: WORDPRESS_VERSION, sqlite: SQLITE_VERSION, localized: manifest.locales !== null,
   };
   if (managed.owner.app !== manifest.app) {
     managed.owner.app = manifest.app;
@@ -363,7 +412,7 @@ export async function publishPlugins(content, managed, changed = () => true) {
 }
 
 // `spacepress dev --url` and `--host`: the address WordPress writes into every page (`url`), and the
-// address of this machine SpacePress listens on (`listen`). Studio 2.5.0 serves a site on localhost
+// address of this machine SpacePress listens on (`listen`). Studio 2.7.0 serves a site on localhost
 // only, and names it http://localhost:<port> or a `.local` domain behind its own proxy on ports
 // 80 and 443, so neither is Studio's to set.
 // A host name as DNS spells it: letters, digits and hyphens between dots. Nothing else reaches the
@@ -793,6 +842,7 @@ async function exportSite(content, seed) {
       '--admin-username', 'admin', '--admin-password', randomUUID(), '--skip-browser', '--skip-log-details'],
       { capture: true, timeout: 600000 });
     created = true;
+    await updateStudioSqlite(site, run);
     const manifest = await json(join(content, 'spacepress-manifest.json'));
     const plugins = Object.keys(manifest.plugins);
     if (!plugins.every((slug) => /^[a-z0-9][a-z0-9-]*$/.test(slug))) throw new Error('Invalid plugin slug in build manifest.');
@@ -806,7 +856,7 @@ async function exportSite(content, seed) {
     const active = studioJson(await run(['wp', 'plugin', 'list', '--status=active', '--format=json', '--context=cli'], { capture: true })).map((plugin) => plugin.name);
     const inactive = activate.filter((slug) => !active.includes(slug));
     if (inactive.length > 0) throw new Error(`These plugins did not activate: ${inactive.join(', ')}`);
-    await setupSite(run, { site, wordpress: WORDPRESS_VERSION, sqlite: '3.1.2', localized: manifest.locales !== null }, { capture: true });
+    await setupSite(run, { site, wordpress: WORDPRESS_VERSION, sqlite: SQLITE_VERSION, localized: manifest.locales !== null }, { capture: true });
     // WordPress's sample post, page and comment are not the project's content: gone before SpacePress
     // stores anything of its own.
     await run(['wp', 'post', 'delete', '1', '2', '3', '--force'], { capture: true }).catch(() => {});
@@ -1109,6 +1159,7 @@ async function main() {
     // From here on we change the serving site. A failed setup or migration must
     // stop Studio even if it was already online with the previous build.
     leaveRunning = false;
+    await updateStudioSqlite(managed.owner.site, runStudio);
     // Studio's own PHP, through WP-CLI without loading WordPress.
     await announce(managed.owner.site, address.url, (code) => runStudio(['wp', 'eval', '--skip-wordpress', code], { capture: true }));
     const { startFrontend } = await import(pathToFileURL(join(here, 'frontend.mjs')));

@@ -89,7 +89,7 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
   t.after(async () => {
     await browser?.close();
     const failures = [];
-    const studio = async (...args) => (await exec('npx', ['--yes', '--package', 'wp-studio@2.5.0', '--', 'studio', ...args, '--avoid-telemetry'], { timeout: 60000, maxBuffer: 4 * 1024 * 1024 })).stdout;
+    const studio = async (...args) => (await exec('npx', ['--yes', '--package', 'wp-studio@2.7.0', '--', 'studio', ...args, '--avoid-telemetry'], { timeout: 60000, maxBuffer: 4 * 1024 * 1024 })).stdout;
     const sites = async () => JSON.parse(await studio('list', '--format=json'));
     try { await command(['dev', 'stop', project], env); }
     catch (error) { failures.push(error); }
@@ -189,7 +189,8 @@ test('Docker-free dev supports editing, jobs, identity, uploads, rebuild recover
   }
   const api = (path, options) => request(`/wp-json/spacepress/v1${path}`, options);
   const schema = await api('');
-  assert.equal(schema.runtime.wp.database.kind, 'sqlite');
+  const platform = JSON.parse(await readFile(new URL('../../tests/fixtures/platform.json', import.meta.url)));
+  assert.deepEqual(schema.runtime.wp.database, { kind: 'sqlite', version: platform.sqlite });
   assert.equal(schema.runtime.identity, true);
   assert.deepEqual(schema.runtime.pendingMigrations, []);
   const item = await api('/items', { method: 'POST', body: { name: 'Chickpeas' } });

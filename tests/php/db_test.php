@@ -839,6 +839,7 @@ eq(
 );
 eq( 'the app plugin is active with current storage', array( $wp->plugin()->unavailable(), $wp->plugin()->pendingMigrations() ), array( null, array() ) );
 eq( 'the runtime describes its database as SQLite through the official plugin', \SpacePress\Wp\Platform::versions()['database']['kind'], 'sqlite' );
+eq( 'the WordPress test site uses the platform SQLite driver', SQLITE_DRIVER_VERSION, \SpacePress\Wp\Platform::SQLITE );
 eq( 'platform problems accept SQLite Database Integration', \SpacePress\Wp\Platform::problems(), array() );
 // Akismet isn't a platform plugin: this site has none, and the app mounted. Two Factor counts when loaded,
 // not when stored as active: the host's v2 scope activates it per request.

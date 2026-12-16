@@ -70,7 +70,7 @@ add_filter('action_scheduler_allow_async_request_runner', '__return_false');
 } finally {
   if (existsSync(join(studioSite, "wp-config.php"))) {
     run(binary, ["dev", "stop"], { timeout: 120_000 });
-    run("npx", ["--yes", "--package", "wp-studio@2.5.0", "--", "studio", "delete", "--path", studioSite, "--no-files"], { timeout: 120_000 });
+    run("npx", ["--yes", "--package", "wp-studio@2.7.0", "--", "studio", "delete", "--path", studioSite, "--no-files"], { timeout: 120_000 });
   }
   rmSync(work, { recursive: true, force: true });
 }

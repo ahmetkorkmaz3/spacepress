@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, symlink, write
 import { tmpdir } from 'node:os';
 import { delimiter, join, sep } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { setupSite, studioJson, studioPassword, ownedState, publishPlugins, pluginPrints, sourceDigest, watchSources, lock, siteAddress, listenAddress, addressPhp, withAddressLine, settingsOffset, forward, wordpressVersion, requireWordPress, detachedReport, migrationHistory, DEV_PLUGIN } from './studio.mjs';
+import { setupSite, updateStudioSqlite, studioJson, studioPassword, ownedState, publishPlugins, pluginPrints, sourceDigest, watchSources, lock, siteAddress, listenAddress, addressPhp, withAddressLine, settingsOffset, forward, wordpressVersion, requireWordPress, detachedReport, migrationHistory, DEV_PLUGIN } from './studio.mjs';
 import { liveUpdates } from './live.mjs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { viteAddress, launcherMap, FRONTEND_PLUGIN } from './frontend.mjs';
@@ -53,6 +53,30 @@ test('native WordPress creation selects the stable update offered from the floor
   assert.equal(await wordpressVersion(async () => { throw new Error('offline'); }), '7.2');
 });
 
+test('Studio only replaces its bundled SQLite driver with the verified platform release', async (t) => {
+  const site = await mkdtemp(join(tmpdir(), 'sp-studio-sqlite-'));
+  t.after(() => rm(site, { recursive: true, force: true }));
+  const mu = join(site, 'wp-content/mu-plugins');
+  const driver = join(mu, 'sqlite-database-integration');
+  const file = join(driver, 'load.php');
+  await mkdir(driver, { recursive: true });
+  const platform = JSON.parse(await readFile(new URL('../../tests/fixtures/platform.json', import.meta.url)));
+  const bundled = ' * Version: 3.2.0\n';
+  await writeFile(file, bundled);
+  await assert.rejects(updateStudioSqlite(site, assert.fail, async (url) => {
+    assert.equal(url, `https://downloads.wordpress.org/plugin/sqlite-database-integration.${platform.sqlite}.zip`);
+    return new Response('wrong archive');
+  }), /checksum mismatch/);
+  assert.equal(await readFile(file, 'utf8'), bundled);
+  for (const version of [platform.sqlite, '3.3.0']) {
+    await writeFile(file, ` * Version: ${version}\n`);
+    await updateStudioSqlite(site, assert.fail, assert.fail);
+  }
+  await rename(driver, join(mu, 'original'));
+  await symlink(join(mu, 'original'), driver, 'dir');
+  await assert.rejects(updateStudioSqlite(site, assert.fail, assert.fail), /symbolic link/);
+});
+
 test('Studio must run supported core before dev replaces installed plugins', () => {
   for (const version of ['7.1.5', '7.2-RC1', '-', undefined]) {
     assert.throws(() => requireWordPress(version, '/local'), /requires WordPress 7\.2.*Update WordPress in \/local/);
@@ -94,7 +118,7 @@ test('lifecycle commands use the site list for missing registrations and leave W
   await Promise.all([mkdir(project), mkdir(bin), mkdir(studio, { recursive: true })]);
   const { marker, owner } = await ownedState(project, true);
   await writeFile(marker, JSON.stringify({ ...owner, created: true }));
-  await writeFile(join(studio, '../../package.json'), '{"name":"wp-studio","version":"2.5.0"}');
+  await writeFile(join(studio, '../../package.json'), '{"name":"wp-studio","version":"2.7.0"}');
   const updateBox = '\n╭───────────────────────────────────╮\n│ Run npm update -g wp-studio       │\n╰───────────────────────────────────╯\n';
   await writeFile(join(studio, 'main.mjs'), `
     import { existsSync, writeFileSync, rmSync } from 'node:fs';
@@ -216,7 +240,7 @@ test('a failed export startup reports the PHP download and exits with stdin stil
   const bin = join(root, 'bin');
   const studio = join(root, 'wp-studio');
   await mkdir(bin); await mkdir(join(studio, 'dist/cli'), { recursive: true });
-  await writeFile(join(studio, 'package.json'), JSON.stringify({ name: 'wp-studio', version: '2.5.0' }));
+  await writeFile(join(studio, 'package.json'), JSON.stringify({ name: 'wp-studio', version: '2.7.0' }));
   await writeFile(join(studio, 'dist/cli/main.mjs'), `
     import assert from 'node:assert/strict';
     import { getDefaultResultOrder } from 'node:dns';
@@ -264,7 +288,7 @@ test('a preserved file symlink gives Studio the physical setup file', async (t) 
   const studio = join(root, 'wp-studio');
   const content = join(root, 'content');
   await mkdir(bin); await mkdir(content); await mkdir(join(studio, 'dist/cli'), { recursive: true });
-  await writeFile(join(studio, 'package.json'), JSON.stringify({ name: 'wp-studio', version: '2.5.0' }));
+  await writeFile(join(studio, 'package.json'), JSON.stringify({ name: 'wp-studio', version: '2.7.0' }));
   await writeFile(join(studio, 'dist/cli/main.mjs'), `
     import { mkdirSync, readFileSync } from 'node:fs';
     if (process.argv.includes('--avoid-telemetry')) process.argv.splice(process.argv.indexOf('--avoid-telemetry'), 1);
