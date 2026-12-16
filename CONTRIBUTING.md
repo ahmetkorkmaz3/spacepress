@@ -261,7 +261,10 @@ checksums, wasm, the trimmed `spacepress-source.zip` (with `SOURCE.json`), `comp
 (the revision and SHA-256 of each asset), the exact full source archive and the npm tarballs to a
 GitHub release. A version tag publishes the CLI packages
 (`@spacepress/cli-*`, `spacepress`, and `create-spacepress`) via npm Trusted Publishing.
-A manual run also publishes them when dispatched from `main` with `publish_npm` enabled.
+A manual run from `main` with `publish_npm` enabled is only for retrying npm publication
+after the matching GitHub release and runtime archive for that exact source revision are already
+published (the runtime archive includes the revision, so a different revision produces a different
+checksum).
 See [Installation & Setup](www/content/docs/getting-started/installation.md) for installation details.
 
 ## Layout

@@ -81,8 +81,8 @@ compatibility: "Targets SpacePress 1.0 (WordPress 7.1+, PHP 8.2+). Requires the 
 
 6. Handlers compile to PHP. Stick to the documented TypeScript subset and supported Node built-ins
    (no `fs`, `child_process`, or dynamic `require`; only `process.env.NAME` and `process.platform`
-   are supported; check `language-support.md` via `docs_read`). Run `spacepress check` after each
-   edit and fix what it reports before writing more.
+   are supported; check `www/content/docs/reference/language-support.md` via `docs_read`). Run
+   `spacepress check` after each edit and fix what it reports before writing more.
 
 7. `verifyRating.enqueue(input, { delay, key })` queues a job from a mutation, a hook or another
    job. It runs after the request commits, never inside it, and is retried up to `retries` times
