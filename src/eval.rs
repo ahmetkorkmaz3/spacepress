@@ -2955,7 +2955,7 @@ impl<'p> Evaluator<'p> {
             }
             Value::Builtin(Builtin::NodeModule(module, None)) => node_export(*module, prop, span),
             Value::Builtin(Builtin::NodeModule(crate::builtins::BuiltinModule::Events, Some("EventEmitter")))
-                if matches!(prop, "EventEmitter" | "once") =>
+                if crate::builtins::BuiltinModule::Events.exports().contains(&prop) =>
             {
                 node_export(crate::builtins::BuiltinModule::Events, prop, span)
             }
@@ -5611,6 +5611,9 @@ fn node_default(module: crate::builtins::BuiltinModule) -> Value {
 
 fn node_export(module: crate::builtins::BuiltinModule, name: &str, span: Span) -> R<Value> {
     let f = module.export(name, span).map_err(Ctl::Err)?;
+    if module == crate::builtins::BuiltinModule::Events && f == "errorMonitor" {
+        return Ok(Value::Symbol(Rc::new(SymbolVal::NodeExport(module, f))));
+    }
     if module == crate::builtins::BuiltinModule::Path {
         match f {
             "sep" => return Ok(Value::str("/")),
