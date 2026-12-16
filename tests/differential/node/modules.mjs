@@ -189,6 +189,57 @@ export function nodeUtil() {
   ];
 }
 
+export function utilTypesIsTypedArray() {
+  return [
+    types.isTypedArray(new Uint8Array(1)), types.isTypedArray(new Float64Array(1)),
+    types.isTypedArray(new DataView(new ArrayBuffer(1))), types.isTypedArray(new ArrayBuffer(1)),
+  ];
+}
+
+export function utilTypesIsArrayBufferView() {
+  return [
+    types.isArrayBufferView(new Uint16Array(1)), types.isArrayBufferView(new DataView(new ArrayBuffer(1))),
+    types.isArrayBufferView(new ArrayBuffer(1)), types.isArrayBufferView(Buffer.from("x")),
+  ];
+}
+
+export function utilTypesIsDataView() {
+  return [
+    types.isDataView(new DataView(new ArrayBuffer(1))),
+    types.isDataView(new Uint8Array(1)), types.isDataView(new ArrayBuffer(1)),
+  ];
+}
+
+export function utilTypesIsMap() {
+  return [types.isMap(new Map()), types.isMap(new Set()), types.isMap(new WeakMap()), types.isMap({})];
+}
+
+export function utilTypesIsSet() {
+  return [types.isSet(new Set()), types.isSet(new Map()), types.isSet(new WeakSet()), types.isSet({})];
+}
+
+export function utilTypesIsNativeError() {
+  return [
+    types.isNativeError(new Error("x")), types.isNativeError(new TypeError("x")),
+    types.isNativeError(new UtilityComparisonError("custom")), types.isNativeError(),
+    types.isNativeError({ name: "Error", message: "x" }), types.isNativeError(null),
+  ];
+}
+
+export function utilTypesIsArgumentsObject() {
+  return [
+    types.isArgumentsObject(arguments), types.isArgumentsObject([1]),
+    types.isArgumentsObject({ 0: 1, length: 1 }),
+  ];
+}
+
+export function utilTypesIsUint16Array() {
+  return [
+    types.isUint16Array(new Uint16Array(1)), types.isUint16Array(new Uint8Array(2)),
+    types.isUint16Array(new Int16Array(1)), types.isUint16Array(new DataView(new ArrayBuffer(2))),
+  ];
+}
+
 export async function nodeUtilAsync() {
   const object = {
     n: 3,
