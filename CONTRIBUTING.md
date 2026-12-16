@@ -229,7 +229,9 @@ the server's access boundaries against the real pinned Gutenberg plugin.
 
 ## Releases
 
-The repository publishes four npm packages:
+Install `spacepress` and `create-spacepress` from npm. Download the Astro and Blocks
+tarballs from the [GitHub release](https://github.com/spacefast/spacepress/releases)
+that matches your CLI version.
 
 | Package | Directory | Version | What |
 |---|---|---|---|
@@ -247,10 +249,15 @@ its browser code imports. A change to its source or lockfile is a change to the 
 manifests must agree (`node scripts/release/version.mjs` checks them). The adapters are
 versioned independently.
 
+Stable tags deploy the website after the npm job verifies publication. Prerelease tags
+and manual retries skip deployment. Before running **Deploy www** manually, check that
+`npm view create-spacepress@<version> version` and `npm view spacepress@<version> version`
+both return the exact version shown in the target revision’s Quick Start.
+
 [`.github/workflows/release.yml`](.github/workflows/release.yml) runs on PRs that touch the
 release tooling, on a manual dispatch, and on a pushed `v<Cargo version>` tag. It builds seven
 native compiler archives (`spacepress-v<version>-<rust target>.tar.gz`, each with a `.sha256`)
-and `spacepress.wasm`, packs all four npm packages and checks each tarball's file list
+and `spacepress.wasm`, packs the CLI, starter and adapters and checks each tarball's file list
 (`scripts/release/pack-check.mjs`: required files present, no tests, fixtures, environment
 files or keys), installs the packed `spacepress` from a local copy of the release assets,
 and runs the packed starter end to end on WordPress. Every archive carries its source
