@@ -1,7 +1,6 @@
 import {
 	generateGlobalStyles,
 	mergeGlobalStyles,
-	type GlobalStylesConfig,
 } from '@wordpress/global-styles-engine';
 import { privateApis as themePrivateApis } from '@wordpress/theme';
 import { unlock } from '@spacepress-admin/private-apis';
@@ -30,12 +29,7 @@ import {
  * @return Editor settings.
  */
 export function useEditorSettings( { stylesId, post }: { stylesId: string; post?: number } ) {
-	const { baseGlobalStyles, editorSettings } = useSelect< {
-		baseGlobalStyles: GlobalStylesConfig | undefined;
-		editorSettings: {
-			styles: Array< any >;
-		};
-	} >(
+	const { baseGlobalStyles, editorSettings } = useSelect(
 		( select ) => ( {
 			baseGlobalStyles:
 				select(

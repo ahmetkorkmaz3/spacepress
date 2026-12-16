@@ -5,7 +5,6 @@ import { Button, Composite } from '@wordpress/components';
 import { dateI18n, getDate, humanTimeDiff, getSettings } from '@wordpress/date';
 import { store as coreStore } from '@wordpress/core-data';
 import { useSelect } from '@wordpress/data';
-// @ts-expect-error - WordPress block-editor package doesn't have complete type definitions
 import { privateApis as blockEditorPrivateApis } from '@wordpress/block-editor';
 import { ENTER, SPACE } from '@wordpress/keycodes';
 

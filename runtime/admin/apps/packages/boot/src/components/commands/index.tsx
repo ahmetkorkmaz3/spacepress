@@ -1,5 +1,4 @@
 import { useNavigate } from '@wordpress/route';
-// @ts-expect-error Commands package is not typed yet.
 import { useCommandLoader, store as commandsStore } from '@wordpress/commands';
 import { useMemo, useLayoutEffect, useRef } from '@wordpress/element';
 import { __, _x, sprintf } from '@wordpress/i18n';
@@ -70,7 +69,7 @@ function useNavigateLoader() {
 									' '
 							)
 						),
-						icon: wrapIcon( item.icon ),
+						icon: wrapIcon( item.icon ) ?? undefined,
 						callback: ( { close }: CommandCallbackArgs ) => {
 							const firstChild = item.parent_type
 								? items.find(

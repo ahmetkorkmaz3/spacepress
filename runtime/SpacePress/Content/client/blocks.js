@@ -503,6 +503,13 @@
 		};
 	}
 
+	// Give different instances meaningful names in Gutenberg's List View.
+	function blockLabel(attributes, { context }) {
+		if (context !== 'list-view' && context !== 'accessibility') return;
+		return [attributes.slideName, attributes.title, attributes.heading, attributes.headline, attributes.text]
+			.find((value) => typeof value === 'string' && value.trim());
+	}
+
 	for (const [name, spec] of Object.entries(window.spContentBlocks || {})) {
 		if (getBlockType(name)) {
 			continue;
@@ -514,12 +521,9 @@
 		registerBlockType(name, {
 			apiVersion: 3,
 			title: blockTitle(spec.tag),
-			// Give different instances meaningful names in Gutenberg's List View.
-			__experimentalLabel(attributes, { context }) {
-				if (context !== 'list-view' && context !== 'accessibility') return;
-				return [attributes.slideName, attributes.title, attributes.heading, attributes.headline, attributes.text]
-					.find((value) => typeof value === 'string' && value.trim());
-			},
+			// WordPress 7.2 reads the experimental name. Gutenberg prefers label.
+			label: blockLabel,
+			__experimentalLabel: blockLabel,
 			category: 'design',
 			attributes,
 			edit: spec.reactIsland ? reactEdit(name, spec) : edit(name, spec),

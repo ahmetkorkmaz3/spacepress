@@ -6,7 +6,6 @@ import {
 	__unstableMotion as motion,
 } from '@wordpress/components';
 import { displayShortcut } from '@wordpress/keycodes';
-// @ts-expect-error Commands package is not typed yet.
 import { store as commandsStore } from '@wordpress/commands';
 import { useRef, useEffect } from '@wordpress/element';
 import { useReducedMotion } from '@wordpress/compose';

@@ -29,10 +29,7 @@ import { store as coreStore } from '@wordpress/core-data';
 import { speak } from '@wordpress/a11y';
 import { __, sprintf } from '@wordpress/i18n';
 import { useViewportMatch, useReducedMotion } from '@wordpress/compose';
-import {
-	CommandMenu,
-	// @ts-expect-error Commands package is not typed yet.
-} from '@wordpress/commands';
+import { CommandMenu } from '@wordpress/commands';
 import { privateApis as routePrivateApis } from '@wordpress/route';
 import {
 	useSelect,

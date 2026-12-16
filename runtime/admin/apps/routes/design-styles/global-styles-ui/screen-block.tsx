@@ -1,5 +1,4 @@
 import { getBlockType } from '@wordpress/blocks';
-// @ts-expect-error - No type declarations available for @wordpress/block-editor
 import { privateApis as blockEditorPrivateApis } from '@wordpress/block-editor';
 import { useMemo } from '@wordpress/element';
 import { useSelect } from '@wordpress/data';
@@ -109,18 +108,14 @@ function ScreenBlock( { name, variation }: ScreenBlockProps ) {
 	const blockType = getBlockType( name );
 
 	// Only allow `blockGap` support if serialization has not been skipped, to be sure global spacing can be applied.
-	let disableBlockGap = false;
-	if (
+	const spacing = blockType?.supports?.spacing;
+	const skipSerialization = spacing?.__experimentalSkipSerialization;
+	const disableBlockGap =
 		settingsForBlockElement?.spacing?.blockGap &&
-		blockType?.supports?.spacing?.blockGap &&
-		( blockType?.supports?.spacing?.__experimentalSkipSerialization ===
-			true ||
-			blockType?.supports?.spacing?.__experimentalSkipSerialization?.some?.(
-				( spacingType: string ) => spacingType === 'blockGap'
-			) )
-	) {
-		disableBlockGap = true;
-	}
+		spacing?.blockGap &&
+		( skipSerialization === true ||
+			( Array.isArray( skipSerialization ) &&
+				skipSerialization.includes( 'blockGap' ) ) );
 
 	// Only allow `aspectRatio` support if the block is not the grouping block.
 	// The grouping block allows the user to use Group, Row and Stack variations,

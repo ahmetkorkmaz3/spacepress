@@ -76,7 +76,7 @@ export default function MediaEditorHeader() {
 			</div>
 			<div className="spacepress-admin-media-details__header-container-actions">
 				<PinnedItems.Slot scope="core/edit-media" />
-				<MediaEditorSaveButton postId={ postId } />
+				<MediaEditorSaveButton postId={ post.id } />
 			</div>
 		</div>
 	);

@@ -186,7 +186,7 @@ function resolveWordPressModule<T>(specifier: string): T {
   }
   const detail = lastError instanceof Error ? ` (${lastError.message})` : "";
   throw new Error(
-    `@spacepress/blocks requires peer dependencies @wordpress/blocks, @wordpress/block-library, and @wordpress/element to serialize blocks (could not resolve ${specifier})${detail}. Install them with: npm install @wordpress/blocks @wordpress/block-library @wordpress/element`,
+    `@spacepress/blocks requires peer dependencies @wordpress/blocks, @wordpress/block-library, and @wordpress/element to serialize blocks (could not resolve ${specifier})${detail}. Install them with: npm install @wordpress/blocks@wp-7.2 @wordpress/block-library@wp-7.2 @wordpress/element@wp-7.2`,
   );
 }
 
@@ -363,7 +363,7 @@ class Serializer {
     const type = this.api.getBlockType(node.blockName);
     if (type === undefined && node.blockName.startsWith("core/")) {
       const candidate = nearest(node.blockName, this.api.getBlockTypes().map((t) => t.name));
-      this.error("unknown_block", `${node.blockName} is not a block WordPress 7.1 registers.`, candidate ? `Did you mean ${candidate}?` : undefined, node.loc);
+      this.error("unknown_block", `${node.blockName} is not registered by the installed WordPress block library.`, candidate ? `Did you mean ${candidate}?` : undefined, node.loc);
       return false;
     }
     if (type === undefined && !BLOCK_NAME.test(node.blockName)) {

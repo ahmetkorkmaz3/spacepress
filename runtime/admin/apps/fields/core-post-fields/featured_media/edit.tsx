@@ -3,12 +3,11 @@ import { useMediaResource } from '../../../packages/boot/src/use-media-url';
 import { Button, __experimentalGrid as Grid } from '@wordpress/components';
 import { useSelect } from '@wordpress/data';
 import { useCallback, useRef } from '@wordpress/element';
-// @ts-expect-error - WordPress private APIs
 import { MediaUpload } from '@wordpress/block-editor';
 import { lineSolid } from '@wordpress/icons';
 import { store as coreStore } from '@wordpress/core-data';
 import { __ } from '@wordpress/i18n';
-import type { Attachment, Post } from '@wordpress/core-data';
+import type { Post } from '@wordpress/core-data';
 import type { DataFormControlProps } from '@spacepress-admin/dataviews';
 
 export const FeaturedImageEdit = ({ data, field, onChange }: DataFormControlProps<Post>) => {
@@ -16,7 +15,7 @@ export const FeaturedImageEdit = ({ data, field, onChange }: DataFormControlProp
 
 	const value = field.getValue({ item: data });
 
-	const media = useSelect<Attachment | undefined>(
+	const media = useSelect(
 		(select) => {
 			const { getEntityRecord } = select(coreStore);
 			return getEntityRecord('postType', 'attachment', value);

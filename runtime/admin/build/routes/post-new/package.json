@@ -13,6 +13,7 @@
 	},
 	"dependencies": {
 		"@wordpress/core-data": "catalog:",
-		"@wordpress/data": "catalog:"
+		"@wordpress/data": "catalog:",
+		"@wordpress/i18n": "catalog:"
 	}
 }
