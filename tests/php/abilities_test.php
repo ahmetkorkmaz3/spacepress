@@ -250,6 +250,22 @@ $wp->actAs( 'editor' );
 $_COOKIE[ LOGGED_IN_COOKIE ] = $cookie;
 $page                        = \SpacePress\Islands::clientData( array() );
 
+// No Interactivity router or separate client script on a React-only page.
+\SpacePress\Islands::reset();
+\SpacePress\Render\Navigation::reset();
+$render_client_data = static function (): string {
+	ob_start();
+	\SpacePress\Islands::printClientData();
+	return (string) ob_get_clean();
+};
+eq( 'no client data without a consumer', $render_client_data(), '' );
+\SpacePress\Islands::useReactIsland( 'example/Books' );
+$react_data = $render_client_data();
+check( 'a bundled client receives the page data', str_contains( $react_data, 'wp-script-module-data-@spacepress/client' ) && str_contains( $react_data, $page['nonce'] ) );
+\SpacePress\Islands::useClient();
+eq( 'a registered client dependency prevents duplicate data', $render_client_data(), '' );
+\SpacePress\Islands::reset();
+
 $renew              = static function ( ?string $cookie, string $session, ?string $adminCookie = null ) use ( $page ): array {
 	$headers = array( "X-SpacePress-Rest-Session: $session" );
 	$cookies = array();

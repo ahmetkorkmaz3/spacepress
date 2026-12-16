@@ -886,7 +886,15 @@ namespace {
         if (getenv('SP_TEST_' . $name) !== false) $_SERVER['HTTP_X_SPACEPRESS_' . $name] = getenv('SP_TEST_' . $name);
     }
     $_SERVER['REQUEST_METHOD'] = getenv('SP_TEST_METHOD') ?: 'GET';
+    if (getenv('SP_TEST_STUDIO')) {
+        define('STUDIO_SITE_ID', 'test');
+        define('WP_CONTENT_DIR', '/studio/wp-content');
+    }
     require __DIR__ . '/spacepress-dev-runtime.php';
+    if (defined('STUDIO_SITE_ID')) {
+        $root = $GLOBALS['hooks']['sp_private_dir'];
+        if ($root(null) !== '/studio/wp-content/database/.spacepress-private' || $root('/custom') !== '/custom') exit(1);
+    }
     $names = array_keys($GLOBALS['hooks']);
     sort($names);
     if (isset($GLOBALS['hooks']['wp_enqueue_scripts'])) ($GLOBALS['hooks']['wp_enqueue_scripts'])();
@@ -907,6 +915,7 @@ namespace {
   const quiet = { hooks: [], enqueued: null, http: true, body: '' };
   // Not watching: no live.json, or the one a stop or --no-watch leaves.
   assert.deepEqual(run(), quiet);
+  assert.deepEqual(run({ SP_TEST_STUDIO: '1' }), { ...quiet, hooks: ['sp_private_dir'] });
   await writeFile(join(root, 'spacepress-dev/live.json'), 'null\n');
   assert.deepEqual(run(), quiet);
   // Watching.

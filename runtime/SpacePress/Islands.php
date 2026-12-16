@@ -289,7 +289,9 @@ final class Islands {
 	 * WordPress's own copy.
 	 */
 	public static function printClientData(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( self::$client_used || ! Render\Navigation::active() ) {
+		// Vite bundles the generated client inside React islands. WordPress can't
+		// infer that dependency from its script module registry.
+		if ( self::$client_used || ( ! Render\Navigation::active() && array() === self::$used_react ) ) {
 			return;
 		}
 		$data = self::clientData( array() );

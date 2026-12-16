@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Freshbos for SpacePress</title>
+<style>
+  :root { color-scheme:light; font:17px/1.6 system-ui,sans-serif; color:#152e43; background:#f7faf9 }
+  body { max-width:49rem; margin:4rem auto; padding:0 1.25rem 3rem }
+  header { border-top:5px solid #08786d; padding-top:1.75rem }
+  h1,h2 { line-height:1.18; letter-spacing:-.03em }
+  h1 { font-size:clamp(2rem,6vw,3.2rem); margin:.5rem 0 }
+  h2 { margin:2.4rem 0 .75rem; font-size:1.4rem }
+  header p { font-size:1.15rem; color:#38535e }
+  a { color:#00655f; text-underline-offset:.2em }
+  pre { background:#122f40; color:#f3fff9; padding:1.2rem 1.5rem; border-radius:.4rem; overflow:auto }
+  code { font: .9em/1.6 ui-monospace,monospace; overflow-wrap:anywhere }
+  table { width:100%; border-collapse:collapse; text-align:left }
+  td,th { padding:.85rem 0; border-top:1px solid #c6d9d4; vertical-align:top }
+  th { width:26%; padding-right:1rem }
+  footer { margin-top:3rem; padding-top:1rem; border-top:1px solid #c6d9d4; font-size:.9rem }
+</style>
+<main>
+<header>
+<h1>Freshbos for SpacePress</h1>
+<p>Keep a small business’s books in WordPress. Create a client, send an estimate for approval, invoice the work and record payments. Use the same records for cash and accrual reports.</p>
+</header>
+<h2>Start locally</h2>
+<p>Use the Rust toolchain pinned in this repository, Node.js 22 or newer and npm. From the SpacePress repository root run</p>
+<pre><code>cd examples/freshbos
+npm ci
+npm run dev</code></pre>
+<p>Open the Studio URL printed by the command. Sign in with a WordPress administrator account and complete the business profile. Each site holds a single business shared by its administrators. The app expects the site root and uses WordPress for sign-in, sign-out and profile changes.</p>
+<p>The scripts build the CLI from this checkout and generate the typed client before the React bundle. The local site keeps its database and receipts under the example’s ignored <code>.sp/dev</code> directory.</p>
+<h2>Try a complete transaction</h2>
+<ol>
+<li>Create a client, then create an estimate with line items. Mark it sent and copy its share link. Open the link in a signed-out window and accept the estimate.</li>
+<li>Convert it to an invoice. Record a partial payment and compare the balance on the invoice, the shared page and the Recent invoices screen in SpacePress Admin.</li>
+<li>Create an expense with a receipt. In Reports, choose the same date range and currency for both methods. Accrual income counts invoices net of sales tax. Cash income counts payments multiplied by the invoice’s net-to-gross ratio.</li>
+</ol>
+<h2>How the port works</h2>
+<table>
+<tr><th>Application</th><td>The original React interface, styles, TanStack Router routes and Query hooks run in a SpacePress React island. The adapter in <code>src/transport.ts</code> maps Freshbos requests to the generated client. No Cloudflare Worker or separate API service is required.</td></tr>
+<tr><th>Books</th><td>SpacePress tables retain the Freshbos document snapshots and index client, invoice and credit relationships. Native mutations validate totals, allocate payments and credit, link time entries and enforce balanced journals. The report engine reads paged records into browser memory, so the example is intended for small books.</td></tr>
+<tr><th>Documents</th><td>Anyone with a share link can read that document and sign an eligible estimate. Treat links as private. Archiving hides the document and restoring it makes its link usable again. Changing clients rotates the link. Duplicate a signed estimate to edit its terms.</td></tr>
+<tr><th>Receipts</th><td>The private files bucket issues signed URLs. Studio uses a directory protected by its router. Other hosts need SpacePress private storage, such as a directory outside the web root supplied by <code>sp_private_dir</code>, or a web server that denies direct requests to the private uploads directory.</td></tr>
+<tr><th>Administration</th><td>SpacePress Admin shows counts of active clients, invoices and expenses, plus a recent invoice register. The audit report reads append-only activity. Archive and trash actions preserve the records.</td></tr>
+</table>
+<h2>Service boundaries</h2>
+<p>Payments are entered manually. WordPress queues email with a share link. A queue acknowledgement confirms submission, not delivery. Use the browser’s print dialog to save a PDF. The app does not attach generated PDFs to mail.</p>
+<p>CSV import is available in supported lists. FreshBooks sync, Plaid, Stripe Checkout, the upstream personal-token MCP server and separate Freshbos team roles are outside this port. Keep real client data out of development sites.</p>
+<h2>Verify a change</h2>
+<p>From this example directory run the following commands. The PHP integration suite uses the repository’s WordPress test harness, with outbound mail intercepted.</p>
+<pre><code>npm run check
+npm run build -- --frozen
+php scripts/wp.php</code></pre>
+<p>Run <code>npm run routes</code> after changing the TanStack route configuration. Commit the route tree, migrations and plugin lock. The SpacePress client and browser assets are generated on demand.</p>
+<footer>Adapted from <a href="https://github.com/wesbos/freshbos/tree/d1417ea8a21354f2854dc972ec35caa940678135">wesbos/freshbos at d1417ea</a>. The original MIT copyright and permission notice are preserved in <code>LICENSE</code>.</footer>
+</main>
+</html>

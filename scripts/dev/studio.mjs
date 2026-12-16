@@ -645,6 +645,11 @@ export const DEV_PLUGIN = `<?php
 if (!defined('SP_DEV_BAR')) define('SP_DEV_BAR', true);
 // Allow identity callbacks on the site's HTTP origin.
 if (!defined('SP_IDENTITY_DEV_HTTP')) define('SP_IDENTITY_DEV_HTTP', true);
+// The pinned Studio router denies wp-content/database and dotfiles. Its PHP
+// server ignores .htaccess and cannot write outside the site directory.
+if (defined('STUDIO_SITE_ID')) {
+    add_filter('sp_private_dir', static fn ($dir) => $dir ?? WP_CONTENT_DIR . '/database/.spacepress-private');
+}
 // Studio's PHP looks at a file's modification time at most every two seconds
 // (opcache.revalidate_freq=2), so a request just after a rebuild would run the previous build's
 // code. From here on (the plugins load after this file) every request checks.

@@ -1,0 +1,41 @@
+{
+  "name": "spacepress-example-freshbos",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "sp": "cargo run --quiet --locked --manifest-path ../../Cargo.toml --bin spacepress --",
+    "generate": "npm run sp -- generate",
+    "dev": "npm run generate && npm run sp -- dev",
+    "build": "npm run generate && npm run sp -- build",
+    "check": "npm run generate && npm run sp -- check && npm run typecheck && npm test",
+    "routes": "tsx scripts/routes.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "5.101.0",
+    "@tanstack/react-router": "1.171.0",
+    "lucide-react": "1.17.0",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "zod": "4.6.6"
+  },
+  "devDependencies": {
+    "@tanstack/router-generator": "1.169.1",
+    "@tanstack/virtual-file-routes": "1.162.0",
+    "@types/node": "25.9.1",
+    "@types/react": "19.2.16",
+    "@types/react-dom": "19.2.3",
+    "tsx": "4.22.4",
+    "typescript": "6.0.3",
+    "vitest": "4.1.8",
+    "spacepress": "1.0.1"
+  },
+  "imports": {
+    "#sp/client": "./sp/_generated/client/client.js"
+  }
+}

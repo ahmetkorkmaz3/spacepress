@@ -24,6 +24,10 @@ for dir in "${projects[@]}"; do
 			npm ci --prefix "$lockdir" --ignore-scripts --no-audit --no-fund --silent
 		fi
 	done
+	# React islands can import the generated client during the Vite build.
+	if [[ -f "$dir/package.json" ]] && grep -q '"#sp/client"' "$dir/package.json"; then
+		"$first" generate "$dir" --quiet
+	fi
 	if ! log=$("$first" build "$dir" --out "$out/$dir" --quiet 2>&1); then
 		echo "FAIL  $dir: spacepress build failed"
 		echo "$log" | sed 's/^/      /'
