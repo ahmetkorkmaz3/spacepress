@@ -10,7 +10,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { viteAddress, launcherMap, FRONTEND_PLUGIN } from './frontend.mjs';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { EventEmitter, once } from 'node:events';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import { fileURLToPath } from 'node:url';
 
 test('Studio JSON survives telemetry around formatted and compact responses', () => {
@@ -700,14 +700,29 @@ test('the address reaches WordPress before it loads, from one line in wp-config.
   assert.match(commented, /sp-dev-address\.php/);
 });
 
-test('--host passes connections to the loopback listener untouched and lets go of them when it closes', { timeout: 20000 }, async (t) => {
-  const body = '<a href="http://localhost:8791/">kept as WordPress wrote it</a>';
-  const upstream = createServer((request, response) => response.end(`${request.headers.host} ${body}`));
+test('--host relays the requested site to Studio with its local Host header', { timeout: 20000 }, async (t) => {
+  const upstream = createServer((incoming, response) => {
+    response.writeHead(201, { 'x-upstream-host': incoming.headers.host });
+    response.write(`${incoming.method} ${incoming.url} `);
+    incoming.pipe(response);
+  });
   await new Promise((done) => upstream.listen(0, 'localhost', done));
   t.after(() => { upstream.closeAllConnections(); upstream.close(); });
-  const relay = await forward('127.0.0.1', 0, upstream.address().port);
-  const response = await fetch(`http://127.0.0.1:${relay.port}/`);
-  assert.equal(await response.text(), `127.0.0.1:${relay.port} ${body}`);
+  const relay = await forward('127.0.0.1', 0, upstream.address().port, 'https://box.example.test');
+  t.after(() => relay.close());
+  const response = await fetch(`http://127.0.0.1:${relay.port}/post?draft=1`, { method: 'POST', body: 'content' });
+  assert.equal(response.status, 201);
+  assert.equal(response.headers.get('x-upstream-host'), `localhost:${upstream.address().port}`);
+  assert.equal(await response.text(), 'POST /post?draft=1 content');
+
+  const status = (host) => new Promise((resolve, reject) => {
+    request({ hostname: '127.0.0.1', port: relay.port, headers: { host } }, (res) => {
+      res.resume();
+      resolve(res.statusCode);
+    }).on('error', reject).end();
+  });
+  assert.equal(await status('box.example.test'), 201);
+  assert.equal(await status('other.example.test'), 403);
   // A browser's idle connection (this one is kept alive) does not keep spacepress dev from stopping.
   await relay.close();
   await assert.rejects(fetch(`http://127.0.0.1:${relay.port}/`));

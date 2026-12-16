@@ -4,7 +4,8 @@ import { once } from 'node:events';
 import { access, cp, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
-import { BlockList, connect, createServer, isIP } from 'node:net';
+import { BlockList, createServer, isIP } from 'node:net';
+import { createServer as createHttpServer, request } from 'node:http';
 import { lookup } from 'node:dns/promises';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -575,19 +576,33 @@ async function announce(site, url, php) {
   if (patched !== source) await writeFile(config, patched);
 }
 
-// --host: connections to this machine's address, passed to Studio's listener and back unchanged.
-// The address bound is the one `host` resolves to, refused when that is every interface.
-export async function forward(host, port, upstream) {
+// Studio 2.7 accepts the local site's Host. Only relay requests addressed to the
+// configured listener or public URL. WordPress gets that URL from addressPhp.
+export async function forward(host, port, upstream, url) {
   const bind = await listenAddress(host);
-  const open = new Set();
-  const server = createServer((client) => {
-    const site = connect(upstream, 'localhost');
-    for (const [socket, other] of [[client, site], [site, client]]) {
-      open.add(socket);
-      socket.on('error', () => {});
-      socket.once('close', () => { open.delete(socket); other.destroy(); });
+  const name = isIP(host) === 6 ? `[${host}]` : host;
+  const announced = url && new URL(url).host;
+  const server = createHttpServer((incoming, outgoing) => {
+    const authority = incoming.headers.host?.toLowerCase();
+    const local = new URL(`http://${name}:${server.address().port}`).host;
+    if (!authority || (authority !== local && authority !== announced)) {
+      outgoing.writeHead(403).end();
+      return;
     }
-    client.pipe(site).pipe(client);
+    const site = request({
+      hostname: 'localhost', port: upstream, method: incoming.method, path: incoming.url,
+      headers: { ...incoming.headers, host: `localhost:${upstream}` },
+    }, (response) => {
+      outgoing.writeHead(response.statusCode, response.headers);
+      response.on('error', () => outgoing.destroy());
+      response.pipe(outgoing);
+    });
+    site.on('error', () => {
+      if (outgoing.headersSent) outgoing.destroy();
+      else outgoing.writeHead(502).end();
+    });
+    outgoing.once('close', () => site.destroy());
+    incoming.pipe(site);
   });
   await new Promise((done, fail) => {
     server.once('error', (error) => fail(new Error(`Cannot listen on ${host}:${port}: ${error.message}`)));
@@ -595,7 +610,7 @@ export async function forward(host, port, upstream) {
   });
   return {
     port: server.address().port,
-    close: () => new Promise((done) => { server.close(done); for (const socket of open) socket.destroy(); }),
+    close: () => new Promise((done) => { server.close(done); server.closeAllConnections(); }),
   };
 }
 
@@ -1167,7 +1182,7 @@ async function main() {
       site: url, local, host: address.listen ? await listenAddress(address.listen) : 'localhost', listen: Boolean(address.listen),
       watch: !noWatch, write: atomicJson,
     });
-    if (address.listen) relay = await forward(address.listen, port, port);
+    if (address.listen) relay = await forward(address.listen, port, port, url);
     const mu = join(managed.owner.site, 'wp-content/mu-plugins/spacepress-dev-runtime.php');
     if (!managed.owner.devMu && await exists(mu)) throw new Error('spacepress-dev-runtime.php already exists and is not managed by SpacePress.');
     await writeFile(mu, DEV_PLUGIN);
@@ -1203,7 +1218,7 @@ async function main() {
     if (managed.owner.generated.includes('spacepress-admin')) summary.push(`SpacePress Admin: ${url}/wp-admin/new/`);
     summary.push('Initial login: admin / spacepress-test-admin (local development only; unchanged if you edited it)\n');
     if (address.listen) summary.push(`Listening on ${address.listen} port ${port}: whoever can reach it is an administrator of this WordPress and can run code on this machine as you.`);
-    else if (address.url) summary.push(`Listening on this machine only: point your proxy for ${url} at ${local}`);
+    else if (address.url) summary.push(`Listening on this machine only: point your proxy for ${url} at ${local} with Host: ${new URL(local).host}`);
     summary.push(`Data persists in ${managed.owner.site}\nStop: spacepress dev stop ${JSON.stringify(project)}`);
     console.log(summary.join('\n'));
     // What `spacepress dev status --json` and `spacepress mcp` read without starting Studio: where the site

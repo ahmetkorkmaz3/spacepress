@@ -210,22 +210,22 @@ compiles a fresh checkout before any frontend build; `spacepress build` and
 
 ### Open the dev site from another machine
 
-Vite listens on this machine. A browser on another machine reaches it only
-through the site's own address, so pass the path `/__sp_vite/` on to Vite in
-the proxy you put in front of the site. `spacepress dev` prints Vite's port when
-the path is not passed on, and keeps that port across restarts. With
-Tailscale:
+For direct access, run `spacepress dev --host 10.0.0.24` with this
+machine's address on a trusted network. Anyone who can reach that address
+can administer the dev site. With HTTP, the browser reaches Vite directly.
 
-```sh
-tailscale serve --bg --https=8443 http://localhost:8787
-tailscale serve --bg --https=8443 --set-path=/__sp_vite/ http://localhost:<vite port>/__sp_vite/
-spacepress dev --url https://box.example.ts.net:8443
-```
+For a reverse proxy, pass its public address to WordPress with
+`spacepress dev --url https://box.example.ts.net:8443`. Configure the proxy
+to send WordPress requests to the local Studio address printed at startup,
+including that address in the upstream `Host` header (for example,
+`localhost:8787`). Studio 2.7 rejects a forwarded public hostname.
+If your proxy preserves the public `Host`, combine `--url` with `--host`
+and point the proxy at that listener instead.
 
-Without that mapping the page loads the built entry, `spacepress dev` prints
-one line saying Fast Refresh is off, and each save builds the bundle again:
-reload the page to see the edit. With `--host` and an `http://` address the
-browser loads Vite from that address directly and nothing else is needed.
+For Fast Refresh, route `/__sp_vite/` including WebSocket upgrades to Vite,
+preserving the path. Without that route, `spacepress dev` prints Vite's port
+and rebuilds the browser bundle on each save. Reload the page to see the
+edit. Vite keeps the same port across restarts.
 
 ## Mix UI frameworks in browser entries
 
