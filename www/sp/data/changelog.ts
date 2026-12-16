@@ -23,6 +23,11 @@ export const releases: Release[] = [
         text: "App plugins and standalone Identity now require WordPress 7.2 or later. On 7.1, upgrade WordPress before replacing the plugins or pushing the new build. SQLite sites need 64-bit PHP and SQLite Database Integration 3.2.1 or later. Update the project CLI, then run `spacepress generate` to recreate local types, the client, OpenAPI and theme CSS. Commit migrations and locks alongside the source.",
       },
       {
+        topic: "Browser entries",
+        href: "https://github.com/spacefast/spacepress/tree/main/packages/frontend#mix-ui-frameworks-in-browser-entries",
+        text: "The frontend build no longer compiles Solid JSX. Migrate those entries to React, Preact or Vue, remove `frameworks.solid` and rerun `buildFrontend()` to refresh the saved build settings.",
+      },
+      {
         topic: "Action inputs",
         href: "/docs/core/actions-jobs-routes#server-functions",
         text: "Define query and mutation inputs with field builders or reuse a column’s constraints. SpacePress validates each call and uses the same fields for the typed client and OpenAPI.",

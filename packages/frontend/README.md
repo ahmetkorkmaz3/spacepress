@@ -229,15 +229,12 @@ browser loads Vite from that address directly and nothing else is needed.
 
 ## Mix UI frameworks in browser entries
 
-React JSX works by default, and is all `browser` in the config builds. For
-Preact, Solid or Vue, install this package in the project (`npm pack
-./packages/frontend` from this repository) and call `buildFrontend` from the
-project's build script. Set project-relative include globs for Preact
-and Solid JSX, and enable Vue to import `.vue` single-file components.
-A JSX file can have one transform. React and Preact keep their own runtime
-imports. Solid uses the Solid 1.x compiler integration and Vue uses the
-compiler from the project's Vue 3 package. Solid dependencies use their
-compiled browser-compatible exports.
+React JSX works by default. To use Preact or Vue, install this package in
+the project (`npm pack ./packages/frontend` from this repository) and call
+`buildFrontend` from the project's build script. Set project-relative include
+globs for Preact JSX and enable Vue to import `.vue` single-file components.
+React and Preact keep their own runtime imports. Vue uses the compiler
+from the project's Vue 3 package.
 
 ```js
 import { buildFrontend } from "@spacepress/frontend";
@@ -245,7 +242,6 @@ import { buildFrontend } from "@spacepress/frontend";
 await buildFrontend({
   frameworks: {
     preact: ["browser/preact/**/*.{jsx,tsx}"],
-    solid: ["browser/solid/**/*.{jsx,tsx}"],
     vue: true,
   },
 });
