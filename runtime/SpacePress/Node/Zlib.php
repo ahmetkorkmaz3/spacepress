@@ -19,17 +19,30 @@ final class Zlib {
 	// Bound the temporary output of inflate_add, which has no max-length parameter.
 	private const INPUT_CHUNK = 4 * 1024;
 
+	private const CODES = array(
+		'Z_OK'            => 0,
+		'Z_STREAM_END'    => 1,
+		'Z_NEED_DICT'     => 2,
+		'Z_ERRNO'         => -1,
+		'Z_STREAM_ERROR'  => -2,
+		'Z_DATA_ERROR'    => -3,
+		'Z_MEM_ERROR'     => -4,
+		'Z_BUF_ERROR'     => -5,
+		'Z_VERSION_ERROR' => -6,
+	);
+
 	/** @return array<string, mixed> */
 	public static function exports(): array {
 		$exports = array(
 			'constants' => new JsObject(
 				array(
-					'Z_NO_FLUSH'            => 0,
-					'Z_PARTIAL_FLUSH'       => 1,
-					'Z_SYNC_FLUSH'          => 2,
-					'Z_FULL_FLUSH'          => 3,
-					'Z_FINISH'              => 4,
-					'Z_BLOCK'               => 5,
+					'Z_NO_FLUSH'      => 0,
+					'Z_PARTIAL_FLUSH' => 1,
+					'Z_SYNC_FLUSH'    => 2,
+					'Z_FULL_FLUSH'    => 3,
+					'Z_FINISH'        => 4,
+					'Z_BLOCK'         => 5,
+				) + self::CODES + array(
 					'Z_NO_COMPRESSION'      => 0,
 					'Z_BEST_SPEED'          => 1,
 					'Z_BEST_COMPRESSION'    => 9,
@@ -39,9 +52,24 @@ final class Zlib {
 					'Z_HUFFMAN_ONLY'        => 2,
 					'Z_RLE'                 => 3,
 					'Z_FIXED'               => 4,
+					'Z_MIN_WINDOWBITS'      => 8,
+					'Z_MAX_WINDOWBITS'      => 15,
+					'Z_DEFAULT_WINDOWBITS'  => 15,
+					'Z_MIN_CHUNK'           => 64,
+					'Z_MAX_CHUNK'           => INF,
+					'Z_DEFAULT_CHUNK'       => 16384,
+					'Z_MIN_MEMLEVEL'        => 1,
+					'Z_MAX_MEMLEVEL'        => 9,
+					'Z_DEFAULT_MEMLEVEL'    => 8,
+					'Z_MIN_LEVEL'           => -1,
+					'Z_MAX_LEVEL'           => 9,
+					'Z_DEFAULT_LEVEL'       => -1,
 				)
 			),
+			'codes'     => new JsObject( self::CODES + array_flip( self::CODES ) ),
+			'crc32'     => self::crc32( ... ),
 		);
+		$exports['codes']->freeze();
 		foreach ( array( 'gzip', 'gunzip', 'deflate', 'inflate', 'deflateRaw', 'inflateRaw', 'unzip' ) as $mode ) {
 			$exports[ $mode . 'Sync' ] = static fn ( mixed $input = JsUndefined::Value, mixed $options = JsUndefined::Value ): JsTypedArray
 				=> Buffer::wrap( self::run( $mode, self::options( $mode, $options ), Buffer::bytes( $input, 'buffer' ) ) );
@@ -49,6 +77,40 @@ final class Zlib {
 				=> self::callback( $mode, $input, $options, $callback );
 		}
 		return $exports;
+	}
+
+	private static function crc32( mixed $input = JsUndefined::Value, mixed $value = JsUndefined::Value ): int {
+		if ( is_string( $input ) ) {
+			$bytes = $input;
+		} elseif ( Buffer::isView( $input ) ) {
+			$bytes = $input->bytes();
+		} else {
+			throw JsError::node( 'The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView', 'TypeError', 'ERR_INVALID_ARG_TYPE' );
+		}
+		if ( JsUndefined::Value === $value || 0 === $value || 0.0 === $value ) {
+			return crc32( $bytes );
+		}
+		if ( ! is_int( $value ) && ! is_float( $value ) ) {
+			throw JsError::node( 'The "value" argument must be of type number', 'TypeError', 'ERR_INVALID_ARG_TYPE' );
+		}
+		if ( $value < 0 || $value > 0xFFFFFFFF || ( is_float( $value ) && floor( $value ) !== $value ) ) {
+			throw JsError::node( 'The value of "value" is out of range', 'RangeError', 'ERR_OUT_OF_RANGE' );
+		}
+		if ( '' === $bytes ) {
+			// A DataView always has explicit backing storage. An empty typed array
+			// normally keeps the seed, like an empty string.
+			return $input instanceof \SpacePress\JsDataView && '' === $input->buffer->bytes ? 0 : (int) $value;
+		}
+		// PHP has no seed argument. Reverse 32 reflected CRC steps to find four bytes
+		// whose CRC equals the seed, then stream the payload without making a copy.
+		$prefix = (int) $value ^ 0xFFFFFFFF;
+		for ( $i = 0; $i < 32; ++$i ) {
+			$prefix = $prefix & 0x80000000 ? ( ( $prefix ^ 0xEDB88320 ) << 1 ) | 1 : $prefix << 1;
+		}
+		$hash = hash_init( 'crc32b' );
+		hash_update( $hash, pack( 'V', $prefix ^ 0xFFFFFFFF ) );
+		hash_update( $hash, $bytes );
+		return hexdec( hash_final( $hash ) );
 	}
 
 	private static function callback( string $mode, mixed $input, mixed $options, mixed $callback ): JsUndefined {
