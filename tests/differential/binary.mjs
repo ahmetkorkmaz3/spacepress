@@ -84,6 +84,47 @@ export function buffers() {
     new Uint8Array(b)[1], new Uint8Array(new Uint16Array([258]).buffer).join(),
   ].join(",");
 }
+export function nullBlobSequence() {
+  return [caught(() => new Blob(null)), caught(() => new File(null, "x")), new Blob().size, new File(undefined, "x").size].join(",");
+}
+export function blobSourceValidation() {
+  const options = { endings: { toString() { throw new RangeError(); } } };
+  return [{}, Symbol.iterator, "text", [], new Set()].map(parts => caught(() => new Blob(parts, options))).join(",");
+}
+export async function nativeBlobEndings() {
+  const blob = new Blob(["A\rB\r\nC", { toString() { return "D\r\nE"; } }, Uint8Array.of(13, 10)], { endings: "native" });
+  return blob.text();
+}
+class BlobOptions {
+  constructor(trace) { this.trace = trace; }
+  get type() { this.trace.push("get type"); return "text/plain"; }
+  get endings() { this.trace.push("get endings"); return "transparent"; }
+  get lastModified() { this.trace.push("get lastModified"); return 0; }
+}
+export async function blobConversionOrder() {
+  const trace = [];
+  const parts = [];
+  parts.push({ toString() { trace.push("part"); parts.push("new"); return "first"; } });
+  const tagged = (name, value) => ({ toString() { trace.push(name); return value; } });
+  const result = new File(parts, tagged("name", "f.txt"), {
+    endings: tagged("endings", "transparent"),
+    type: tagged("type", "text/plain"),
+    lastModified: { valueOf() { trace.push("modified"); return 0; } },
+  });
+  new File([], "x", new BlobOptions(trace));
+  return [await result.text(), trace.join(",")].join("|");
+}
+export function fileTimestampNumber() {
+  const values = [3.8, -1.7, Infinity, -Infinity, NaN, -0, null];
+  const result = values.map(lastModified => new File([], "x", { lastModified }).lastModified);
+  return [result.join(","), 1 / result[5]].join("|");
+}
+export function decoderOptionsShape() {
+  const values = [true, "options", Symbol.iterator, 1n, null, {}, () => {}, { fatal: true }];
+  return values.map(options => [
+    caught(() => new TextDecoder("utf-8", options).fatal), caught(() => new Blob([], options).size),
+  ]).join(",");
+}
 export function invalidUtf8() {
   const decoder = new TextDecoder();
   const sequences = [
