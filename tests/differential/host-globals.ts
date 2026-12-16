@@ -5,6 +5,7 @@ import { defineConfig, mutation } from "spacepress";
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import * as nodeCrypto from "node:crypto";
 import { digest, mac } from "./host-crypto.cjs";
+import { responseOptions } from "./host-response.cjs";
 
 const text = "first → php ✓ 😀";
 
@@ -56,6 +57,35 @@ export const random = mutation({}, () => {
   ];
 });
 
+export const responses = mutation({}, async () => {
+  const absent = new Response();
+  const defaults = new Response(undefined, { status: undefined, statusText: undefined, headers: undefined });
+  const empty = new Response("");
+  const record = Response.json({ accepted: true }, { status: 201.9, statusText: "Created" });
+  const errors: string[] = [];
+  try {
+    new Response("", { status: 204 });
+  } catch (e) {
+    errors.push((e as Error).name);
+  }
+  try {
+    Response.json(null, { status: 205 });
+  } catch (e) {
+    errors.push((e as Error).name);
+  }
+  try {
+    Response.json(undefined);
+  } catch (e) {
+    errors.push((e as Error).name);
+  }
+  return [
+    absent.body === null, defaults.status, defaults.statusText, defaults.body === null,
+    new Response(null, { status: 304 }).body === null, empty.body === null,
+    empty.headers.get("content-type"), record.status, record.statusText,
+    record.headers.get("content-type"), await record.text(), errors, responseOptions(),
+  ];
+});
+
 export const params = mutation({}, () => {
   const p = new URLSearchParams("a=1&b=two+words&a=%C3%A9&c");
   p.append("d", "x&y=z ü");
@@ -72,16 +102,16 @@ export const headers = mutation({}, () => {
   h.set("x-c", "c");
   h.delete("x-b");
   const seen: string[] = [];
-  h.forEach((value, name) => {
-    seen.push(name + ":" + value);
-  });
+  h.forEach(function (this: { sep: string }, value, name) {
+    seen.push(name + this.sep + value);
+  }, { sep: ":" });
   let invalid = "";
   try {
     new Headers([["bad name", "x"]]);
   } catch (e) {
     invalid = (e as Error).name;
   }
-  return [h.get("X-A"), h.has("x-b"), seen, new Headers([["k", "v"]]).get("K"), new Headers(h).get("x-c"), invalid];
+  return [new Headers().has("x"), h.get("X-A"), h.has("x-b"), seen, new Headers([["k", "v"]]).get("K"), new Headers(h).get("x-c"), invalid];
 });
 
 export const fetched = mutation({}, async () => {

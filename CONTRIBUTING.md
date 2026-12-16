@@ -254,9 +254,10 @@ and manual retries skip deployment. Before running **Deploy www** manually, chec
 `npm view create-spacepress@<version> version` and `npm view spacepress@<version> version`
 both return the exact version shown in the target revision’s Quick Start.
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) runs on PRs that touch the
-release tooling, on a manual dispatch, and on a pushed `v<Cargo version>` tag. It builds seven
-native compiler archives (`spacepress-v<version>-<rust target>.tar.gz`, each with a `.sha256`)
+[`.github/workflows/release.yml`](.github/workflows/release.yml) runs on manual dispatch and on a
+pushed `v<Cargo version>` tag (PRs run the fast `scripts/release/*.test.mjs` unit tests in
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) instead of cross-compiling every platform).
+It builds seven native compiler archives (`spacepress-v<version>-<rust target>.tar.gz`, each with a `.sha256`)
 and `spacepress.wasm`, packs the CLI, starter and adapters and checks each tarball's file list
 (`scripts/release/pack-check.mjs`: required files present, no tests, fixtures, environment
 files or keys), installs the packed `spacepress` from a local copy of the release assets,

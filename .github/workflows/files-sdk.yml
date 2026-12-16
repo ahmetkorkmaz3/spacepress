@@ -1,13 +1,10 @@
 # The files-sdk probe (tests/files-sdk/README.md): compiles files-sdk and compares each scenario
 # with Node. It reports what doesn't compile yet; --expect-red keeps it from failing until every
 # scenario matches, but still fails on a provenance mismatch, a Node exception or a compiler crash.
-# It took most of ci.yml's examples job and rarely failed it, so it runs here,
-# nightly and on demand, instead of on every push to main.
+# Manual-only so it does not spend daily CI minutes while still available on demand.
 name: files-sdk probe
 
 on:
-  schedule:
-    - cron: '17 3 * * *'
   workflow_dispatch:
 
 permissions:

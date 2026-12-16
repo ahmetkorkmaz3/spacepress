@@ -9,6 +9,7 @@ use SpacePress\JsError;
 use SpacePress\JsObject;
 use SpacePress\JsSymbol;
 use SpacePress\JsText;
+use SpacePress\JsTypedArray;
 use SpacePress\JsUndefined;
 
 /** The legacy Node querystring module uses a null-prototype object and keeps repeated keys. */
@@ -17,12 +18,13 @@ final class QueryString {
 		$parse     = self::parse( ... );
 		$stringify = self::stringify( ... );
 		return array(
-			'parse'     => $parse,
-			'decode'    => $parse,
-			'stringify' => $stringify,
-			'encode'    => $stringify,
-			'escape'    => self::escape( ... ),
-			'unescape'  => self::unescape( ... ),
+			'parse'          => $parse,
+			'decode'         => $parse,
+			'stringify'      => $stringify,
+			'encode'         => $stringify,
+			'escape'         => self::escape( ... ),
+			'unescape'       => self::unescape( ... ),
+			'unescapeBuffer' => self::unescape_buffer( ... ),
 		);
 	}
 
@@ -213,20 +215,25 @@ final class QueryString {
 		if ( ! $value instanceof JsObject && ! $value instanceof JsArray ) {
 			return '';
 		}
-		$sep   = self::delimiter( $sep, '&' );
-		$eq    = self::delimiter( $eq, '=' );
-		$pairs = array();
+		$sep    = Js::truthy( $sep ) ? $sep : '&';
+		$eq     = Js::truthy( $eq ) ? $eq : '=';
+		$fields = '';
 		foreach ( Js::dynamicKeys( $value )->a as $key ) {
 			$item   = Js::dynamicGet( $value, $key );
-			$prefix = ( null === $encode ? self::escape( $key ) : Js::str( $encode( $key ) ) ) . $eq;
-			$array  = $item instanceof JsArray;
-			$length = $array ? count( $item->a ) : 1;
+			$prefix = null === $encode ? self::escape( $key ) : Js::str( $encode( $key ) );
+			// Node concatenates the delimiter after encoding each key, even for empty arrays.
+			$prefix .= is_string( $eq ) ? $eq : Js::str( Js::primitive( $eq ) );
+			$array   = $item instanceof JsArray;
+			$length  = $array ? count( $item->a ) : 1;
 			for ( $i = 0; $i < $length; ++$i ) {
+				if ( $i > 0 || '' !== $fields ) {
+					$fields .= is_string( $sep ) ? $sep : Js::str( Js::primitive( $sep ) );
+				}
 				$text    = self::primitive( $array ? ( $item->a[ $i ] ?? null ) : $item );
-				$pairs[] = $prefix . ( null === $encode ? self::escape( $text ) : Js::str( $encode( $text ) ) );
+				$fields .= $prefix . ( null === $encode ? self::escape( $text ) : Js::str( $encode( $text ) ) );
 			}
 		}
-		return implode( $sep, $pairs );
+		return $fields;
 	}
 
 	private static function primitive( mixed $value ): string {
@@ -256,15 +263,36 @@ final class QueryString {
 		if ( mb_check_encoding( $bytes, 'UTF-8' ) && ! preg_match( '/%(?![0-9a-f]{2})/i', $text ) ) {
 			return $bytes;
 		}
+		return JsText::decode( self::unescape_bytes( $text, $decode_spaces ), false, true );
+	}
+
+	private static function unescape_buffer( mixed $value = JsUndefined::Value, mixed $decode_spaces = false ): JsTypedArray {
+		if ( ! is_string( $value ) ) {
+			if ( Js::isNullish( $value ) ) {
+				throw new JsError( 'Cannot read length of null or undefined', 'TypeError' );
+			}
+			$length = Buffer::checked_size( Js::dynamicGet( $value, 'length' ) );
+			if ( 0 === $length ) {
+				return Buffer::wrap( '' );
+			}
+			$value  = Js::slice( Js::str( $value ), 0, $length );
+			$value .= str_repeat( "\0", $length - Js::length( $value ) );
+		}
+		return Buffer::wrap( self::unescape_bytes( $value, $decode_spaces ) );
+	}
+
+	private static function unescape_bytes( string $text, mixed $decode_spaces ): string {
+		if ( ! preg_match( '/[\x80-\xFF]/', $text ) ) {
+			return Js::truthy( $decode_spaces ) ? urldecode( $text ) : rawurldecode( $text );
+		}
 		// Node's fallback copies the low byte of each unescaped UTF-16 code unit.
 		if ( Js::truthy( $decode_spaces ) ) {
 			$text = str_replace( '+', ' ', $text );
 		}
-		$bytes = preg_replace_callback(
+		return preg_replace_callback(
 			'/%[0-9a-f]{2}|[^\x00-\x7f]+/iu',
 			static fn ( array $part ): string => '%' === $part[0][0] ? rawurldecode( $part[0] ) : Buffer::decode( $part[0], 'latin1' ),
 			$text
 		);
-		return JsText::decode( $bytes, false, true );
 	}
 }

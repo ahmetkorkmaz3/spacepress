@@ -1,12 +1,12 @@
-import path, { posix, sep, delimiter } from "node:path";
-import querystring, { decode, encode, escape, parse, stringify, unescape } from "node:querystring";
+import path, { _makeLong, posix, sep, delimiter } from "node:path";
+import querystring, { decode, encode, escape, parse, stringify, unescape, unescapeBuffer } from "node:querystring";
 import { StringDecoder } from "node:string_decoder";
 import util, { callbackify, deprecate, format, inherits, inspect, isDeepStrictEqual, promisify, TextDecoder, TextEncoder, types } from "node:util";
-import EventEmitter, { EventEmitter as NamedEmitter, once } from "node:events";
+import EventEmitter, { EventEmitter as NamedEmitter, errorMonitor, getEventListeners, getMaxListeners, listenerCount, once, setMaxListeners } from "node:events";
 import { createSecretKey, webcrypto } from "node:crypto";
 import { eventClassIdentity } from "./events.cjs";
 
-const pathConstants = [path.sep, path.delimiter, sep, delimiter, path.posix === posix];
+const pathConstants = [path.sep, path.delimiter, sep, delimiter, path.posix === posix, _makeLong === path.toNamespacedPath];
 
 const caught = (run) => {
   try {
@@ -58,6 +58,7 @@ export function nodePath() {
     path.format({ root: "/", dir: "/home/user/dir", base: "file.txt" }),
     path.format({ root: "/", name: "file", ext: "txt" }), path.format({ root: "/", name: "file", ext: ".txt" }),
     path.toNamespacedPath("/home/user"), path.toNamespacedPath(0),
+    _makeLong === path.toNamespacedPath, path._makeLong("/legacy"), path._makeLong(0),
     path.format(new Date(0)), caught(() => path.format([])),
     caught(() => path.join("a", 1)), caught(() => path.basename("a", null)),
     caught(() => path.resolve(1, "/a")), caught(() => path.parse(null)),
@@ -118,8 +119,36 @@ export function nodeQueryStringCustomEncode() {
   return [result, calls, live];
 }
 
+export function nodeQueryStringSeparatorCoercion() {
+  const emptyTrace = [];
+  const separator = { toString() { emptyTrace.push("sep"); return "&"; } };
+  const unusedAssignment = { toString() { emptyTrace.push("eq"); return "="; } };
+  const assignmentTrace = [];
+  let assignmentIndex = 0;
+  const assignment = { toString() { assignmentTrace.push(`eq${assignmentIndex}`); return `=${++assignmentIndex}`; } };
+  const ordered = { calls: 0, valueOf() { this.calls++; return "="; } };
+  const pairTrace = [];
+  let pairIndex = 0;
+  let pairAssignmentIndex = 0;
+  const pairSeparator = { toString() { pairTrace.push(`sep${pairIndex}`); return `&${++pairIndex}`; } };
+  const pairAssignment = { toString() { pairTrace.push(`eq${pairAssignmentIndex}`); return `=${++pairAssignmentIndex}`; } };
+  return [
+    stringify({}, separator, unusedAssignment), emptyTrace,
+    stringify({ a: "x", b: "y" }, "&", ordered, { encodeURIComponent: s => `${ordered.calls}:${s}` }),
+    stringify({ a: 1, b: 2, c: 3 }, "&", assignment), assignmentTrace,
+    stringify({ a: 1, b: 2, c: 3 }, pairSeparator, pairAssignment), pairTrace,
+  ];
+}
+
 export function nodeQueryStringUnescapeFallback() {
-  return ["+%zz", "a+%FF", "%2B+%zz", "+%20", "é+%zz", "ĥ41+%zz"].map(value => unescape(value, true));
+  return [
+    ["%A+%zz%2b+😀ĥ41", "hello+world", "%FF", "%4%41"].map(value => unescapeBuffer(value, true).toString("hex")),
+    [{ length: 0 }, { length: 2 }, [1, 2]].map(value => unescapeBuffer(value).toString("hex")),
+    caught(() => unescapeBuffer({ length: -1 })),
+    caught(() => unescapeBuffer()), caught(() => unescapeBuffer(12)),
+    [unescapeBuffer("a+%FF", true).toString("hex"), unescapeBuffer("a+%FF", false).toString("hex")],
+    ["+%zz", "a+%FF", "%2B+%zz", "+%20", "é+%zz", "ĥ41+%zz"].map(value => unescape(value, true)),
+  ];
 }
 
 export function nodeQueryString() {
@@ -189,6 +218,57 @@ export function nodeUtil() {
   ];
 }
 
+export function utilTypesIsTypedArray() {
+  return [
+    types.isTypedArray(new Uint8Array(1)), types.isTypedArray(new Float64Array(1)),
+    types.isTypedArray(new DataView(new ArrayBuffer(1))), types.isTypedArray(new ArrayBuffer(1)),
+  ];
+}
+
+export function utilTypesIsArrayBufferView() {
+  return [
+    types.isArrayBufferView(new Uint16Array(1)), types.isArrayBufferView(new DataView(new ArrayBuffer(1))),
+    types.isArrayBufferView(new ArrayBuffer(1)), types.isArrayBufferView(Buffer.from("x")),
+  ];
+}
+
+export function utilTypesIsDataView() {
+  return [
+    types.isDataView(new DataView(new ArrayBuffer(1))),
+    types.isDataView(new Uint8Array(1)), types.isDataView(new ArrayBuffer(1)),
+  ];
+}
+
+export function utilTypesIsMap() {
+  return [types.isMap(new Map()), types.isMap(new Set()), types.isMap(new WeakMap()), types.isMap({})];
+}
+
+export function utilTypesIsSet() {
+  return [types.isSet(new Set()), types.isSet(new Map()), types.isSet(new WeakSet()), types.isSet({})];
+}
+
+export function utilTypesIsNativeError() {
+  return [
+    types.isNativeError(new Error("x")), types.isNativeError(new TypeError("x")),
+    types.isNativeError(new UtilityComparisonError("custom")), types.isNativeError(),
+    types.isNativeError({ name: "Error", message: "x" }), types.isNativeError(null),
+  ];
+}
+
+export function utilTypesIsArgumentsObject() {
+  return [
+    types.isArgumentsObject(arguments), types.isArgumentsObject([1]),
+    types.isArgumentsObject({ 0: 1, length: 1 }),
+  ];
+}
+
+export function utilTypesIsUint16Array() {
+  return [
+    types.isUint16Array(new Uint16Array(1)), types.isUint16Array(new Uint8Array(2)),
+    types.isUint16Array(new Int16Array(1)), types.isUint16Array(new DataView(new ArrayBuffer(2))),
+  ];
+}
+
 export async function nodeUtilAsync() {
   const object = {
     n: 3,
@@ -253,6 +333,122 @@ export function nodeEvents() {
   ];
 }
 
+export function nodePrependOnceListener() {
+  const emitter = new EventEmitter();
+  const calls = [];
+  const regular = value => calls.push(`regular:${value}`);
+  const onceFirst = value => calls.push(`once:${value}`);
+  const chain = emitter.on("tick", regular).prependOnceListener("tick", onceFirst);
+  const before = emitter.listeners("tick");
+  return [
+    chain === emitter, before[0] === onceFirst, before[1] === regular,
+    emitter.emit("tick", 1), emitter.emit("tick", 2), calls, emitter.listenerCount("tick"),
+  ];
+}
+
+export function nodeRawEventListeners() {
+  const emitter = new EventEmitter();
+  const calls = [];
+  const onceListener = value => calls.push(`once:${value}`);
+  const regular = value => calls.push(`regular:${value}`);
+  emitter.once("tick", onceListener).on("tick", regular);
+  const first = emitter.rawListeners("tick");
+  const stable = emitter.rawListeners("tick");
+  const firstWrapper = first[0];
+  const count = emitter.listenerCount("tick", firstWrapper);
+  firstWrapper.listener("direct");
+  firstWrapper("manual");
+  firstWrapper("again");
+  emitter.emit("tick", "emit");
+  const removable = new EventEmitter();
+  removable.once("tick", onceListener);
+  const wrapper = removable.rawListeners("tick")[0];
+  removable.off("tick", wrapper);
+  return [
+    first.length, first[0] !== onceListener, first[1] === regular, first[0] === stable[0],
+    Object.keys(firstWrapper), Object.hasOwn(firstWrapper, "listener"), "listener" in firstWrapper, firstWrapper.listener === onceListener, count, calls, emitter.listenerCount("tick"), removable.listenerCount("tick"),
+  ];
+}
+
+export function nodeGetEventListeners() {
+  const emitter = new EventEmitter();
+  const first = () => {};
+  const second = () => {};
+  emitter.on("tick", first).once("tick", second);
+  const snapshot = getEventListeners(emitter, "tick");
+  snapshot.pop();
+  return [
+    snapshot.length, snapshot[0] === first, getEventListeners(emitter, "tick")[1] === second,
+    emitter.listenerCount("tick"), caught(() => getEventListeners({}, "tick")),
+  ];
+}
+
+export function nodeGetMaxListeners() {
+  const emitter = new EventEmitter();
+  const signal = new AbortController().signal;
+  const defaultLimit = getMaxListeners(signal);
+  setMaxListeners(5, signal);
+  const initial = getMaxListeners(emitter);
+  emitter.setMaxListeners(3);
+  return [initial, getMaxListeners(emitter), defaultLimit, getMaxListeners(signal), caught(() => getMaxListeners({}))];
+}
+
+export function nodeSetMaxListeners() {
+  const first = new EventEmitter();
+  const second = new EventEmitter();
+  const result = setMaxListeners(3, first, second);
+  const previous = EventEmitter.defaultMaxListeners;
+  const reset = new EventEmitter().setMaxListeners(2);
+  setMaxListeners(undefined, reset);
+  setMaxListeners(7);
+  const changedDefault = new EventEmitter().getMaxListeners();
+  EventEmitter.defaultMaxListeners = previous;
+  const partial = new EventEmitter();
+  const invalid = caught(() => setMaxListeners(4, partial, {}));
+  return [
+    result, first.getMaxListeners(), second.getMaxListeners(), changedDefault, invalid, partial.getMaxListeners(),
+    reset.getMaxListeners(), getEventListeners === EventEmitter.getEventListeners,
+    getMaxListeners === EventEmitter.getMaxListeners, setMaxListeners === EventEmitter.setMaxListeners,
+  ];
+}
+
+class CustomEmitter extends EventEmitter {
+  listeners(name) { return [name, this.limit]; }
+  listenerCount() { return this.limit; }
+  setMaxListeners(limit) { this.limit = limit; }
+}
+
+export function nodeLegacyListenerCount() {
+  const custom = new CustomEmitter();
+  setMaxListeners(4, custom);
+  const emitter = new EventEmitter();
+  const listener = () => {};
+  emitter.on("tick", listener).once("tick", listener);
+  return [
+    listenerCount === EventEmitter.listenerCount,
+    getEventListeners(custom, "tick"), listenerCount(custom, "tick"),
+    listenerCount(emitter, "tick"), EventEmitter.listenerCount(emitter, "tick"),
+    listenerCount({}, "tick"), listenerCount({ listenerCount() { return 42; } }, "tick"),
+    caught(() => listenerCount(null, "tick")),
+  ];
+}
+
+export function nodeErrorMonitor() {
+  const unhandled = new EventEmitter();
+  const calls = [];
+  const error = new Error("failed");
+  unhandled.on(errorMonitor, value => calls.push(`monitor:${value.message}`));
+  let propagated = false;
+  try { unhandled.emit("error", error); } catch (caughtError) { propagated = caughtError === error; }
+  const handled = new EventEmitter();
+  handled.on(errorMonitor, () => calls.push("monitor:handled"));
+  handled.on("error", () => calls.push("error:handled"));
+  return [
+    errorMonitor === EventEmitter.errorMonitor, propagated,
+    handled.emit("error", new Error("handled")), calls,
+  ];
+}
+
 export function nodeEventRegistrationName() {
   const emitter = new EventEmitter();
   const names = [];
@@ -311,6 +507,81 @@ export async function nodeEventsAsync() {
     registration = [mode, error.message, failedSetup.listenerCount("data")];
   }
   return [resolved, message, await pendingError, emitter.eventNames(), registration];
+}
+
+export async function nodeEventsAbortSignal() {
+  const aborted = new EventEmitter();
+  const controller = new AbortController();
+  const pending = once(aborted, "ready", { signal: controller.signal });
+  const before = [aborted.listenerCount("ready"), aborted.listenerCount("error")];
+  controller.abort("stop");
+  let abortError;
+  try { await pending; } catch (error) { abortError = [error.name, error.code, Object.hasOwn(error, "cause"), "cause" in error, error.cause]; }
+
+  const resolved = new EventEmitter();
+  const later = new AbortController();
+  const order = [];
+  const skipped = () => order.push("skipped");
+  later.signal.addEventListener("abort", () => {
+    order.push("first");
+    later.signal.removeEventListener("abort", skipped);
+  });
+  const value = once(resolved, "ready", { signal: later.signal });
+  later.signal.addEventListener("abort", skipped);
+  later.signal.addEventListener("abort", () => order.push("last"));
+  resolved.emit("ready", "done");
+  const remaining = getEventListeners(later.signal, "abort").length;
+  later.abort("late");
+
+  let preAborted;
+  try { await once(new EventEmitter(), "ready", { signal: AbortSignal.abort("early") }); }
+  catch (error) { preAborted = [error.name, error.code, Object.hasOwn(error, "cause"), "cause" in error, error.cause]; }
+  let invalid;
+  try { await once(new EventEmitter(), "ready", { signal: 0 }); }
+  catch (error) { invalid = [error.name, error.code]; }
+
+  const early = new AbortController();
+  const racing = new EventEmitter();
+  early.signal.addEventListener("abort", () => racing.emit("ready", "early"));
+  const winner = once(racing, "ready", { signal: early.signal });
+  early.abort();
+
+  const interrupted = [];
+  for (const event of ["ready", "error"]) {
+    const emitter = new EventEmitter();
+    const source = new AbortController();
+    const wait = once(emitter, "ready", { signal: source.signal });
+    emitter.on("removeListener", name => {
+      if (name !== event) throw new Error("cleanup");
+    });
+    try { emitter.emit(event, "value"); } catch (error) { interrupted.push(error.message); }
+    source.abort("after cleanup");
+    try { await wait; } catch (error) { interrupted.push([error.code, error.cause]); }
+  }
+
+  return [before, abortError, aborted.eventNames(), await value, resolved.eventNames(), remaining, order, preAborted, invalid, await winner, interrupted];
+}
+
+class ThrowingEventOptions {
+  get signal() { throw new Error("signal getter"); }
+}
+
+export async function nodeOnceOptions() {
+  const results = [];
+  for (const options of [null, [], 2, new ThrowingEventOptions()]) {
+    const emitter = new EventEmitter();
+    let mode = "sync";
+    try {
+      const pending = once(emitter, "ready", options);
+      mode = "promise";
+      const names = emitter.eventNames();
+      emitter.emit("ready");
+      results.push([names, await pending]);
+    } catch (error) {
+      results.push([mode, error.code || error.message, emitter.eventNames()]);
+    }
+  }
+  return results;
 }
 
 export function utilFormatCssModifier() {
