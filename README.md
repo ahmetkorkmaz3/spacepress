@@ -10,7 +10,7 @@ Write schemas, access rules, queries and mutations, background jobs, HTTP routes
 
 ## Why SpacePress
 
-- **TypeScript in, standard WordPress out.** Production runs on standard WordPress 7.1+ and PHP 8.2+ (MySQL 8.0+, MariaDB 10.11+, or SQLite). The compiler emits readable, inspectable GPL-2.0-or-later PHP plugins — no proprietary server runtime, no Node process to operate, and no host lock-in.
+- **TypeScript in, standard WordPress out.** Production runs on standard WordPress 7.2+ and PHP 8.2+ (MySQL 8.0+, MariaDB 10.11+, or SQLite). The compiler emits readable, inspectable GPL-2.0-or-later PHP plugins — no proprietary server runtime, no Node process to operate, and no host lock-in.
 - **Native WordPress pages by default, headless when you want it.** Server-rendered TSX pages, layouts, progressive forms, and `"use client"` islands (compiled to the WordPress Interactivity API) run directly inside WordPress. Every build also emits OpenAPI 3.1 and a typed client (`spacepress/client`, `spacepress/react`) for external frontends and [`@spacepress/astro`](packages/astro/README.md), or exports static HTML with `spacepress export`.
 - **Both WordPress content and real SQL tables.** Store editorial content as WordPress posts (`collection()`, `extend("posts")`) for Gutenberg, revisions, comments, and Markdown sync, right alongside custom relational SQL tables (`table()`) with compound indexes and forward-only migrations.
 - **Compile-time safety.** Schemas, queries, handlers, forms, and routes are type-checked against your data model before a line of PHP runs. Unsupported constructs fail at build time with `file:line:col` diagnostics instead of runtime surprises.
@@ -223,7 +223,7 @@ Run `spacepress help` or `spacepress help <command>` for full flags and usage.
 
 ## Deploying to WordPress
 
-- **Deploy to an existing WordPress 7.1+ / PHP 8.2+ site** (Spacefast, Pressable / WordPress.com on WP Cloud, or self-hosted): run `spacepress plugin` to build `spacepress.zip`, upload and activate it once in `wp-admin`, then run `spacepress login <site-url>` and `spacepress push`.
+- **Deploy to an existing WordPress 7.2+ / PHP 8.2+ site** (Spacefast, Pressable / WordPress.com on WP Cloud, or self-hosted): run `spacepress plugin` to build `spacepress.zip`, upload and activate it once in `wp-admin`, then run `spacepress login <site-url>` and `spacepress push`.
 - **Deploy built plugins directly:** run `spacepress build` and deploy `sp/dist/wp-content/plugins/` (and `sp/dist/wp-content/mu-plugins/` before activating WooCommerce when the app declares a `store()`) following `spacepress-manifest.json`, or use `spacepress deploy` for offline staging.
 - **Static export & desktop shells:** set `output: "static"` and run `spacepress export` to ship static HTML or bundle screens into a desktop app (see [`examples/tauri-notes-with-signin`](examples/tauri-notes-with-signin/README.md)).
 
