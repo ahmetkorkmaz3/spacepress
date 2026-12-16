@@ -940,12 +940,13 @@ pub(crate) fn render_with_variants(schema: &Schema, variants: &crate::assets::re
             by_prefix_php.join(", "),
         );
         // Precompute PublicFiles::routes_fingerprint() hash identically at compile time
-        // (sorted reserved paths + all literal app route patterns, JSON without escaped slashes).
+        // (reserved paths, literal app routes and managed image patterns).
         let mut reserved_sorted: Vec<String> = crate::kind_url::app_reserved_segments(schema.has_native_posts())
             .iter()
             .map(|r| (*r).to_string())
             .collect();
         reserved_sorted.sort();
+        literal_patterns.extend(app.image_paths.values().cloned());
         literal_patterns.sort();
         let fp_json = serde_json::json!({
             "reserved": reserved_sorted,

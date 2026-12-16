@@ -76,11 +76,19 @@ final class Images {
 			$page = '/' . substr( $path, strlen( self::PREFIX ), -strlen( '/' . self::SUFFIX ) );
 			return self::path( $page ) === $path ? $page : null;
 		}
-		foreach ( self::$paths as $page => $pattern ) {
+		$source = self::custom_source( $path, self::$paths );
+		return null !== $source && self::path( $source ) === $path ? $source : null;
+	}
+
+	/** Match the supplied build's routes, including during activation or rollback. */
+	public static function custom_source( string $path, array $paths ): ?string {
+		if ( str_contains( rawurldecode( basename( $path ) ), '.' ) ) {
+			return null;
+		}
+		foreach ( $paths as $page => $pattern ) {
 			$match = AppRouter::match( array( array( 'pattern' => $pattern ) ), $path, array( 'dynamic' => array( 0 ) ) );
 			if ( null !== $match ) {
-				$source = self::expand( $page, $match['params'] );
-				return self::path( $source ) === $path ? $source : null;
+				return self::expand( $page, $match['params'] );
 			}
 		}
 		return null;

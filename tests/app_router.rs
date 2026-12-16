@@ -10861,6 +10861,8 @@ fn managed_cards_follow_the_page_and_track_card_only_reads() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path();
     for (name, source) in [
+        ("public/cards/custom/image", "static collision"),
+        ("public/cards/nested/image/notes.txt", "public notes"),
         (
             "spacepress.config.ts",
             r#"import { defineConfig } from "spacepress";
