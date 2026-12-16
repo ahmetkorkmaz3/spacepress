@@ -2304,7 +2304,7 @@ fn host_globals_match_node_through_generated_php() {
     project_from(
         tmp.path(),
         &dir.join("host-globals.ts"),
-        &[&dir.join("host-crypto.cjs")],
+        &[&dir.join("host-crypto.cjs"), &dir.join("host-response.cjs")],
     );
     let js = tmp.path().join("node");
     let transpiled = Command::new(std::env::var_os("TSC").unwrap_or_else(|| "tsc".into()))
@@ -2318,10 +2318,12 @@ fn host_globals_match_node_through_generated_php() {
         "{}",
         String::from_utf8_lossy(&transpiled.stdout)
     );
-    // The config imports its CommonJS helper, which Node loads with its own require.
+    // The config imports CommonJS helpers, which Node loads with its own require.
     let module = std::fs::read_to_string(js.join("host-globals.js")).unwrap();
     std::fs::write(js.join("spacepress.config.mjs"), module).unwrap();
-    std::fs::copy(dir.join("host-crypto.cjs"), js.join("host-crypto.cjs")).unwrap();
+    for helper in ["host-crypto.cjs", "host-response.cjs"] {
+        std::fs::copy(dir.join(helper), js.join(helper)).unwrap();
+    }
     // Node reads the origin directly; the PHP side sees the same answers through the stub.
     let node = Command::new("node")
         .arg(dir.join("run-node.mjs"))
@@ -2335,7 +2337,7 @@ fn host_globals_match_node_through_generated_php() {
     let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
     assert_eq!(expected["complete"], true);
     let mut expected = expected["cases"].clone();
-    assert_eq!(expected.as_object().unwrap().len(), 11, "{expected}");
+    assert_eq!(expected.as_object().unwrap().len(), 12, "{expected}");
     assert!(
         expected.as_object().unwrap().values().all(|c| c.get("data").is_some()),
         "{expected}"
@@ -2838,6 +2840,11 @@ fn symbols_and_weak_collections_match_node_in_imported_javascript() {
     // The files-sdk patterns: a registered brand defined nonenumerable on an object, a
     // symbol-keyed spread wrapper, and module-level WeakMap state per instance.
     let helper = r#"
+import EventEmitter, { errorMonitor } from "node:events";
+const MONITOR = EventEmitter.errorMonitor;
+const monitorType = typeof errorMonitor;
+const monitorName = MONITOR.description;
+const monitorAlias = MONITOR === errorMonitor;
 const BRAND = Symbol.for("files-sdk.FilesError");
 const LOCAL = Symbol("local");
 const BARE = Symbol();
@@ -2861,7 +2868,7 @@ class Holder {
   [BRAND] = null;
 }
 const class_instance = () => new Holder();
-export function probe() {
+export function probe(importedMonitor) {
   const branded = brand({ code: "NotFound" });
   const plain = { code: "x" };
   const wrapped = { ...plain, [LOCAL]: 3, extra: 1, ["__proto__"]: 4 };
@@ -2897,6 +2904,7 @@ export function probe() {
     close: [attempt(() => new WeakMap(source)), attempt(() => Object.fromEntries(source)), events],
     entries: [new Map([entry]).get(1), object[1], object[LOCAL], object[fresh], Object.keys(object)],
     callbacks,
+    monitor: [monitorType, monitorName, monitorAlias, typeof MONITOR, importedMonitor === MONITOR, MONITOR === EventEmitter.errorMonitor, MONITOR === Symbol.for("events.errorMonitor"), Symbol.keyFor(MONITOR) === undefined],
     typeofs: [typeof BRAND, typeof Symbol.iterator, typeof Symbol, typeof WeakMap, typeof globalThis.Symbol, typeof globalThis.window, typeof globalThis.Bun, typeof internals],
     identity: [BRAND === Symbol.for("files-sdk.FilesError"), LOCAL === fresh, LOCAL === local(), Symbol.keyFor(BRAND), Symbol.keyFor(LOCAL) === undefined, Symbol.iterator === Symbol.iterator, BRAND == Symbol.for("files-sdk.FilesError")],
     strings: [String(BRAND), LOCAL.toString(), LOCAL.description, BARE.description === undefined, String(BARE), String(Symbol.asyncIterator), Symbol.hasInstance.description, Symbol.toStringTag.toString(), String(Symbol(42))],
@@ -2918,7 +2926,7 @@ export function probe() {
         .args([
             "--input-type=module",
             "-e",
-            "import {probe} from './sp/helpers.mjs'; process.stdout.write(JSON.stringify(probe()));",
+            "import {errorMonitor} from 'node:events'; import {probe} from './sp/helpers.mjs'; process.stdout.write(JSON.stringify(probe(errorMonitor)));",
         ])
         .output()
         .unwrap();
@@ -2926,7 +2934,7 @@ export function probe() {
     let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
     std::fs::write(
         tmp.path().join("spacepress.config.ts"),
-        "import { defineConfig, mutation } from 'spacepress'; import { probe, unmodeled } from './sp/helpers.mjs'; const __probe = mutation({}, () => probe()); export { __probe as probe }; const __unmodeled = mutation({}, () => unmodeled()); export { __unmodeled as unmodeled }; export default defineConfig({ name: 'symbols' });",
+        "import { defineConfig, mutation } from 'spacepress'; import { errorMonitor } from 'node:events'; import { probe, unmodeled } from './sp/helpers.mjs'; const __probe = mutation({}, () => probe(errorMonitor)); export { __probe as probe }; const __unmodeled = mutation({}, () => unmodeled()); export { __unmodeled as unmodeled }; export default defineConfig({ name: 'symbols' });",
     )
     .unwrap();
     let content = build_wp(tmp.path());
@@ -3637,7 +3645,7 @@ fn non_iso_date_literals_parse_or_return_invalid_date() {
 import {missing} from './sp/dates.js';
 export const probe = mutation({}, () => [
   Number.isFinite(new Date('2020-1-1').getTime()),
-  isNaN(new Date('-000000-01-01').getTime()),
+  new Date('-000000-01-01').getTime(),
   new Date('Thu, 01 Jan 1970 00:00:00 GMT').getTime(),
   Date.parse('01/02/50'),
   new Date(50 as unknown as string).getTime(),
@@ -3657,7 +3665,15 @@ export default defineConfig({ name: 'dateparse' });"#,
     );
     assert_eq!(
         result,
-        json!([true, true, 0, -631065600000_i64, 50, -631152000000_i64, true])
+        json!([
+            true,
+            978307200000_i64,
+            0,
+            -631065600000_i64,
+            50,
+            -631152000000_i64,
+            true
+        ])
     );
 }
 
@@ -8903,7 +8919,7 @@ export const probe = mutation({}, async () => {
   }
 
   // 4. FormData and Blob bodies.
-  const form = new FormData();
+  const form = new FormData(undefined);
   form.append("k", "v");
   form.append("f", new Blob(["abc"], { type: "text/plain" }), "a.txt");
   const rForm = await fetch(base + "/text", { method: "POST", body: form });

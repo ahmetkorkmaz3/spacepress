@@ -1,5 +1,7 @@
 import * as zlib from "node:zlib";
 
+const exportTypes = [typeof zlib.constants, typeof zlib.codes, typeof zlib.crc32];
+
 function errorOf(run) {
   try {
     run();
@@ -132,5 +134,28 @@ export function zlibChunkSizeValidation() {
     errorOf(() => zlib.deflateSync("a", { chunkSize: "64" })),
     zlib.deflateSync("a", { chunkSize: 64 }).toString("hex"),
     zlib.deflateSync("a", { chunkSize: NaN }).toString("hex"),
+  ];
+}
+
+export function zlibPublicSurface() {
+  return [
+    zlib.constants.Z_OK, zlib.constants.Z_STREAM_END, zlib.constants.Z_NEED_DICT,
+    zlib.constants.Z_ERRNO, zlib.constants.Z_STREAM_ERROR, zlib.constants.Z_DATA_ERROR,
+    zlib.constants.Z_MEM_ERROR, zlib.constants.Z_BUF_ERROR, zlib.constants.Z_VERSION_ERROR,
+    zlib.constants.Z_MIN_WINDOWBITS, zlib.constants.Z_MAX_WINDOWBITS, zlib.constants.Z_DEFAULT_WINDOWBITS,
+    zlib.constants.Z_MIN_CHUNK, zlib.constants.Z_MAX_CHUNK, zlib.constants.Z_DEFAULT_CHUNK,
+    zlib.constants.Z_MIN_MEMLEVEL, zlib.constants.Z_MAX_MEMLEVEL, zlib.constants.Z_DEFAULT_MEMLEVEL,
+    zlib.constants.Z_MIN_LEVEL, zlib.constants.Z_MAX_LEVEL, zlib.constants.Z_DEFAULT_LEVEL,
+    exportTypes, Object.keys(zlib.codes),
+    zlib.codes.Z_OK, zlib.codes.Z_STREAM_END, zlib.codes.Z_NEED_DICT,
+    zlib.codes[0], zlib.codes[1], zlib.codes[2], zlib.codes[-1], zlib.codes[-6],
+    zlib.crc32("hello"), zlib.crc32("hello", 1), zlib.crc32(Uint8Array.of(1, 2)),
+    zlib.crc32(new DataView(Uint8Array.of(3, 4, 5, 6).buffer, 1, 2), 0x80000000),
+    zlib.crc32("world", zlib.crc32("hello")), zlib.crc32("helloworld"),
+    zlib.crc32(new DataView(new ArrayBuffer(0)), 42), zlib.crc32(new Uint8Array(0), 42), zlib.crc32(new DataView(new ArrayBuffer(4), 1, 0), 42),
+    zlib.crc32("", 0xffffffff), zlib.crc32("☃", 0xffffffff),
+    errorOf(() => zlib.crc32("", NaN)), errorOf(() => zlib.crc32("", 0x100000000)),
+    errorOf(() => zlib.crc32("x", -1)), errorOf(() => zlib.crc32("x", 1.5)),
+    errorOf(() => zlib.crc32("x", "1")), errorOf(() => zlib.crc32(new ArrayBuffer(0))),
   ];
 }

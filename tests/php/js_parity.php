@@ -301,6 +301,77 @@ $cases = array(
 			return array( ...$values, Js::dynamicCallMethod( new JsArray( array( null ) ), 'find', new JsArray( array( static fn () => true ) ) ) === null, Js::dynamicGet( Js::dynamicStaticCall( 'Object', 'fromEntries', new JsArray( array( new JsArray( array( new JsArray( array( 'x' ) ) ) ) ) ) ), 'x' ) === Js::undefined(), Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( new JsArray(), 'length' ) ) ) ); },
 	),
 	array(
+		'(() => { const f = new FormData(); f.append("name", "text"); const context = {}; const seen = []; f.forEach(function (value, name, owner) { seen.push([this === context, value, name, owner === f]); }, context); return seen; })()',
+		function () {
+			$form    = new \SpacePress\JsFormData();
+			$context = new JsObject();
+			$seen    = array();
+			$form->append( 'name', 'text' );
+			$visitor = Js::receiverFunction(
+				static function ( $receiver, $value, $name, $owner ) use ( &$seen, $context, $form ): void {
+					$seen[] = array( $receiver === $context, $value, $name, $owner === $form );
+				}
+			);
+			Js::dynamicCallMethod( $form, 'forEach', new JsArray( array( $visitor, $context ) ) );
+			return $seen;
+		},
+	),
+	array(
+		'[null, {}, 0, undefined].map(form => { try { return new FormData(form) instanceof FormData; } catch (e) { return e.name; } })',
+		fn () => array_map(
+			static function ( $form ) {
+				try {
+					return Js::dynamicConstruct( 'FormData', new JsArray( array( $form ) ) ) instanceof \SpacePress\JsFormData;
+				} catch ( JsError $error ) {
+					return $error->jsName;
+				}
+			},
+			array( null, new JsObject(), 0, Js::undefined() )
+		),
+	),
+	array(
+		'(() => { const f = new FormData(); f.append(undefined, "kept"); const errors = ["get", "delete", "append", "set"].map(m => { try { f[m](); } catch (e) { return e.name; } }); return [errors, f.get(undefined)]; })()',
+		function () {
+			$form   = new \SpacePress\JsFormData();
+			$errors = array();
+			$form->append( Js::undefined(), 'kept' );
+			foreach ( array( 'get', 'delete', 'append', 'set' ) as $method ) {
+				try {
+					Js::dynamicCallMethod( $form, $method, new JsArray() );
+				} catch ( JsError $error ) {
+					$errors[] = $error->jsName;
+				}
+			}
+			return array( $errors, $form->get( Js::undefined() ) );
+		},
+	),
+	array(
+		'(() => { const f = new FormData(); const file = new File(["x"], "name", { lastModified: 0 }); f.append("a", file); f.append("b", file, "name"); f.append("c", file, "other"); f.set("d", file, "ignored", 0); return [f.get("a") === file, f.get("d") === file, f.get("b") === file, f.get("b").lastModified, f.get("c").lastModified, f.get("c").name]; })()',
+		function () {
+			$form = new \SpacePress\JsFormData();
+			$file = new \SpacePress\JsBlob( 'x', '', 'name', 0, array( 1 ) );
+			$form->append( 'a', $file );
+			$form->append( 'b', $file, 'name' );
+			$form->append( 'c', $file, 'other' );
+			Js::dynamicCallMethod( $form, 'set', new JsArray( array( 'd', $file, 'ignored', 0 ) ) );
+			return array( $form->get( 'a' ) === $file, $form->get( 'd' ) === $file, $form->get( 'b' ) === $file, $form->get( 'b' )->lastModified, $form->get( 'c' )->lastModified, $form->get( 'c' )->name );
+		},
+	),
+	array(
+		'(() => { const f = new FormData(); f.append("file", new Blob(["x"]), undefined); let error; try { f.append({toString(){throw new RangeError()}}, "x", undefined); } catch (e) { error = e.name; } return [f.get("file").name, error, f.has("text")]; })()',
+		function () {
+			$form = new \SpacePress\JsFormData();
+			$blob = new \SpacePress\JsBlob( 'x', '', null, 0, array( 1 ) );
+			Js::dynamicCallMethod( $form, 'append', new JsArray( array( 'file', $blob, Js::undefined() ) ) );
+			try {
+				Js::dynamicCallMethod( $form, 'append', new JsArray( array( new JsObject( array( 'toString' => static fn () => throw new JsError( 'coerced', 'RangeError' ) ) ), 'x', Js::undefined() ) ) );
+			} catch ( JsError $error ) {
+				return array( $form->get( 'file' )->name, $error->jsName, $form->has( 'text' ) );
+			}
+			return null;
+		},
+	),
+	array(
 		'(() => { const q = new URLSearchParams("q=1&q=2"); const f = new FormData(); f.append("x", "one"); f.append("x", "two"); return [Array.from(q), Array.from(f, ([k,v],i) => [k,v,i].join(":"))]; })()',
 		static function () {
 			$query = \SpacePress\JsUrlSearchParams::construct( 'q=1&q=2' );
@@ -432,6 +503,22 @@ $cases = array(
 
 	// ---- toNumber / parseInt / parseFloat
 	array(
+		'[parseInt("f", 9007199254741007), parseInt("10", 9007199254740993), parseInt("10", 9007199254740995)]',
+		fn () => array( Js::parseInt( 'f', 9007199254741007 ), Js::parseInt( '10', 9007199254740993 ), Js::parseInt( '10', 9007199254740995 ) ),
+	),
+	array(
+		'[String(Math.max(9007199254740993, 0)), String(Math.min(-9007199254740993, 0)), String(Math.max(9223372036854775807))]',
+		fn () => array( Js::numStr( Js::max( 9007199254740993, 0 ) ), Js::numStr( Js::min( -9007199254740993, 0 ) ), Js::numStr( Js::max( PHP_INT_MAX ) ) ),
+	),
+	array(
+		'[Math.hypot(), Math.hypot(-3, 4), Math.hypot(NaN, -Infinity), Math.hypot(1, NaN), Math.hypot(-0)]',
+		fn () => array( Js::hypot(), Js::hypot( -3, 4 ), Js::hypot( NAN, -INF ), Js::hypot( 1, NAN ), Js::hypot( -0.0 ) ),
+	),
+	array(
+		'[String(Math.hypot(1, ...Array(100).fill(1e-8))), String(Math.hypot(...Array(100).fill(1e-8), 1))]',
+		fn () => array( Js::numStr( Js::hypot( 1, ...array_fill( 0, 100, 1e-8 ) ) ), Js::numStr( Js::hypot( ...array_merge( array_fill( 0, 100, 1e-8 ), array( 1 ) ) ) ) ),
+	),
+	array(
 		'["", "  12  ", " \n 4.5e1  ", ".5", "5.", "-0", "+.5e-2"].map(Number)',
 		fn () => array_map( Js::toNumber( ... ), array( '', '  12  ', "\u{a0}\n 4.5e1 \u{2028}", '.5', '5.', '-0', '+.5e-2' ) ),
 	),
@@ -480,6 +567,10 @@ $cases = array(
 	),
 
 	// ---- toFixed
+	array(
+		'[(9007199254740993).toFixed(2), (-9007199254740993).toFixed(2), (9223372036854775807).toFixed(2)]',
+		fn () => array( Js::toFixed( 9007199254740993, 2 ), Js::toFixed( -9007199254740993, 2 ), Js::toFixed( PHP_INT_MAX, 2 ) ),
+	),
 	array(
 		'[1.005.toFixed(2), 2.5.toFixed(0), (-1.5).toFixed(0), (-2.5).toFixed(0), 1.45.toFixed(1), 0.5.toFixed(0), 1.5.toFixed(0)]',
 		fn () => array( Js::toFixed( 1.005, 2 ), Js::toFixed( 2.5 ), Js::toFixed( -1.5 ), Js::toFixed( -2.5 ), Js::toFixed( 1.45, 1 ), Js::toFixed( 0.5 ), Js::toFixed( 1.5 ) ),
@@ -782,6 +873,47 @@ $cases = array(
 
 	// ---- URL
 	array(
+		'(() => { const h = new Headers([["x", "y"], ["10", "ten"], ["2", "two"]]); const it = h[Symbol.iterator](); const first = it.next().value; h.delete("x"); h.set("z", "last"); return [first, ...it]; })()',
+		static function () {
+			$headers = new \SpacePress\FetchHeaders( array( 'x' => 'y', '10' => 'ten', '2' => 'two' ) );
+			$entries = Js::dynamicIterator( $headers );
+			$entries->current();
+			$headers->delete( 'x' );
+			$headers->set( 'z', 'last' );
+			return iterator_to_array( $entries, false );
+		},
+	),
+	array(
+		'new URLSearchParams(new Headers([["x", "y"], ["a", "b"]])).toString()',
+		static fn () => \SpacePress\JsUrlSearchParams::construct( new \SpacePress\FetchHeaders( array( 'x' => 'y', 'a' => 'b' ) ) )->toString(),
+	),
+	array(
+		'[new Date(0), /a/, new URL("https://x.test/a"), new Error(), 7].map(value => new URLSearchParams(value).toString())',
+		static fn () => array_map(
+			static fn ( $value ) => \SpacePress\JsUrlSearchParams::construct( $value )->toString(),
+			array( new \SpacePress\JsDate( 0 ), new \SpacePress\RegExp( 'a', '' ), \SpacePress\JsUrl::parse( 'https://x.test/a' ), new JsError( '' ), 7 )
+		),
+	),
+	array(
+		'(() => { const p = new URLSearchParams("k=v&a=b"), c = {}, seen = []; p.forEach(function (v,k) { if (k === "k") { p.append("m", "n"); seen.push([...p.keys()]); } seen.push([this === c, v, k]); }, c); return seen; })()',
+		static function () {
+			$params = \SpacePress\JsUrlSearchParams::construct( 'k=v&a=b' );
+			$ctx    = new JsObject();
+			$seen   = array();
+			$visit  = Js::receiverFunction(
+				static function ( $receiver, $value, $name ) use ( &$seen, $ctx, $params ) {
+					if ( 'k' === $name ) {
+						$params->append( 'm', 'n' );
+						$seen[] = iterator_to_array( $params->keysIterator(), false );
+					}
+					$seen[] = array( $receiver === $ctx, $value, $name );
+				}
+			);
+			Js::dynamicCallMethod( $params, 'forEach', new JsArray( array( $visit, $ctx ) ) );
+			return $seen;
+		},
+	),
+	array(
 		'[new URL(null, "https://example.test/").href, new URL("https://example.test/").href]',
 		static fn () => array(
 			Js::dynamicConstruct( 'URL', new JsArray( array( null, 'https://example.test/' ) ) )->toString(),
@@ -828,6 +960,96 @@ $cases = array(
 	),
 	// ---- objects
 	array(
+		'(() => { const key = Symbol("key"); const object = Object.fromEntries([[key, 1], ["key", 2], [key, 3], [null, null], ["missing"], new Uint8Array([5, 7])]); return [Object.keys(object), Reflect.ownKeys(object).at(-1) === key, object[key], object.key, object.null, object.missing, object[5]]; })()',
+		static function () {
+			$key    = \SpacePress\JsSymbol::create( new JsArray( array( 'key' ) ) );
+			$object = Js::fromEntries( new JsArray( array( new JsArray( array( $key, 1 ) ), new JsArray( array( 'key', 2 ) ), new JsArray( array( $key, 3 ) ), new JsArray( array( null, null ) ), new JsArray( array( 'missing' ) ), \SpacePress\JsTypedArray::of( 'Uint8Array', array( 5, 7 ) ) ) ) );
+			$keys   = Js::dynamicStaticCall( 'Reflect', 'ownKeys', new JsArray( array( $object ) ) )->a;
+			return array( Js::dynamicKeys( $object ), end( $keys ) === $key, Js::dynamicGet( $object, $key ), $object->p['key'], $object->p['null'], $object->p['missing'], $object->p[5] );
+		},
+	),
+	array(
+		'(() => { class E extends Error {} const e = new E("m"); e.note = 1; const frozen = Object.freeze(e); let error; try { Object.defineProperty(e, "note", { value: 2 }); } catch (caught) { error = caught.name; } return [Object.freeze(e) === frozen, error, e.note]; })()',
+		function () {
+			$error            = \SpacePress\JsClass::builtin( 'Error' )->construct( 'm' );
+			$error->p['note'] = 1;
+			$frozen           = Js::dynamicStaticCall( 'Object', 'freeze', new JsArray( array( $error ) ) );
+			try {
+				Js::dynamicStaticCall( 'Object', 'defineProperty', new JsArray( array( $error, 'note', new JsObject( array( 'value' => 2 ) ) ) ) );
+				$name = Js::undefined();
+			} catch ( JsError $caught ) {
+				$name = $caught->jsName;
+			}
+			return array( Js::dynamicStaticCall( 'Object', 'freeze', new JsArray( array( $error ) ) ) === $frozen, $name, $error->p['note'] );
+		},
+	),
+	array(
+		'(() => { const a = Object.freeze([1]); let error; try { a.push(2); } catch (e) { error = e.name; } return [Object.freeze(a) === a, error, a, Object.defineProperty(a, "0", { value: 1 }) === a, Object.defineProperty(a, "length", { value: 1 }) === a]; })()',
+		function () {
+			$array  = new JsArray( array( 1 ) );
+			$frozen = Js::dynamicStaticCall( 'Object', 'freeze', new JsArray( array( $array ) ) );
+			try {
+				Js::dynamicMethod( $array, 'push' )( 2 );
+				$error = Js::undefined();
+			} catch ( JsError $caught ) {
+				$error = $caught->jsName;
+			}
+			$same = static fn ( $key ) => Js::dynamicStaticCall( 'Object', 'defineProperty', new JsArray( array( $array, $key, new JsObject( array( 'value' => 1 ) ) ) ) ) === $array;
+			return array( Js::dynamicStaticCall( 'Object', 'freeze', new JsArray( array( $array ) ) ) === $frozen, $error, $array, $same( '0' ), $same( 'length' ) );
+		},
+	),
+	array(
+		'[Object.keys(3n), Object.values(3n), Object.entries(3n), Object.hasOwn(3n, "toString")]',
+		function () {
+			$args = new JsArray( array( \SpacePress\JsBigInt::of( '3' ) ) );
+			return array( Js::dynamicStaticCall( 'Object', 'keys', $args ), Js::dynamicStaticCall( 'Object', 'values', $args ), Js::dynamicStaticCall( 'Object', 'entries', $args ), Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( $args->a[0], 'toString' ) ) ) );
+		},
+	),
+	array(
+		'(() => { const array = [1, 2]; array.extra = 3; array["4294967295"] = 4; return [Reflect.ownKeys(array), Object.keys(array)]; })()',
+		function () {
+			$array = new JsArray( array( 1, 2 ) );
+			Js::dynamicSet( $array, 'extra', 3 );
+			Js::dynamicSet( $array, '4294967295', 4 );
+			return array( Js::dynamicStaticCall( 'Reflect', 'ownKeys', new JsArray( array( $array ) ) ), Js::dynamicKeys( $array ) );
+		},
+	),
+	array(
+		'(() => { let node; try { Buffer.from(1); } catch (e) { node = e; } const abort = new Error("cancel"); abort.code = "ABORT_ERR"; abort.name = "AbortError"; return [node, new AggregateError([], "m"), new Error(), abort].map(e => [Reflect.ownKeys(e), Object.keys(e), Object.hasOwn(e, "name"), Object.hasOwn(e, "code"), "code" in e, Object.hasOwn(e, "errors"), "errors" in e]); })()',
+		static function () {
+			try {
+				\SpacePress\Node\Buffer::from( 1 );
+			} catch ( JsError $node ) {
+				$aggregate = \SpacePress\JsPromise::staticCall( 'any', array( new JsArray() ) );
+				$aggregate->then( null, null, false );
+				return array_map(
+					static fn ( $error ) => array(
+						Js::dynamicStaticCall( 'Reflect', 'ownKeys', new JsArray( array( $error ) ) ),
+						Js::dynamicKeys( $error ),
+						Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( $error, 'name' ) ) ),
+						Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( $error, 'code' ) ) ),
+						Js::hasProperty( 'code', $error ),
+						Js::dynamicStaticCall( 'Object', 'hasOwn', new JsArray( array( $error, 'errors' ) ) ),
+						Js::hasProperty( 'errors', $error ),
+					),
+					array( $node, $aggregate->result, new JsError( '', 'Error', false ), JsError::node( 'cancel', 'AbortError', 'ABORT_ERR' ) )
+				);
+			}
+			return null;
+		},
+	),
+	array(
+		'(() => { class E extends Error {} const e = new E("m", { cause: 1 }); e.note = 1; e[2] = true; const before = Reflect.ownKeys(e); delete e.cause; return [before, Reflect.ownKeys(e), Object.keys(e), Reflect.ownKeys(new Error("m"))]; })()',
+		function () {
+			$error            = \SpacePress\JsClass::builtin( 'Error' )->construct( 'm', new JsObject( array( 'cause' => 1 ) ) );
+			$error->p['note'] = 1;
+			$error->p[2]      = true;
+			$before = Js::dynamicStaticCall( 'Reflect', 'ownKeys', new JsArray( array( $error ) ) );
+			Js::delete( $error, 'cause' );
+			return array( $before, Js::dynamicStaticCall( 'Reflect', 'ownKeys', new JsArray( array( $error ) ) ), Js::dynamicKeys( $error ), Js::dynamicStaticCall( 'Reflect', 'ownKeys', new JsArray( array( new JsError( 'm' ) ) ) ) );
+		},
+	),
+	array(
 		'(() => { const o = {b: 1, 2: "two", a: [1], 1: "one"}; return [Object.keys(o), Object.values(o), Object.entries(o)]; })()',
 		function () {
 			$o = jsValue(
@@ -861,6 +1083,118 @@ $cases = array(
 		),
 	),
 
+	// ---- Headers
+	array(
+		'["café", "ÿ", "Ā", "snow ☃", "😀"].map(value => { try { return new Headers({ label: value }).get("label"); } catch (e) { return e.name; } })',
+		fn () => array_map(
+			static function ( $value ) {
+				try {
+					return ( new \SpacePress\FetchHeaders( array( 'label' => $value ) ) )->get( 'label' );
+				} catch ( JsError $error ) {
+					return $error->jsName;
+				}
+			},
+			array( 'café', 'ÿ', 'Ā', 'snow ☃', '😀' )
+		),
+	),
+	array(
+		'(() => { const headers = new Headers({ a: "1" }); const ctx = {}; let seen; headers.forEach(function (value, name, owner) { seen = [this === ctx, value, name, owner === headers]; }, ctx); return seen; })()',
+		function () {
+			$headers = new \SpacePress\FetchHeaders( array( 'a' => '1' ) );
+			$ctx     = new JsObject();
+			$seen    = null;
+			$visit   = Js::receiverFunction(
+				static function ( $receiver, $value, $name, $owner ) use ( &$seen, $ctx, $headers ): void {
+					$seen = array( $receiver === $ctx, $value, $name, $owner === $headers );
+				}
+			);
+			Js::dynamicCallMethod( $headers, 'forEach', new JsArray( array( $visit, $ctx ) ) );
+			return $seen;
+		},
+	),
+	array(
+		'(() => { const headers = new Headers([["b", "2"], ["a", "1"]]); const seen = []; headers.forEach((value, name) => { if (name === "a") { headers.delete("b"); headers.set("c", { toString() { headers.forEach(() => {}); return "3"; } }); } seen.push([name, value]); }); return seen; })()',
+		function () {
+			$headers = new \SpacePress\FetchHeaders( array( 'b' => '2', 'a' => '1' ) );
+			$seen    = array();
+			$headers->forEach(
+				static function ( $value, $name, $owner ) use ( &$seen ): void {
+					if ( 'a' === $name ) {
+						$owner->delete( 'b' );
+						$owner->set( 'c', new JsObject( array( 'toString' => static function () use ( $owner ) {
+							$owner->forEach( static fn () => null );
+							return '3';
+						} ) ) );
+					}
+					$seen[] = array( $name, $value );
+				}
+			);
+			return $seen;
+		},
+	),
+	array(
+		'(() => { const fromMap = new Headers(new Map([["A", "  x  "], ["b", "2"]])); const fromSet = new Headers(new Set([["C", "3"]])); return [fromMap.get("a"), fromMap.get("b"), fromSet.get("c")]; })()',
+		static function () {
+			$map = ( new \SpacePress\JsMap() )->set( 'A', '  x  ' )->set( 'b', '2' );
+			$set = ( new \SpacePress\JsSet() )->add( new JsArray( array( 'C', '3' ) ) );
+			$from_map = new \SpacePress\FetchHeaders( $map );
+			$from_set = new \SpacePress\FetchHeaders( $set );
+			return array( $from_map->get( 'a' ), $from_map->get( 'b' ), $from_set->get( 'c' ) );
+		},
+	),
+	array(
+		'[null, undefined, {x: "v"}].map(init => { try { return new Headers(init).get("x"); } catch (e) { return e.name; } })',
+		fn () => array_map(
+			static function ( $init ) {
+				try {
+					return Js::dynamicConstruct( 'Headers', new JsArray( array( $init ) ) )->get( 'x' );
+				} catch ( JsError $error ) {
+					return $error->jsName;
+				}
+			},
+			array( null, Js::undefined(), new JsObject( array( 'x' => 'v' ) ) )
+		),
+	),
+	array(
+		'(() => { const m = new Map([["x", {toString() { m.set("y", "2"); return "1"; }}]]); const h = new Headers(m); return [h.get("x"), h.get("y"), new Headers(new URLSearchParams("z=3")).get("z")]; })()',
+		static function () {
+			$map = new \SpacePress\JsMap();
+			$map->set( 'x', new JsObject( array( 'toString' => static function () use ( $map ) {
+				$map->set( 'y', '2' );
+				return '1';
+			} ) ) );
+			$headers = new \SpacePress\FetchHeaders( $map );
+			$query   = new \SpacePress\FetchHeaders( \SpacePress\JsUrlSearchParams::construct( 'z=3' ) );
+			return array( $headers->get( 'x' ), $headers->get( 'y' ), $query->get( 'z' ) );
+		},
+	),
+	array(
+		'(() => { const pair = [{ toString() { pair[1] = "changed"; return "x"; } }, "before"]; return new Headers([pair]).get("x"); })()',
+		static function () {
+			$pair      = new JsArray();
+			$pair->a[] = new JsObject( array( 'toString' => static function () use ( $pair ) {
+				$pair->a[1] = 'changed';
+				return 'x';
+			} ) );
+			$pair->a[] = 'before';
+			return ( new \SpacePress\FetchHeaders( new JsArray( array( $pair ) ) ) )->get( 'x' );
+		},
+	),
+	array(
+		'(() => { const pair = ["x", { toString() { pair.push("extra"); return "v"; } }]; try { return new Headers([pair]).get("x"); } catch (e) { return e.name; } })()',
+		static function () {
+			$pair      = new JsArray( array( 'x' ) );
+			$pair->a[] = new JsObject( array( 'toString' => static function () use ( $pair ) {
+				$pair->a[] = 'extra';
+				return 'v';
+			} ) );
+			try {
+				return ( new \SpacePress\FetchHeaders( new JsArray( array( $pair ) ) ) )->get( 'x' );
+			} catch ( JsError $error ) {
+				return $error->jsName;
+			}
+		},
+	),
 	// ---- AbortSignal
 	array(
 		'AbortSignal.any("").aborted',
@@ -915,6 +1249,49 @@ $cases = array(
 				array( 'reason', 5, null, new JsObject() )
 			);
 		},
+	),
+	array(
+		'["Created", "café", "snow ☃", "line\nnext", null, undefined].map(statusText => { try { return new Response(null, {statusText}).statusText; } catch (e) { return e.name; } })',
+		fn () => array_map(
+			static function ( $status_text ) {
+				try {
+					return \SpacePress\FetchResponse::from( null, new JsObject( array( 'statusText' => $status_text ) ) )->statusText;
+				} catch ( JsError $error ) {
+					return $error->jsName;
+				}
+			},
+			array( 'Created', 'café', 'snow ☃', "line\nnext", null, Js::undefined() )
+		),
+	),
+	array(
+		'[Response.json(null).headers.get("content-type"), Response.json(null, { headers: {"Content-Type": "application/problem+json"} }).headers.get("content-type")]',
+		fn () => array( \SpacePress\FetchResponse::from_json( null )->headers->get( 'content-type' ), \SpacePress\FetchResponse::from_json( null, array( 'headers' => array( 'Content-Type' => 'application/problem+json' ) ) )->headers->get( 'content-type' ) ),
+	),
+	array(
+		'[undefined, null, NaN, () => 1, Symbol("x")].map(value => { try { return Response.json(value).ok; } catch (e) { return e.name; } })',
+		fn () => array_map(
+			static function ( $value ) {
+				try {
+					return \SpacePress\FetchResponse::from_json( $value )->ok;
+				} catch ( JsError $error ) {
+					return $error->jsName;
+				}
+			},
+			array( Js::undefined(), null, NAN, static fn () => 1, \SpacePress\JsSymbol::create( new JsArray( array( 'x' ) ) ) )
+		),
+	),
+	array(
+		'[199, 200, 201.9, 65736, -65336, 599, 600, null, NaN].map(status => { try { return new Response(null, {status}).status; } catch (e) { return e.name; } })',
+		fn () => array_map(
+			static function ( $status ) {
+				try {
+					return \SpacePress\FetchResponse::from( null, new JsObject( array( 'status' => $status ) ) )->status;
+				} catch ( JsError $error ) {
+					return $error->jsName;
+				}
+			},
+			array( 199, 200, 201.9, 65736, -65336, 599, 600, null, NAN )
+		),
 	),
 	// ---- JSON
 	array(
@@ -1072,6 +1449,15 @@ $cases = array(
 );
 
 foreach ( array(
+	array( '+0', '-1', '+12', '-32', '+99', '-100', '+31' ),
+	array( '@0', '@1', '@12', '@32', '@50', '@1/2', '@31' ),
+	array( '2020T00:00', '2020T23:59', '2020T24:00', '2000T00:00:00', '020T00:00', '2020-03T00:00', ' 2020T00:00 ', '+002020T12:00Z', '2020t12:00z', '2020-03T00:00+0530' ),
+	array( 'Jan 0 2000', '0 January 49 GMT', 'Wed, 00 Dec 99 23:59:59', 'Jan 1 0', '1 Jan 0' ),
+	array( 'Jan 1 2000 +0530', '1 January 49 -0700', 'Jan 1 2000 00:00 +0530', 'Jan 1 2000 GMT+0530' ),
+	array( 'Jan 32 1', '32 Feb 1', 'Jan 33 1', 'Jan 32 49', 'Jan 32 01', 'Jan 0 1', '2000 Jan 1', 'Jan 2000 1', 'Jan 0', 'Jan 31', 'Jan 1 2000Z', 'Jan 1 2000,', '1 Jan 2024Z', 'Jan 01 10:00' ),
+	array( 'Jan 32 1 01:00PM', 'Jan 32 01:00GMT', 'Jan 32 01:00Z', 'Jan 32 1 01:00 PM', 'Jan 32 01:00 GMT' ),
+	array( '0001-01-00', '0001-01-32', '0001-13-01', '0002-01-00', '0010-01-00', '0099-01-00', '0001-13', '0001-01-00T00:00', '+000001-01-00', '+000001-13' ),
+	array( '-000000-00-01', '-000000-01-01', '-000000-01-31', '-000000-12-31', '-000000-13-01', '-000000-01-01T00:00:00Z', '-000000-03' ),
 	array( '0', '12', '32', '50', '100', '999', '13', '31' ),
 	array( '1970 01', '1970 1 1', '2000 12 31', '2000 13 1', '2000 1 32', '0013 01 01', '0001 02 03', '2000 1 1 1999', '2024 03 10 +0500', '2000 1 1 1:00pm', '2000 1 1 1:00 P.M.', '2000 1 1 EST +0200' ),
 	array( '2020-01-01T12:34:56Z junk', 'Jan 1 2000 GMT+0100foo', '2020-01-01T12:34:56Z', 'Jan 1 2000 GMT+0100', 'Jan 1 2000 UTC+0100', 'Jan 1 2000 GMT +0100', '2000/1/1 GMT+0100 (UTC)', '1/1/2000 (EST)' ),
@@ -1122,7 +1508,6 @@ $deviations = array(
 	array( 'dynamic nondecimal formatting of unsafe integers fails explicitly', fn () => Js::dynamicCallMethod( 2 ** 60, 'toString', new JsArray( array( 2 ) ) ), array( '$err' => 'TypeError' ) ),
 	array( 'dynamic Error cause fails explicitly', fn () => Js::dynamicConstruct( 'Error', new JsArray( array( 'message', new JsObject( array( 'cause' => Js::undefined() ) ) ) ) ), array( '$err' => 'TypeError' ) ),
 	array( 'an undefined operation result retains its success envelope', fn () => \SpacePress\Response::json( Js::undefined() )->http()[2], '{"data":null}' ),
-	array( 'negative zero Date year returns NaN', fn () => is_nan( (float) Js::date( '-000000-01-01' ) ), true ),
 	array(
 		'inherited Error cause is refused',
 		function () {
@@ -1258,6 +1643,83 @@ foreach ( $walks as $method ) {
 		);
 	}
 }
+foreach ( array( 'register ready', 'register error', 'emit error', 'throw' ) as $scenario ) {
+	$deviations[] = array(
+		"events.once keeps cancellation private and terminal during $scenario",
+		static function () use ( $scenario ) {
+			$events  = \SpacePress\Node\Module::get( 'events' );
+			$emitter = $events->member( 'EventEmitter' )->construct();
+			$signal  = new \SpacePress\JsAbortSignal();
+			$on      = Js::dynamicMethod( $emitter, 'on' );
+			$on( 'newListener', static function ( $name ) use ( $signal, $scenario ) {
+				if ( "register $name" === $scenario ) {
+					$signal->signalAbort( 'stop' );
+				}
+			} );
+			$on( 'removeListener', static function ( $name ) use ( $emitter, $scenario ) {
+				if ( 'ready' === $name ) {
+					if ( 'throw' === $scenario ) {
+						throw new JsError( 'observer' );
+					}
+					if ( 'emit error' === $scenario ) {
+						Js::dynamicMethod( $emitter, 'emit' )( 'error', new JsError( 'reentrant' ) );
+					}
+				}
+			} );
+			$wait = $events->call( 'once', array( $emitter, 'ready', new JsObject( array( 'signal' => $signal ) ) ) );
+			$wait->then( null, null, false );
+			$visible = $events->call( 'getEventListeners', array( $signal, 'abort' ) );
+			$thrown  = null;
+			try {
+				$signal->signalAbort( 'stop' );
+			} catch ( JsError $error ) {
+				$thrown = $error->getMessage();
+			}
+			$count = Js::dynamicMethod( $emitter, 'listenerCount' );
+			return array( count( $visible->a ), $wait->result->node_code ?? null, $wait->result->cause ?? null, $count( 'ready' ), $count( 'error' ), $thrown );
+		},
+		array( 0, 'ABORT_ERR', 'stop', 0, 0, 'throw' === $scenario ? 'observer' : null ),
+	);
+}
+$deviations[] = array(
+	'events.once returns the setup rejection even if rollback throws',
+	static function () {
+		$events  = \SpacePress\Node\Module::get( 'events' );
+		$emitter = $events->member( 'EventEmitter' )->construct();
+		$signal  = new \SpacePress\JsAbortSignal();
+		$on      = Js::dynamicMethod( $emitter, 'on' );
+		$on( 'newListener', static function ( $name ) {
+			if ( 'error' === $name ) {
+				throw new JsError( 'setup' );
+			}
+		} );
+		$on( 'removeListener', static function () {
+			throw new JsError( 'rollback' );
+		} );
+		$wait = $events->call( 'once', array( $emitter, 'ready', new JsObject( array( 'signal' => $signal ) ) ) );
+		$wait->then( null, null, false );
+		return array( $wait->result->getMessage(), Js::dynamicMethod( $emitter, 'listenerCount' )( 'ready' ) );
+	},
+	array( 'setup', 0 ),
+);
+$deviations[] = array(
+	'calling a stale events.once listener cannot detach a newer wait on the same signal',
+	static function () {
+		$events  = \SpacePress\Node\Module::get( 'events' );
+		$emitter = $events->member( 'EventEmitter' )->construct();
+		$signal  = new \SpacePress\JsAbortSignal();
+		$args    = array( $emitter, 'ready', new JsObject( array( 'signal' => $signal ) ) );
+		$first   = $events->call( 'once', $args );
+		$stale   = Js::dynamicMethod( $emitter, 'listeners' )( 'ready' )->a[0];
+		Js::dynamicMethod( $emitter, 'emit' )( 'ready', 'first' );
+		$next = $events->call( 'once', $args );
+		$next->then( null, null, false );
+		$stale();
+		$signal->signalAbort( 'stop' );
+		return array( $first->result->a, $next->result->node_code ?? null );
+	},
+	array( array( 'first' ), 'ABORT_ERR' ),
+);
 $deviations[] = array(
 	'AbortSignal runs dependent listeners before reporting the original listener error',
 	static function () {
@@ -1605,7 +2067,7 @@ $deviations = array_merge(
 		array( 'array prototype writes are refused', fn () => Js::dynamicSet( new JsArray(), '__proto__', 1 ), array( '$err' => 'TypeError' ) ),
 		array( 'arguments prototype writes are refused', fn () => Js::dynamicSet( Js::arguments( array() ), '__proto__', 1 ), array( '$err' => 'TypeError' ) ),
 		array( 'prototype writes are refused by the shared setter', fn () => Js::set( new JsObject(), '__proto__', 1 ), array( '$err' => 'TypeError' ) ),
-		array( 'invalid Date strings return NaN', fn () => array( is_nan( (float) Js::date( 'nope' ) ), is_nan( (float) Js::date( new JsArray() ) ), is_nan( (float) Js::date( new JsObject( array( 'x' => 1 ) ) ) ), is_nan( (float) Js::date( '2000T00:00:00Z' ) ), is_nan( (float) Js::date( '2000-01-01 24:00:00.0001Z' ) ) ), array( true, true, true, true, true ) ),
+		array( 'invalid Date strings return NaN', fn () => array( is_nan( (float) Js::date( 'nope' ) ), is_nan( (float) Js::date( new JsArray() ) ), is_nan( (float) Js::date( new JsObject( array( 'x' => 1 ) ) ) ), is_nan( (float) Js::date( '020T00:00:00Z' ) ), is_nan( (float) Js::date( '2000-01-01 24:00:00.0001Z' ) ) ), array( true, true, true, true, true ) ),
 		array( 'non-ASCII ignore-case regexes and Unicode property escapes work via PCRE2', fn () => array( Js::re( 'café', 'i' )->test( 'CAFÉ' ), Js::re( 'É', 'iu' )->test( 'é' ), Js::re( '\\u00e9', 'iu' )->test( 'É' ), Js::re( '\\p{L}+', 'u' )->test( 'İstanbul' ), Js::re( '\\p{Letter}+', 'u' )->test( 'Ωμέγα' ), Js::re( '\\p{Script=Greek}+', 'u' )->test( 'αβγ' ), Js::re( '\\P{ASCII}', 'u' )->test( 'é' ), Js::re( '[\\p{Lu}\\p{Nd}]', 'u' )->test( 'É' ), Js::re( '\\p{Assigned}', 'u' )->test( 'A' ) ), array( true, true, true, true, true, true, true, true, true ) ),
 		array( 'lowercase or malformed Unicode script property names are refused', fn () => Js::re( '\\p{sc=latin}', 'u' ), array( '$err' => 'SyntaxError' ) ),
 		array( 'Math libm functions and guards work on floats and special values', fn () => array( round( (float) Js::mathTranscendental( 'log', M_E ), 10 ), round( (float) Js::mathTranscendental( 'exp', 1 ), 10 ), round( (float) Js::pow( 45.29, -1 ), 10 ), round( (float) Js::mathTranscendental( 'sin', M_PI_2 ), 10 ), round( (float) Js::mathTranscendental( 'cos', M_PI ), 10 ), round( (float) Js::mathTranscendental( 'cbrt', -27 ), 10 ), round( (float) Js::mathTranscendental( 'log2', 1024 ), 10 ), round( (float) Js::mathTranscendental( 'log10', 1000 ), 10 ), Js::hypot( 3, 4 ), Js::hypot( NAN, INF ), Js::imul( 0xffffffff, 5 ), Js::clz32( 1 ), Js::clz32( 0 ), is_nan( (float) Js::mathTranscendental( 'acos', 2 ) ), is_nan( (float) Js::mathTranscendental( 'sin', INF ) ) ), array( 1.0, round( M_E, 10 ), round( 1 / 45.29, 10 ), 1.0, -1.0, -3.0, 10.0, 3.0, 5.0, INF, -5, 31, 32, true, true ) ),
