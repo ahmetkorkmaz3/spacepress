@@ -873,6 +873,47 @@ $cases = array(
 
 	// ---- URL
 	array(
+		'(() => { const h = new Headers([["x", "y"], ["10", "ten"], ["2", "two"]]); const it = h[Symbol.iterator](); const first = it.next().value; h.delete("x"); h.set("z", "last"); return [first, ...it]; })()',
+		static function () {
+			$headers = new \SpacePress\FetchHeaders( array( 'x' => 'y', '10' => 'ten', '2' => 'two' ) );
+			$entries = Js::dynamicIterator( $headers );
+			$entries->current();
+			$headers->delete( 'x' );
+			$headers->set( 'z', 'last' );
+			return iterator_to_array( $entries, false );
+		},
+	),
+	array(
+		'new URLSearchParams(new Headers([["x", "y"], ["a", "b"]])).toString()',
+		static fn () => \SpacePress\JsUrlSearchParams::construct( new \SpacePress\FetchHeaders( array( 'x' => 'y', 'a' => 'b' ) ) )->toString(),
+	),
+	array(
+		'[new Date(0), /a/, new URL("https://x.test/a"), new Error(), 7].map(value => new URLSearchParams(value).toString())',
+		static fn () => array_map(
+			static fn ( $value ) => \SpacePress\JsUrlSearchParams::construct( $value )->toString(),
+			array( new \SpacePress\JsDate( 0 ), new \SpacePress\RegExp( 'a', '' ), \SpacePress\JsUrl::parse( 'https://x.test/a' ), new JsError( '' ), 7 )
+		),
+	),
+	array(
+		'(() => { const p = new URLSearchParams("k=v&a=b"), c = {}, seen = []; p.forEach(function (v,k) { if (k === "k") { p.append("m", "n"); seen.push([...p.keys()]); } seen.push([this === c, v, k]); }, c); return seen; })()',
+		static function () {
+			$params = \SpacePress\JsUrlSearchParams::construct( 'k=v&a=b' );
+			$ctx    = new JsObject();
+			$seen   = array();
+			$visit  = Js::receiverFunction(
+				static function ( $receiver, $value, $name ) use ( &$seen, $ctx, $params ) {
+					if ( 'k' === $name ) {
+						$params->append( 'm', 'n' );
+						$seen[] = iterator_to_array( $params->keysIterator(), false );
+					}
+					$seen[] = array( $receiver === $ctx, $value, $name );
+				}
+			);
+			Js::dynamicCallMethod( $params, 'forEach', new JsArray( array( $visit, $ctx ) ) );
+			return $seen;
+		},
+	),
+	array(
 		'[new URL(null, "https://example.test/").href, new URL("https://example.test/").href]',
 		static fn () => array(
 			Js::dynamicConstruct( 'URL', new JsArray( array( null, 'https://example.test/' ) ) )->toString(),

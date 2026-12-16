@@ -646,7 +646,7 @@ trait JsDynamic {
 	public static function has_native_iterator( mixed $source ): bool {
 		return $source instanceof JsArray || $source instanceof JsArguments || is_string( $source )
 			|| $source instanceof JsSet || $source instanceof JsMap || $source instanceof JsIterator
-			|| $source instanceof JsUrlSearchParams || $source instanceof JsFormData || $source instanceof JsTypedArray;
+			|| $source instanceof JsUrlSearchParams || $source instanceof JsFormData || $source instanceof FetchHeaders || $source instanceof JsTypedArray;
 	}
 
 	public static function dynamicIterator( mixed $value ): \Generator { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
@@ -666,6 +666,8 @@ trait JsDynamic {
 			yield from $value->rest();
 		} elseif ( $value instanceof JsUrlSearchParams || $value instanceof JsFormData ) {
 			yield from $value->entriesIterator();
+		} elseif ( $value instanceof FetchHeaders ) {
+			yield from $value->entries_iterator();
 		} elseif ( $value instanceof JsTypedArray ) {
 			for ( $i = 0; $i < $value->length; $i++ ) {
 				yield $value->at( $i ); }
@@ -1067,7 +1069,7 @@ trait JsDynamic {
 				'delete' => $receiver->delete( $get( 0 ), $get( 1 ) ), 'has' => $receiver->has( $get( 0 ), $get( 1 ) ),
 				'get' => $receiver->get( $get( 0 ) ), 'getAll' => $receiver->getAll( $get( 0 ) ), 'sort' => $receiver->sort(),
 				'toString' => $receiver->toString(),
-				'forEach' => $get( 1 ) !== JsUndefined::Value ? throw new JsError( 'forEach thisArg is not supported', 'TypeError' ) : $receiver->forEach( self::callback( $get( 0 ) ) ),
+				'forEach' => $receiver->forEach( self::callback( $get( 0 ), $get( 1 ) ) ),
 				'keys' => new JsIterator( $receiver->keysIterator(), 'URLSearchParams Iterator' ),
 				'values' => new JsIterator( $receiver->valuesIterator(), 'URLSearchParams Iterator' ),
 				'entries' => new JsIterator( $receiver->entriesIterator(), 'URLSearchParams Iterator' ),
