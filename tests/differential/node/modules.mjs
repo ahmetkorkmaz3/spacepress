@@ -311,3 +311,85 @@ export async function nodeEventsAsync() {
   }
   return [resolved, message, await pendingError, emitter.eventNames(), registration];
 }
+
+export function utilFormatCssModifier() {
+  return [
+    format("%c%s", "color:red", "hello"),
+    format("%s %c %%", "hello"),
+    format("%c alone"),
+    format("%cx", {}, "tail"),
+    format("%%c", "blue"),
+  ];
+}
+
+class UtilityComparisonError extends Error {}
+
+class ObservedError extends Error {
+  reads = [];
+  get message() { this.reads.push("message"); return ""; }
+  get name() { this.reads.push("name"); return "Error"; }
+  get cause() { this.reads.push("cause"); return undefined; }
+  get errors() { this.reads.push("errors"); return []; }
+}
+
+export function utilDeepEqualErrorFields() {
+  const observed = new ObservedError();
+  const explicit = new ObservedError(undefined, { cause: undefined });
+  const withCause = new UtilityComparisonError("message", { cause: { code: 1 } });
+  const matching = new UtilityComparisonError("message", { cause: { code: 1 } });
+  withCause.stack = "one";
+  matching.stack = "two";
+  return [
+    isDeepStrictEqual(observed, explicit), observed.reads, explicit.reads,
+    isDeepStrictEqual(new UtilityComparisonError("first"), new UtilityComparisonError("second")),
+    isDeepStrictEqual(new UtilityComparisonError(), new UtilityComparisonError("")),
+    isDeepStrictEqual(new UtilityComparisonError("message"), new UtilityComparisonError("message", { cause: undefined })),
+    isDeepStrictEqual(withCause, matching),
+    isDeepStrictEqual(withCause, new UtilityComparisonError("message", { cause: { code: 2 } })),
+  ];
+}
+
+export function utilDeepEqualUrlValues() {
+  const left = new URL("https://example.test/a");
+  const right = new URL("HTTPS://EXAMPLE.TEST:443/a");
+  const normalized = isDeepStrictEqual({ url: left }, { url: right });
+  right.searchParams.set("x", "1");
+  const changed = isDeepStrictEqual(left, right);
+  left.search = "x=1";
+  return [normalized, changed, isDeepStrictEqual(left, right), isDeepStrictEqual(left, right.href)];
+}
+
+export function utilInspectHiddenSymbolKeys() {
+  const hidden = {};
+  const visible = { [Symbol("shown")]: 2 };
+  Object.defineProperty(hidden, Symbol("flag"), { value: 1 });
+  return [
+    inspect(hidden),
+    inspect(visible),
+    inspect(hidden, { showHidden: true }),
+    format("%o", hidden),
+    inspect({ x: hidden }, { depth: 0 }),
+    inspect({ x: hidden }, { depth: 0, showHidden: true }),
+  ];
+}
+
+export function utilInspectArrayBufferContents() {
+  const bytes = new Uint8Array([0, 31, 255]).buffer;
+  return [
+    inspect(bytes),
+    inspect(new ArrayBuffer(0)),
+    inspect({ bytes }, { depth: 0 }),
+    inspect(new ArrayBuffer(7)),
+    inspect(new ArrayBuffer(101)),
+    inspect(bytes, { maxArrayLength: 2 }),
+    inspect([1, 2, 3], { maxArrayLength: 1e19 }),
+    inspect(bytes, { maxArrayLength: 1e19 }),
+    caught(() => inspect(bytes, { maxArrayLength: -1 })),
+    inspect({ bytes }, { maxArrayLength: 0 }),
+    inspect(Buffer.from([4, 5, 6, 7]).subarray(1, 3)),
+    inspect([1, 2, 3], { maxArrayLength: 1 }),
+    inspect(new Uint8Array([0, 1]), { maxArrayLength: 0 }),
+    inspect(new Map([[1, 2], [3, 4]]), { maxArrayLength: 1 }),
+    inspect(new Set([1, 2, 3]), { maxArrayLength: 1 }),
+  ];
+}
