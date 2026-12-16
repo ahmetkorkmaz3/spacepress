@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace SpacePressPlugin;
 
+use SpacePress\Loader\Store;
+
 /**
  * Writes uploaded trees into the build store. A tree is named by the hash of its paths and bytes (the
  * compiler's digest), so an upload is unpacked beside the store, hashed, and published by one rename
@@ -83,21 +85,41 @@ final class Trees {
 		}
 	}
 
+	/** Activate or restore both trees from the selected build, even on a rollback from an older loader. */
+	public static function mirror_build( string $root, string $destination, array $manifest ): void {
+		$inventory = method_exists( Store::class, 'browser_assets' ) ? Store::browser_assets( $root, $manifest ) : null;
+		foreach ( array( 'runtime', 'app' ) as $kind ) {
+			self::mirror( $root, $destination, $kind, $manifest[ $kind ], $inventory );
+		}
+	}
+
 	/**
 	 * Copy a stored tree's browser files to the public directory, at the same relative paths, so the
 	 * URLs the build's plugins make (`plugins_url`) resolve there. Only the plugins inside the tree are
 	 * copied, and only {@see PUBLIC} file types: never PHP, a manifest, a migration or seed content.
 	 */
-	public static function mirror( string $root, string $public, string $kind, string $id ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.publicFound -- Preserve the existing PHP parameter name.
+	public static function mirror( string $root, string $public, string $kind, string $id, ?array $inventory = null ): void { // phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.publicFound -- Preserve the existing PHP parameter name.
 		$target = "$public/$kind/$id";
 		if ( is_dir( $target ) ) {
 			return;
 		}
-		$from      = "$root/$kind/$id" . ( 'app' === $kind ? '/plugins' : '' );
-		$inventory = self::inventory_files( "$root/$kind/$id/assets.json", $kind );
-		$files     = array();
-		if ( null === $inventory && is_dir( $from ) ) {
+		$from  = "$root/$kind/$id" . ( 'app' === $kind ? '/plugins' : '' );
+		$files = array();
+		if ( is_dir( $from ) ) {
 			self::walk( $from, '', $files );
+		}
+		// Intersect the inventory with the checked filesystem walk. No uploaded path or
+		// alias chooses a source or destination, even when its digest is well formed.
+		if ( null !== $inventory ) {
+			$prefix = 'app' === $kind ? 'app/plugins/' : 'runtime/';
+			foreach ( $files as $index => $relative ) {
+				$digest = $inventory[ $prefix . $relative ] ?? null;
+				if ( null === $digest ) {
+					unset( $files[ $index ] );
+				} elseif ( hash_file( 'sha256', "$from/$relative" ) !== $digest ) {
+					throw new \RuntimeException( "SpacePress browser file $relative differs from its inventory" );
+				}
+			}
 		}
 		if ( ! wp_mkdir_p( "$public/.tmp" ) ) {
 			throw new \RuntimeException( "Cannot create $public" );
@@ -123,12 +145,13 @@ final class Trees {
 		$staged = "$public/.tmp/" . bin2hex( random_bytes( 8 ) );
 		$to     = $staged . ( 'app' === $kind ? '/plugins' : '' );
 		wp_mkdir_p( $to );
-		$mirror_list = null !== $inventory ? $inventory : $files;
-		foreach ( $mirror_list as $relative ) {
-			if ( null !== $inventory ? self::safe_inventory_path( $relative ) : self::mirrorable( $kind, $relative ) ) {
-				if ( is_link( "$from/$relative" ) || ! is_file( "$from/$relative" ) ) {
-					continue;
-				}
+		foreach ( $files as $relative ) {
+			// A generated gzip representation is public only alongside the validated identity file.
+			$gzip = 'app' === $kind && null !== $inventory
+				&& preg_match( '#\Aspacepress-app-[a-z0-9-]+/sp/app/(?:assets|client)/[a-zA-Z0-9_.-]+\.(?:css|js|svg)\.gz\z#', $relative )
+				&& isset( $inventory[ 'app/plugins/' . substr( $relative, 0, -3 ) ] )
+				&& is_file( $from . '/' . substr( $relative, 0, -3 ) );
+			if ( self::mirrorable( $kind, $gzip ? substr( $relative, 0, -3 ) : $relative ) ) {
 				wp_mkdir_p( dirname( "$to/$relative" ) );
 				if ( ! copy( "$from/$relative", "$to/$relative" ) ) {
 					self::remove( $staged );
@@ -143,93 +166,23 @@ final class Trees {
 	}
 
 	/**
-	 * Read the compiler-emitted `assets.json` (`spacepress.assets.v1`) when present.
-	 * Returns paths relative to `$from` (`plugins/` stripped for `app`), or null when absent/invalid.
-	 *
-	 * @return ?list<string>
-	 */
-	private static function inventory_files( string $path, string $kind ): ?array {
-		if ( is_link( $path ) || ! is_file( $path ) ) {
-			return null;
-		}
-		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Fall back to walking when unreadable.
-		$raw = @file_get_contents( $path );
-		if ( ! is_string( $raw ) ) {
-			return null;
-		}
-		$data = json_decode( $raw, true, 16 );
-		if ( ! is_array( $data ) || 'spacepress.assets.v1' !== ( $data['format'] ?? null ) || ! is_array( $data['files'] ?? null ) ) {
-			return null;
-		}
-		$out = array();
-		foreach ( $data['files'] as $entry ) {
-			$entry_path = is_array( $entry ) ? ( $entry['path'] ?? null ) : null;
-			if ( ! is_string( $entry_path ) || '' === $entry_path ) {
-				continue;
-			}
-			if ( 'app' === $kind ) {
-				if ( ! str_starts_with( $entry_path, 'plugins/' ) ) {
-					continue;
-				}
-				$entry_path = substr( $entry_path, strlen( 'plugins/' ) );
-			}
-			$out[] = $entry_path;
-		}
-		return $out;
-	}
-
-	/** Defensive check on every inventory path before copying it to the public directory. */
-	private static function safe_inventory_path( string $relative ): bool {
-		if ( '' === $relative || str_starts_with( $relative, '/' ) || str_contains( $relative, '\\' ) || str_contains( $relative, "\0" ) ) {
-			return false;
-		}
-		foreach ( explode( '/', $relative ) as $segment ) {
-			if ( '' === $segment || '.' === $segment || '..' === $segment || str_starts_with( $segment, '.' )
-				|| str_contains( $segment, ':' ) || str_ends_with( $segment, '.' ) || str_ends_with( $segment, ' ' ) ) {
-				return false;
-			}
-		}
-		$base = strtolower( basename( $relative ) );
-		if ( in_array( $base, self::REFUSED, true ) ) {
-			return false;
-		}
-		foreach ( explode( '.', $base ) as $part ) {
-			if ( in_array( $part, self::REFUSED, true ) ) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	/**
 	 * Outside `spacepress-app-<name>/public/`, only {@see PUBLIC} asset extensions are mirrored
 	 * (never PHP, SQL, manifests or app metadata JSON). Inside `public/`, every non-dotfile static
 	 * file except {@see REFUSED} code/config extensions is mirrored so public files (including JSON,
 	 * ZIPs, text, PDFs, HTML) serve directly from `wp-content/spacepress-assets/`.
 	 */
 	private static function mirrorable( string $kind, string $relative ): bool {
-		$ext = strtolower( pathinfo( $relative, PATHINFO_EXTENSION ) );
-		if ( 'app' === $kind && preg_match( '#\Aspacepress-app-[a-z0-9-]+/public/(.+)\z#', $relative, $m ) === 1 ) {
-			$sub = $m[1];
-			foreach ( explode( '/', $sub ) as $segment ) {
-				if ( '' === $segment || str_starts_with( $segment, '.' ) || str_contains( $segment, ':' ) || str_ends_with( $segment, '.' ) || str_ends_with( $segment, ' ' ) ) {
-					return false;
-				}
-			}
-			$base = strtolower( basename( $sub ) );
-			if ( in_array( $base, self::REFUSED, true ) ) {
+		foreach ( explode( '/', $relative ) as $segment ) {
+			if ( '' === $segment || str_starts_with( $segment, '.' ) || str_contains( $segment, ':' ) || str_ends_with( $segment, '.' ) || str_ends_with( $segment, ' ' ) ) {
 				return false;
 			}
-			foreach ( explode( '.', $base ) as $part ) {
-				if ( in_array( $part, self::REFUSED, true ) ) {
-					return false;
-				}
-			}
-
-			return true;
 		}
-
-		return in_array( $ext, self::PUBLIC, true );
+		$base = strtolower( basename( $relative ) );
+		if ( array_intersect( explode( '.', $base ), self::REFUSED ) ) {
+			return false;
+		}
+		return ( 'app' === $kind && preg_match( '#\Aspacepress-app-[a-z0-9-]+/public/.+\z#', $relative ) )
+			|| in_array( pathinfo( $base, PATHINFO_EXTENSION ), self::PUBLIC, true );
 	}
 
 	public static function staging( string $root, string $purpose ): string {

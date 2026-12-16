@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
+use SpacePress\Loader\Loader;
+use SpacePress\Loader\Store;
 use SpacePress\Preview;
 use SpacePress\Render\RoutePlan;
 
@@ -554,6 +556,11 @@ final class NginxStatic {
 	 * into `<mirrorRoot>/a/sp/` so Atomic Nginx serves them directly with 10-year immutable cache.
 	 */
 	public static function publishAssetPool( Plugin $plugin ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		$loaded = class_exists( Loader::class, false ) ? Loader::loaded() : null;
+		// A host supplying assetUrl owns publication, access checks and withdrawal.
+		if ( ! empty( $loaded['hostAssets'] ) ) {
+			return 0;
+		}
 		if ( ! self::allowsPublicMirror( $plugin ) ) {
 			return 0;
 		}
@@ -561,27 +568,27 @@ final class NginxStatic {
 		if ( null === $root ) {
 			return 0;
 		}
+		$inventory = null;
+		if ( null !== $loaded && method_exists( Store::class, 'browser_assets' ) ) {
+			$inventory = Store::browser_assets( $loaded['root'], $loaded['manifest'] );
+		}
 		$a_dir  = $root . '/a';
 		$sp_dir = $a_dir . '/sp';
 		if ( ! self::ensureOwnedDir( $a_dir ) || ! self::ensureOwnedDir( $sp_dir ) ) {
 			return 0;
 		}
-		$count           = 0;
-		$inventory_count = self::publishFromInventory( $plugin, $sp_dir );
-		if ( null !== $inventory_count ) {
-			return $inventory_count;
-		}
+		$count   = 0;
 		$buckets = array(
 			'assets' => 'sp/app/assets',
 			'client' => 'sp/app/client',
 		);
 		foreach ( $buckets as $bucket => $rel_src ) {
 			$src_dir = $plugin->dir . '/' . $rel_src;
-			if ( ! is_dir( $src_dir ) ) {
+			if ( is_link( $src_dir ) || ! is_dir( $src_dir ) ) {
 				continue;
 			}
 			$dst_dir = $sp_dir . '/' . $bucket;
-			if ( ! is_dir( $dst_dir ) && ! @mkdir( $dst_dir, 0755, true ) && ! is_dir( $dst_dir ) ) {
+			if ( is_link( $dst_dir ) || ( ! is_dir( $dst_dir ) && ! @mkdir( $dst_dir, 0755, true ) && ! is_dir( $dst_dir ) ) ) {
 				continue;
 			}
 			$scanned = @scandir( $src_dir );
@@ -591,72 +598,20 @@ final class NginxStatic {
 				}
 				$from = $src_dir . '/' . $entry;
 				$to   = $dst_dir . '/' . $entry;
-				if ( is_link( $from ) || ! is_file( $from ) || is_file( $to ) ) {
+				if ( is_link( $from ) || ! is_file( $from ) || is_link( $to ) || is_file( $to )
+					|| array_intersect( explode( '.', strtolower( $entry ) ), self::REFUSED_EXTENSIONS ) ) {
 					continue;
+				}
+				if ( null !== $inventory ) {
+					$path = 'app/plugins/spacepress-app-' . $loaded['manifest']['name'] . "/$rel_src/$entry";
+					if ( ! isset( $inventory[ $path ] ) || hash_file( 'sha256', $from ) !== $inventory[ $path ] ) {
+						continue;
+					}
 				}
 				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Prefer hardlink, fall back to copy across mounts.
 				if ( @link( $from, $to ) || @copy( $from, $to ) ) {
 					++$count;
 				}
-			}
-		}
-		return $count;
-	}
-
-	/**
-	 * Publish `assets` and `client` files listed in `<app-tree>/assets.json` (`spacepress.assets.v1`)
-	 * when the active plugin lives inside a compiled build store. Returns null when no inventory exists.
-	 */
-	private static function publishFromInventory( Plugin $plugin, string $sp_dir ): ?int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
-		$app_root       = dirname( $plugin->dir, 2 );
-		$inventory_path = $app_root . '/assets.json';
-		if ( is_link( $inventory_path ) || ! is_file( $inventory_path ) ) {
-			return null;
-		}
-		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Fall back to directory scan if unreadable.
-		$raw = @file_get_contents( $inventory_path );
-		if ( ! is_string( $raw ) ) {
-			return null;
-		}
-		$data = json_decode( $raw, true, 16 );
-		if ( ! is_array( $data ) || 'spacepress.assets.v1' !== ( $data['format'] ?? null ) || ! is_array( $data['files'] ?? null ) ) {
-			return null;
-		}
-		$plugin_prefix = 'plugins/' . basename( $plugin->dir ) . '/';
-		$bucket_bases  = array(
-			'assets' => $plugin_prefix . 'sp/app/assets/',
-			'client' => $plugin_prefix . 'sp/app/client/',
-		);
-		$count         = 0;
-		foreach ( $data['files'] as $entry ) {
-			if ( ! is_array( $entry ) ) {
-				continue;
-			}
-			$bucket = $entry['bucket'] ?? null;
-			$rel    = $entry['path'] ?? null;
-			if ( ! is_string( $bucket ) || ! isset( $bucket_bases[ $bucket ] ) || ! is_string( $rel ) ) {
-				continue;
-			}
-			$prefix = $bucket_bases[ $bucket ];
-			if ( ! str_starts_with( $rel, $prefix ) ) {
-				continue;
-			}
-			$sub = substr( $rel, strlen( $prefix ) );
-			if ( ! self::isSafeRelativePath( $rel ) || ! self::isSafeRelativePath( $sub ) ) {
-				continue;
-			}
-			$from = $app_root . '/' . $rel;
-			$to   = $sp_dir . '/' . $bucket . '/' . $sub;
-			if ( is_link( $from ) || ! is_file( $from ) || is_file( $to ) ) {
-				continue;
-			}
-			$parent = dirname( $to );
-			if ( ! is_dir( $parent ) && ! @mkdir( $parent, 0755, true ) && ! is_dir( $parent ) ) {
-				continue;
-			}
-			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Prefer hardlink, fall back to copy across mounts.
-			if ( @link( $from, $to ) || @copy( $from, $to ) ) {
-				++$count;
 			}
 		}
 		return $count;

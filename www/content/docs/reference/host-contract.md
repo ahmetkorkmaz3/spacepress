@@ -74,19 +74,32 @@ The app API is `/wp-json/spacepress/v1`; actions are `POST /wp-json/spacepress/v
 
 ### Browser assets
 
-Pass `url` to `Loader::load` for the store's browser files. Each compiled `runtime/<revision>/` and
-`app/<hash>/` tree carries a canonical `assets.json` (`spacepress.assets.v1`) listing every browser-exposed
-file, its SHA-256 digest, logical bucket, and optional `sharedPath` for content-addressed imported assets.
-`BuildManifest.assets` links both inventories and provides the compact directory `prefixes` map that
-`Loader::asset_paths($manifest)` returns (falling back to the derived prefix map for older builds). The
-runtime and app take separate URL-safe prefixes from the first 12 bytes of their SHA-256 digests. Preserve
-the paths beneath each directory for imports and stylesheets. Publish only browser files allowed by the host.
+Pass `url` to `Loader::load` for the store's browser files. A host that publishes shorter paths can use
+`Loader::asset_paths($manifest)` to map store directories to compact directories. The runtime and app
+take separate URL-safe prefixes from the first 12 bytes of their SHA-256 digests. Preserve the paths
+beneath each directory for imports and stylesheets. Publish only browser files allowed by the host.
+
+A stored build includes `app/<app hash>/browser-assets.json` in the hashed app tree. Its format is
+`spacepress.browser-assets.v1`. The `runtime` field identifies the matching runtime revision. Each
+entry in `files` has a store path (`path`), a full byte digest (`sha256`), `mime`, `immutable` and an
+`alias`. Insert the selected app hash after `app/` or the runtime revision after `runtime/` to resolve
+a path. Verify the digest and apply the host's access and file policy before publishing anything.
+The inventory grants no access. Keep previews and restricted files behind the host's access checks.
+
+The `mounts` map describes directory aliases. Pass it as the optional second argument to
+`Loader::asset_paths`. In aliases, replace `{app}` and `{runtime}` with the respective 12-byte
+prefixes encoded as unpadded base64url. An imported file named by its contents can use
+`assets/<filename>` across builds. A generated gzip sibling carries its own digest and the
+same alias with `.gz` appended. Immutability applies to a versioned alias only. A file under
+`public/` can still change at its original root URL. Retained builds without the inventory
+keep their existing directory mappings and host checks.
 
 The optional `assetUrl` callback receives the compact path and the original store path, both relative.
 Return a URL only when the host can serve it for this request. Return `null` to use the ordinary
 `url` plus the store path. WordPress may ask for a directory before a plugin appends a filename.
 Only select a static directory after publishing all its browser files. Keep restricted assets behind
-the host's access checks.
+the host's access checks. Supplying `assetUrl` makes the host responsible for publishing
+and withdrawing the asset pool, so the prebuild skips its own asset copy.
 
 ### Hooks a host implements or listens to
 

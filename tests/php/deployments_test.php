@@ -321,6 +321,32 @@ $gc_root   = sys_get_temp_dir() . '/spacepress-gc-' . bin2hex( random_bytes( 4 )
 $gc_assets = sys_get_temp_dir() . '/spacepress-gc-assets-' . bin2hex( random_bytes( 4 ) );
 register_shutdown_function( static fn () => exec( 'rm -rf ' . escapeshellarg( $gc_root ) . ' ' . escapeshellarg( $gc_assets ) ) );
 require_once dirname( __DIR__, 2 ) . '/runtime/wp-plugin/spacepress-loader.php';
+// A retained build can be restored without an inventory. Malformed inventory data
+// must never turn a private store file into a mirror candidate.
+eq( 'old builds fall back to their checked walk', \SpacePress\Loader\Store::browser_assets( $root, $manifest ), null );
+$asset_inventory = "$root/app/$app/browser-assets.json";
+foreach ( array( array( 'runtime' => array() ), array( 'files' => array( false ) ), array( 'mounts' => array( array() ) ) ) as $invalid ) {
+	$inventory = $invalid + array(
+		'format' => 'spacepress.browser-assets.v1',
+		'runtime' => $runtime,
+		'mounts' => array(
+			'runtime' => 'r-{runtime}',
+			'app/plugins/spacepress-app-example/sp/app/assets' => '{app}/assets',
+			'app/plugins/spacepress-app-example/sp/app/client' => '{app}/client',
+			'app/plugins/spacepress-app-example/public' => '{app}/public',
+		),
+		'files' => array(),
+	);
+	file_put_contents( $asset_inventory, json_encode( $inventory, JSON_THROW_ON_ERROR ) );
+	$refused = false;
+	try {
+		\SpacePressPlugin\Trees::mirror_build( $root, $gc_assets, $manifest );
+	} catch ( RuntimeException $error ) {
+		$refused = str_contains( $error->getMessage(), 'browser' );
+	}
+	check( 'bad browser inventory rejected before publication', $refused && ! is_dir( $gc_assets ) );
+}
+unlink( $asset_inventory );
 \SpacePressPlugin\Trees::prepare( $gc_root );
 $gc_builds = array();
 for ( $i = 1; $i <= 5; $i++ ) {

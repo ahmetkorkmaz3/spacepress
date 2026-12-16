@@ -229,14 +229,6 @@ fn build_runtime_tree(root: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>> {
             files.push((format!("spacepress-admin/{rest}"), bytes));
         }
     }
-    let inventory = crate::store::build_asset_inventory(
-        "runtime",
-        None,
-        files.iter().map(|(p, b)| (p.as_str(), b.as_slice())),
-    );
-    let mut inventory_bytes = serde_json::to_vec_pretty(&inventory).expect("runtime asset inventory serializes");
-    inventory_bytes.push(b'\n');
-    files.push((crate::store::ASSETS_FILE.into(), inventory_bytes));
     Ok(files)
 }
 

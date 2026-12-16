@@ -20,117 +20,15 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
 
+mod browser_assets;
+pub use browser_assets::{BrowserAsset, BrowserAssets};
+
 pub const FORMAT: &str = "spacepress.build.v1";
-pub const ASSETS_FORMAT: &str = "spacepress.assets.v1";
-pub const ASSETS_FILE: &str = "assets.json";
-
-/// Browser-served file extensions allowed outside an app's `public/` directory.
-const BROWSER_ASSET_EXTENSIONS: &[&str] = &[
-    "js",
-    "mjs",
-    "css",
-    "svg",
-    "png",
-    "jpg",
-    "jpeg",
-    "gif",
-    "webp",
-    "avif",
-    "ico",
-    "bmp",
-    "tif",
-    "tiff",
-    "apng",
-    "woff",
-    "woff2",
-    "ttf",
-    "otf",
-    "eot",
-    "mp4",
-    "webm",
-    "ogv",
-    "ogg",
-    "mp3",
-    "wav",
-    "flac",
-    "aac",
-    "m4a",
-    "opus",
-    "mov",
-    "pdf",
-    "wasm",
-    "txt",
-    "csv",
-    "xml",
-    "webmanifest",
-    "glb",
-    "gltf",
-    "zip",
-    "vtt",
-];
-
-/// Executable or server-configuration names and extensions that are never exposed as browser assets.
-const REFUSED_ASSET_EXTENSIONS: &[&str] = &[
-    "php",
-    "phtml",
-    "phar",
-    "php3",
-    "php4",
-    "php5",
-    "php7",
-    "php8",
-    "phps",
-    "htaccess",
-    "htpasswd",
-    "ini",
-    "user.ini",
-];
-
-/// Canonical browser-asset inventory written as `<tree>/assets.json`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AssetInventory {
-    pub format: String,
-    pub files: Vec<AssetEntry>,
-}
-
-/// One browser-exposed file inside a stored `runtime/<revision>/` or `app/<hash>/` tree.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct AssetEntry {
-    /// Path relative to the tree root (`runtime/<revision>/` or `app/<hash>/`).
-    pub path: String,
-    /// Lowercase SHA-256 hex digest of the file's bytes.
-    pub sha256: String,
-    /// File length in bytes.
-    pub size: u64,
-    /// Logical bucket: `runtime`, `assets`, `client`, `public`, or `plugin`.
-    pub bucket: String,
-    /// True when the filename carries a content digest and may be pooled across app builds.
-    pub content_addressed: bool,
-    /// Shared pool path for content-addressed imported assets (e.g. `assets/<name>`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shared_path: Option<String>,
-}
-
-/// Browser asset inventory references and compact URL prefixes on [`BuildManifest`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct BuildAssets {
-    /// `runtime/<revision>/assets.json`
-    pub runtime: String,
-    /// `app/<hash>/assets.json`
-    pub app: String,
-    /// Store-relative directory prefix -> compact directory prefix (for `Loader::asset_paths`).
-    pub prefixes: BTreeMap<String, String>,
-    /// Shared relative directory for content-addressed imported assets (`assets`).
-    pub shared_assets: String,
-}
 
 /// One build: which runtime tree and which app tree a request mounts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,9 +67,6 @@ pub struct BuildManifest {
     /// The oldest WordPress the build's runtime supports.
     #[serde(default)]
     pub wordpress: Option<String>,
-    /// Browser-exposed asset inventories and compact directory prefixes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub assets: Option<BuildAssets>,
 }
 
 #[derive(Clone, Debug)]
@@ -197,177 +92,6 @@ fn hex(digest: impl AsRef<[u8]>) -> String {
 /// Build IDs, revisions and app hashes are lowercase SHA-256 hex.
 pub fn valid_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// URL-safe base64 (no padding) of the first 96 bits (12 bytes) of a 64-char SHA-256 hex digest.
-/// Matches `Loader::asset_paths` and Spacefast's `short_immutable_asset_name`.
-pub fn compact_token(sha256_hex: &str) -> Option<String> {
-    if !valid_id(sha256_hex) {
-        return None;
-    }
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut bytes = [0u8; 12];
-    let raw = sha256_hex.as_bytes();
-    for i in 0..12 {
-        let hi = hex_nibble(raw[i * 2])?;
-        let lo = hex_nibble(raw[i * 2 + 1])?;
-        bytes[i] = (hi << 4) | lo;
-    }
-    let mut out = String::with_capacity(16);
-    for chunk in bytes.chunks_exact(3) {
-        let n = ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | (chunk[2] as u32);
-        out.push(ALPHABET[((n >> 18) & 0x3f) as usize] as char);
-        out.push(ALPHABET[((n >> 12) & 0x3f) as usize] as char);
-        out.push(ALPHABET[((n >> 6) & 0x3f) as usize] as char);
-        out.push(ALPHABET[(n & 0x3f) as usize] as char);
-    }
-    Some(out)
-}
-
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        _ => None,
-    }
-}
-
-fn is_safe_asset_relative_path(path: &str) -> bool {
-    if path.is_empty() || path.starts_with('/') || path.contains('\\') || path.bytes().any(|b| b < 0x20 || b == 0x7f) {
-        return false;
-    }
-    for seg in path.split('/') {
-        if seg.is_empty()
-            || seg == "."
-            || seg == ".."
-            || seg.starts_with('.')
-            || seg.contains(':')
-            || seg.ends_with('.')
-            || seg.ends_with(' ')
-        {
-            return false;
-        }
-    }
-    true
-}
-
-fn has_refused_asset_name(path: &str) -> bool {
-    let base = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
-    if REFUSED_ASSET_EXTENSIONS.contains(&base.as_str()) {
-        return true;
-    }
-    base.split('.').any(|part| REFUSED_ASSET_EXTENSIONS.contains(&part))
-}
-
-fn has_browser_asset_extension(path: &str) -> bool {
-    let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) else {
-        return false;
-    };
-    BROWSER_ASSET_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
-}
-
-fn is_content_addressed_asset_filename(name: &str) -> bool {
-    if name.contains('/') {
-        return false;
-    }
-    let Some((stem, ext)) = name.rsplit_once('.') else {
-        return false;
-    };
-    if ext.is_empty() || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return false;
-    }
-    let Some((prefix, digest)) = stem.rsplit_once('-') else {
-        return false;
-    };
-    !prefix.is_empty()
-        && prefix
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-        && (12..=16).contains(&digest.len())
-        && digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// Build the canonical browser-asset inventory for a `runtime` or `app` tree.
-pub(crate) fn build_asset_inventory<'a>(
-    kind: &str,
-    app_name: Option<&str>,
-    files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
-) -> AssetInventory {
-    let mut entries = Vec::new();
-    let app_prefix = app_name.map(|name| format!("plugins/spacepress-app-{name}/"));
-    for (path, bytes) in files {
-        if path == ASSETS_FILE || !is_safe_asset_relative_path(path) || has_refused_asset_name(path) {
-            continue;
-        }
-        let classification = match kind {
-            "runtime" => has_browser_asset_extension(path).then_some(("runtime", false, None)),
-            "app" => {
-                if !path.starts_with("plugins/") {
-                    None
-                } else if let Some(rest) = app_prefix.as_deref().and_then(|p| path.strip_prefix(p)) {
-                    if let Some(sub) = rest.strip_prefix("public/") {
-                        if !sub.is_empty() {
-                            Some(("public", false, None))
-                        } else {
-                            None
-                        }
-                    } else if let Some(sub) = rest.strip_prefix("sp/app/assets/") {
-                        if has_browser_asset_extension(path) {
-                            let ca = is_content_addressed_asset_filename(sub);
-                            let shared = ca.then(|| format!("assets/{sub}"));
-                            Some(("assets", ca, shared))
-                        } else {
-                            None
-                        }
-                    } else if rest.starts_with("sp/app/client/") && has_browser_asset_extension(path) {
-                        Some(("client", false, None))
-                    } else if has_browser_asset_extension(path) {
-                        Some(("plugin", false, None))
-                    } else {
-                        None
-                    }
-                } else if has_browser_asset_extension(path) {
-                    Some(("plugin", false, None))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
-        let Some((bucket, content_addressed, shared_path)) = classification else {
-            continue;
-        };
-        entries.push(AssetEntry {
-            path: path.to_owned(),
-            sha256: hex(Sha256::digest(bytes)),
-            size: bytes.len() as u64,
-            bucket: bucket.to_owned(),
-            content_addressed,
-            shared_path,
-        });
-    }
-    entries.sort_by(|a, b| a.path.cmp(&b.path));
-    AssetInventory {
-        format: ASSETS_FORMAT.into(),
-        files: entries,
-    }
-}
-
-fn build_assets(name: &str, runtime_revision: &str, app_hash: &str) -> BuildAssets {
-    let runtime_token = compact_token(runtime_revision).expect("valid runtime revision");
-    let app_token = compact_token(app_hash).expect("valid app hash");
-    let app_plugin = format!("app/{app_hash}/plugins/spacepress-app-{name}");
-    let mut prefixes = BTreeMap::new();
-    prefixes.insert(format!("runtime/{runtime_revision}"), format!("r-{runtime_token}"));
-    prefixes.insert(format!("{app_plugin}/sp/app/assets"), format!("{app_token}/assets"));
-    prefixes.insert(format!("{app_plugin}/sp/app/client"), format!("{app_token}/client"));
-    prefixes.insert(format!("{app_plugin}/public"), format!("{app_token}/public"));
-    BuildAssets {
-        runtime: format!("runtime/{runtime_revision}/{ASSETS_FILE}"),
-        app: format!("app/{app_hash}/{ASSETS_FILE}"),
-        prefixes,
-        shared_assets: "assets".into(),
-    }
 }
 
 /// Paths and bytes, in path order: the same digest for the same tree wherever it is written.
@@ -408,11 +132,6 @@ pub(crate) fn tree_files(root: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>>
     let mut out = Vec::new();
     walk(root, root, &mut out)?;
     Ok(out)
-}
-
-fn tree_digest(root: &Path) -> std::io::Result<String> {
-    let files = tree_files(root)?;
-    Ok(digest(files.iter().map(|(p, b)| (p.as_str(), b.as_slice()))))
 }
 
 /// The revision of the resolved PHP runtime tree.
@@ -511,8 +230,7 @@ fn remove(path: &Path) -> std::io::Result<()> {
     }
 }
 
-fn write_runtime(store: &Store) -> Result<String, Diag> {
-    let tree = crate::emit::runtime_tree().map_err(io("load runtime"))?;
+fn write_runtime(store: &Store, tree: &[(String, Vec<u8>)]) -> Result<String, Diag> {
     let revision = digest(tree.iter().map(|(p, b)| (p.as_str(), b.as_slice())));
     let target = store.root.join("runtime").join(&revision);
     if target.is_dir() {
@@ -584,21 +302,16 @@ fn compile_in(
             return Err(error);
         }
     };
-    let staged_files = tree_files(&staged).map_err(io("scan app assets"))?;
-    let app_inventory = build_asset_inventory(
-        "app",
-        Some(&compiled.name),
-        staged_files.iter().map(|(p, b)| (p.as_str(), b.as_slice())),
-    );
-    let mut app_inventory_bytes =
-        serde_json::to_vec_pretty(&app_inventory).expect("app asset inventory serializes");
-    app_inventory_bytes.push(b'\n');
-    fs::write(staged.join(ASSETS_FILE), &app_inventory_bytes).map_err(io("write app assets"))?;
-    let app_hash = tree_digest(&staged).map_err(io("hash app"))?;
+    let runtime = crate::emit::runtime_tree().map_err(io("load runtime"))?;
+    let runtime_revision = write_runtime(&store, &runtime)?;
+    let mut files = tree_files(&staged).map_err(io("read app"))?;
+    let browser = BrowserAssets::new(&compiled.name, &runtime_revision, &files, &runtime);
+    let inventory = serde_json::to_vec(&browser).expect("browser inventory serializes");
+    fs::write(staged.join(BrowserAssets::FILE), &inventory).map_err(io("write browser inventory"))?;
+    files.push((BrowserAssets::FILE.into(), inventory));
+    let app_hash = digest(files.iter().map(|(p, b)| (p.as_str(), b.as_slice())));
     let client = staged.join("client").is_dir().then(|| format!("app/{app_hash}/client"));
     store.publish(&staged, &root.join("app").join(&app_hash))?;
-    let runtime_revision = write_runtime(&store)?;
-    let assets = build_assets(&compiled.name, &runtime_revision, &app_hash);
     let manifest = BuildManifest {
         format: FORMAT.into(),
         name: compiled.name,
@@ -614,7 +327,6 @@ fn compile_in(
         storage: Some(format!("app/{app_hash}/{}", crate::storage::FILE)),
         jobs: compiled.jobs,
         wordpress: Some(crate::platform::WORDPRESS.into()),
-        assets: Some(assets),
     };
     let bytes = serde_json::to_vec_pretty(&manifest).expect("manifest serializes");
     let build_id = hex(Sha256::digest(&bytes));
@@ -635,6 +347,7 @@ fn compile_in(
                 "_id": build_id,
                 "_jsonBytes": bytes.len(),
                 "manifest": manifest_val,
+                "browserAssetMounts": browser.mounts,
             }))
         );
         let staged_php = store.staging("build-php");

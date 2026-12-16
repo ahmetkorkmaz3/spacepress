@@ -34,12 +34,13 @@ if ( ! class_exists( Store::class, false ) ) {
 		 * zero SHA-256, zero json_decode) while still verifying `.json` presence; falls back to
 		 * full SHA-256 verification via {@see manifest()}.
 		 */
-		public static function manifestFast( string $root, string $build ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		public static function manifestFast( string $root, string $build, ?array &$mounts = null ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
 			if ( ! self::validId( $build ) ) {
 				throw new \InvalidArgumentException( 'Invalid SpacePress build ID' );
 			}
-			$php  = $root . '/build/' . $build . '.php';
-			$json = $root . '/build/' . $build . '.json';
+			$mounts = null;
+			$php    = $root . '/build/' . $build . '.php';
+			$json   = $root . '/build/' . $build . '.json';
 			if ( is_file( $php ) && is_file( $json ) ) {
 				$cached = require $php;
 				$m      = is_array( $cached ) ? ( $cached['manifest'] ?? null ) : null;
@@ -54,6 +55,8 @@ if ( ! class_exists( Store::class, false ) ) {
 					&& is_bool( $m['identity'] ?? null ) && is_bool( $m['admin'] ?? null )
 					&& ( ! array_key_exists( 'sealed', $m ) || ( is_array( $m['sealed'] ) && array_is_list( $m['sealed'] )
 						&& array_filter( $m['sealed'], static fn ( $s ): bool => ! is_string( $s ) || preg_match( '/\A[a-z0-9._-]+\z/D', $s ) !== 1 ) === array() ) ) ) {
+					// The compiler caches just the mount map so a page request never reads the file list.
+					$mounts = is_array( $cached['browserAssetMounts'] ?? null ) ? $cached['browserAssetMounts'] : null;
 					return $m;
 				}
 			}
@@ -100,6 +103,42 @@ if ( ! class_exists( Store::class, false ) ) {
 				'manifest' => $manifest,
 			);
 			return $manifest;
+		}
+
+		/**
+		 * Browser files indexed by store-relative template path, for publication only.
+		 * Builds predating the inventory retain their original file discovery.
+		 *
+		 * @return array<string,string>|null Relative paths to SHA-256 digests.
+		 */
+		public static function browser_assets( string $root, array $manifest ): ?array {
+			if ( ! self::validId( $manifest['app'] ?? null ) || ! self::validId( $manifest['runtime'] ?? null ) ) {
+				throw new \RuntimeException( 'Invalid SpacePress browser asset binding' );
+			}
+			$file = $root . '/app/' . $manifest['app'] . '/browser-assets.json';
+			if ( ! file_exists( $file ) && ! is_link( $file ) ) {
+				return null;
+			}
+			if ( ! is_file( $file ) || is_link( $file ) ) {
+				throw new \RuntimeException( 'Invalid SpacePress browser inventory file' );
+			}
+			$inventory = json_decode( (string) file_get_contents( $file ), true, 8, JSON_THROW_ON_ERROR );
+			if ( ! is_array( $inventory ) || 'spacepress.browser-assets.v1' !== ( $inventory['format'] ?? null )
+				|| ! is_string( $inventory['runtime'] ?? null ) || ! hash_equals( $manifest['runtime'], $inventory['runtime'] )
+				|| ! is_array( $inventory['mounts'] ?? null ) || ! Loader::asset_paths( $manifest, $inventory['mounts'] )
+				|| ! is_array( $inventory['files'] ?? null ) || ! array_is_list( $inventory['files'] ) ) {
+				throw new \RuntimeException( 'Invalid SpacePress browser inventory' );
+			}
+			$files = array();
+			foreach ( $inventory['files'] as $entry ) {
+				$path = $entry['path'] ?? null;
+				if ( ! is_string( $path ) || '' === $path || isset( $files[ $path ] ) || ! self::validId( $entry['sha256'] ?? null )
+					|| ! is_string( $entry['alias'] ?? null ) || ! is_string( $entry['mime'] ?? null ) || true !== ( $entry['immutable'] ?? null ) ) {
+					throw new \RuntimeException( 'Invalid SpacePress browser asset' );
+				}
+				$files[ $path ] = $entry['sha256'];
+			}
+			return $files;
 		}
 
 		/** The initialization receipt, or null while the build has not initialized on this site. */
@@ -310,7 +349,8 @@ if ( ! class_exists( Store::class, false ) ) {
 			if ( null !== $asset_url && ! is_callable( $asset_url ) ) {
 				throw new \InvalidArgumentException( 'assetUrl must be callable' );
 			}
-			$manifest = Store::manifestFast( $root, $build );
+			$mounts   = null;
+			$manifest = Store::manifestFast( $root, $build, $mounts );
 			$runtime  = $root . '/runtime/' . $manifest['runtime'];
 			$app      = $root . '/app/' . $manifest['app'] . '/plugins/spacepress-app-' . $manifest['name'];
 			if ( ! is_file( $runtime . '/spacepress-runtime/sp/bootstrap.php' ) || ! is_file( $app . '/sp/app/schema.php' ) ) {
@@ -323,6 +363,7 @@ if ( ! class_exists( Store::class, false ) ) {
 				'inspect'   => ! empty( $options['inspect'] ),
 				'assetsDir' => is_string( $options['assetsDir'] ?? null ) && '' !== $options['assetsDir'] ? rtrim( $options['assetsDir'], '/\\' ) : null,
 				'preview'   => $preview,
+				'hostAssets' => null !== $asset_url,
 			);
 			// Restrict lookup before feature registration, schema loading, or app boot.
 			require_once $runtime . '/spacepress-runtime/sp/Env.php';
@@ -341,7 +382,7 @@ if ( ! class_exists( Store::class, false ) ) {
 			self::$loaded['identity'] = $identity;
 			$url                      = $options['url'] ?? null;
 			if ( is_string( $url ) && '' !== $url ) {
-				self::map_urls( $root, $manifest, rtrim( $url, '/' ), $asset_url );
+				self::map_urls( $root, $manifest, rtrim( $url, '/' ), $asset_url, $mounts );
 			}
 			$mount = static function () use ( $runtime, $app, $manifest, $variables, $identity, $before ): void {
 				if ( $identity ) {
@@ -860,38 +901,41 @@ if ( ! class_exists( Store::class, false ) ) {
 		 *
 		 * @return array<string,string>
 		 */
-		public static function asset_paths( array $manifest ): array {
-			$prefixes = $manifest['assets']['prefixes'] ?? null;
-			if ( is_array( $prefixes ) && array() !== $prefixes ) {
-				$validated = array();
-				foreach ( $prefixes as $store => $compact ) {
-					if ( is_string( $store ) && is_string( $compact )
-						&& '' !== $store && '' !== $compact
-						&& ! str_contains( $store, '..' ) && ! str_contains( $compact, '..' )
-						&& ! str_contains( $store, '\\' ) && ! str_contains( $compact, '\\' )
-						&& ! str_starts_with( $store, '/' ) && ! str_starts_with( $compact, '/' ) ) {
-						$validated[ $store ] = $compact;
-					}
-				}
-				if ( array() !== $validated ) {
-					return $validated;
-				}
-			}
-			// Fallback for pre-inventory manifests: derive the 96-bit base64url prefix from the hashes.
-			// Keep the rest of the tree intact so module imports and CSS still resolve relative to their file.
+		public static function asset_paths( array $manifest, ?array $mounts = null ): array {
+			// A URL-safe prefix of the first 96 bits. Keep the rest of the tree
+			// intact so module imports and CSS still resolve relative to their file.
 			$token = static fn ( string $hash ): string => strtr( base64_encode( hex2bin( substr( $hash, 0, 24 ) ) ), '+/', '-_' );
-			$app   = 'app/' . $manifest['app'] . '/plugins/spacepress-app-' . $manifest['name'];
-			$id    = $token( $manifest['app'] );
-			return array(
-				'runtime/' . $manifest['runtime'] => 'r-' . $token( $manifest['runtime'] ),
-				$app . '/sp/app/assets'           => $id . '/assets',
-				$app . '/sp/app/client'           => $id . '/client',
-				$app . '/public'                  => $id . '/public',
+			// Retained builds and stores uploaded without a PHP cache use the original
+			// directory map. A malformed cache cannot introduce new public directories.
+			$app     = 'app/plugins/spacepress-app-' . $manifest['name'];
+			$allowed = array(
+				'runtime'               => 'r-{runtime}',
+				$app . '/sp/app/assets' => '{app}/assets',
+				$app . '/sp/app/client' => '{app}/client',
+				$app . '/public'        => '{app}/public',
 			);
+
+			$mounts ??= $allowed;
+			if ( count( $allowed ) !== count( $mounts ) ) {
+				return array();
+			}
+			$tokens = array(
+				'{app}'     => $token( $manifest['app'] ),
+				'{runtime}' => $token( $manifest['runtime'] ),
+			);
+			$paths  = array();
+			foreach ( $mounts as $path => $alias ) {
+				if ( ! isset( $allowed[ $path ] ) || $allowed[ $path ] !== $alias ) {
+					return array();
+				}
+				$kind = 'runtime' === $path ? 'runtime' : 'app';
+				$paths[ $kind . '/' . $manifest[ $kind ] . substr( $path, strlen( $kind ) ) ] = strtr( $alias, $tokens );
+			}
+			return $paths;
 		}
 
 		/** plugins_url() receives __FILE__ after PHP has resolved any shared store symlinks. */
-		private static function map_urls( string $root, array $manifest, string $url, ?callable $asset_url ): void {
+		private static function map_urls( string $root, array $manifest, string $url, ?callable $asset_url, ?array $mounts ): void {
 			$prefixes = array();
 			foreach ( array( 'runtime', 'app' ) as $kind ) {
 				$tree = $kind . '/' . $manifest[ $kind ] . '/';
@@ -903,7 +947,7 @@ if ( ! class_exists( Store::class, false ) ) {
 					$prefixes[ wp_normalize_path( $real ) . '/' ] = $tree;
 				}
 			}
-			$paths = null === $asset_url ? array() : self::asset_paths( $manifest );
+			$paths = null === $asset_url ? array() : self::asset_paths( $manifest, $mounts );
 			add_filter(
 				'plugins_url',
 				static function ( string $result, string $path, string $plugin ) use ( $prefixes, $url, $paths, $asset_url ): string {

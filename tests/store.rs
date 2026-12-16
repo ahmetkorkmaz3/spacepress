@@ -57,7 +57,7 @@ fn rebuilding_a_page_with_images_keeps_its_public_asset_urls() {
     for i in 1..=8 {
         fs::write(
             app.join(format!("icon{i}.svg")),
-            format!(r#"<svg viewBox="0 0 {i} {i}"></svg>"#),
+            format!(r#"<svg viewBox="0 0 {i} {i}">{}</svg>"#, " ".repeat(600)),
         )
         .unwrap();
         imports.push_str(&format!("import icon{i} from './icon{i}.svg';\n"));
@@ -69,12 +69,104 @@ fn rebuilding_a_page_with_images_keeps_its_public_asset_urls() {
     )
     .unwrap();
 
+    fs::create_dir(project.join("public")).unwrap();
+    fs::write(project.join("public/settings.json"), "{}").unwrap();
+    fs::write(project.join("public/disabled.php.js"), "private").unwrap();
     let sources = work.path().join("sources");
     let store = work.path().join("store");
     spacepress::host::sources(&project, &sources).unwrap();
     let first = spacepress::host::compile_to_store(&sources, &store, &sources, None).unwrap();
     let rebuilt = spacepress::host::compile_to_store(&sources, &store, &sources, Some(&first.build_id)).unwrap();
     assert_eq!(first.app_hash, rebuilt.app_hash);
+    let app = store.join("app").join(&first.app_hash);
+    let revision = &first.runtime_revision;
+    let inventory: spacepress::host::BrowserAssets =
+        serde_json::from_slice(&fs::read(app.join("browser-assets.json")).unwrap()).unwrap();
+    assert_eq!(inventory.format, "spacepress.browser-assets.v1");
+    assert_eq!(inventory.runtime, *revision);
+    assert_eq!(inventory.mounts["runtime"], "r-{runtime}");
+    assert_eq!(
+        inventory.mounts["app/plugins/spacepress-app-gallery/sp/app/assets"],
+        "{app}/assets"
+    );
+    assert!(inventory.files.windows(2).all(|pair| pair[0].path < pair[1].path));
+    let runtime = store.join("runtime").join(revision);
+    let mut images = 0;
+    for file in &inventory.files {
+        use sha2::Digest;
+        let (tree, relative) = file.path.split_once('/').unwrap();
+        let base = match tree {
+            "app" => &app,
+            "runtime" => &runtime,
+            _ => panic!("unexpected tree {tree}"),
+        };
+        let bytes = fs::read(base.join(relative)).unwrap();
+        let sha256: String = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(file.sha256, sha256);
+        assert!(file.immutable);
+        assert!(!relative.ends_with(".php") && !relative.contains("disabled.php") && !relative.contains(".htaccess"));
+        if let Some(name) = relative.strip_prefix("plugins/spacepress-app-gallery/sp/app/assets/") {
+            if let Some(identity) = name.strip_suffix(".svg.gz") {
+                assert_eq!(file.alias, format!("assets/{identity}.svg.gz"));
+                assert_eq!(file.mime, "application/gzip");
+                continue;
+            }
+            assert_eq!(file.mime, "image/svg+xml");
+            assert_eq!(file.alias, format!("assets/{name}"));
+            images += 1;
+        }
+    }
+    assert_eq!(images, 8);
+    #[cfg(feature = "cli")]
+    assert_eq!(
+        inventory
+            .files
+            .iter()
+            .filter(|file| file.alias.ends_with(".svg.gz"))
+            .count(),
+        images
+    );
+    let alias = |path: &str| {
+        inventory
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap()
+            .alias
+            .as_str()
+    };
+    assert_eq!(
+        alias("app/plugins/spacepress-app-gallery/public/settings.json"),
+        "{app}/public/settings.json"
+    );
+    assert_eq!(
+        alias("runtime/spacepress-runtime/sp/Render/client/router.js"),
+        "r-{runtime}/spacepress-runtime/sp/Render/client/router.js"
+    );
+
+    // A cached mount table and a loader mounting a retained build agree without reading the full inventory.
+    let output = std::process::Command::new("php")
+        .args([
+            "-r",
+            r#"
+define('ABSPATH', '/');
+require $argv[1];
+$manifest = SpacePress\Loader\Store::manifestFast($argv[2], $argv[3], $mounts);
+$paths = SpacePress\Loader\Loader::asset_paths($manifest, $mounts);
+$old = SpacePress\Loader\Loader::asset_paths($manifest);
+echo json_encode([$mounts, $paths == $old]);
+"#,
+        ])
+        .arg(runtime.join("spacepress-loader.php"))
+        .arg(&store)
+        .arg(&first.build_id)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        serde_json::json!([inventory.mounts, true])
+    );
 }
 
 #[test]
@@ -490,194 +582,4 @@ fn the_plugin_hashes_a_stored_tree_to_the_name_the_compiler_gave_it() {
     let app = root.join("app").join(&built.app_hash);
     fs::write(app.join("snapshot.json"), b"{}").unwrap();
     assert_ne!(digest(app), built.app_hash);
-}
-
-#[test]
-fn compiled_trees_emit_canonical_asset_inventories_consumed_by_loader_and_publishers() {
-    let work = tempfile::tempdir().unwrap();
-    let project = work.path().join("gallery");
-    let app = project.join("sp/app");
-    fs::create_dir_all(&app).unwrap();
-    fs::create_dir_all(project.join("public")).unwrap();
-    fs::write(
-        project.join("spacepress.config.ts"),
-        r#"import { defineConfig } from "spacepress"; export default defineConfig({ name: "gallery" });"#,
-    )
-    .unwrap();
-    fs::write(app.join("logo.svg"), r#"<svg viewBox="0 0 8 8"></svg>"#).unwrap();
-    fs::write(
-        app.join("page.tsx"),
-        "import logo from './logo.svg';\nexport default function Page() { return <main><img src={logo} alt='' /></main>; }",
-    )
-    .unwrap();
-    fs::write(project.join("public/robots.txt"), "User-agent: *\n").unwrap();
-
-    let sources = work.path().join("sources");
-    let root = work.path().join("store");
-    spacepress::host::sources(&project, &sources).unwrap();
-    let built = spacepress::host::compile_to_store(&sources, &root, &sources, None).unwrap();
-
-    let assets = built.manifest.assets.as_ref().expect("manifest carries BuildAssets");
-    assert_eq!(assets.runtime, format!("runtime/{}/assets.json", built.runtime_revision));
-    assert_eq!(assets.app, format!("app/{}/assets.json", built.app_hash));
-    assert_eq!(assets.shared_assets, "assets");
-    assert_eq!(assets.prefixes.len(), 4);
-
-    let runtime_inv: spacepress::host::AssetInventory =
-        serde_json::from_slice(&fs::read(root.join(&assets.runtime)).unwrap()).unwrap();
-    assert_eq!(runtime_inv.format, spacepress::host::ASSETS_FORMAT);
-    assert!(
-        runtime_inv
-            .files
-            .iter()
-            .any(|e| e.bucket == "runtime" && e.path.ends_with(".js")),
-        "runtime inventory lists browser JS"
-    );
-    assert!(
-        runtime_inv.files.iter().all(|e| !e.path.ends_with(".php")),
-        "runtime inventory never lists PHP files"
-    );
-
-    let app_inv: spacepress::host::AssetInventory =
-        serde_json::from_slice(&fs::read(root.join(&assets.app)).unwrap()).unwrap();
-    assert_eq!(app_inv.format, spacepress::host::ASSETS_FORMAT);
-    let svg = app_inv
-        .files
-        .iter()
-        .find(|e| e.bucket == "assets" && e.path.ends_with(".svg"))
-        .expect("app inventory lists imported svg");
-    assert!(svg.content_addressed);
-    assert!(
-        svg.shared_path.as_deref().is_some_and(|p| p.starts_with("assets/logo-")),
-        "unexpected sharedPath: {:?}",
-        svg.shared_path
-    );
-    let robots = app_inv
-        .files
-        .iter()
-        .find(|e| e.bucket == "public" && e.path.ends_with("/public/robots.txt"))
-        .expect("app inventory lists public/robots.txt");
-    assert!(!robots.content_addressed);
-    assert_eq!(robots.shared_path, None);
-    assert!(
-        app_inv.files.iter().all(|e| !e.path.ends_with(".php")),
-        "app inventory never lists PHP files"
-    );
-
-    // Loader::asset_paths returns manifest.assets.prefixes and matches the legacy fallback.
-    let loader = root
-        .join("runtime")
-        .join(&built.runtime_revision)
-        .join("spacepress-loader.php");
-    let out = std::process::Command::new("php")
-        .args([
-            "-r",
-            "define('ABSPATH', '/'); require $argv[1];
-             $m = SpacePress\\Loader\\Store::manifest($argv[2], $argv[3]);
-             $fromInv = SpacePress\\Loader\\Loader::asset_paths($m);
-             $legacy = $m; unset($legacy['assets']);
-             $fromLegacy = SpacePress\\Loader\\Loader::asset_paths($legacy);
-             ksort($fromInv); ksort($fromLegacy);
-             echo json_encode(['match' => $fromInv === $fromLegacy, 'prefixes' => $fromInv]);",
-        ])
-        .arg(&loader)
-        .arg(&root)
-        .arg(&built.build_id)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(parsed["match"], true, "{parsed}");
-
-    // Trees::mirror consumes assets.json in pure PHP without exposing PHP files.
-    let public_assets = work.path().join("public-assets");
-    let mirror = std::process::Command::new("php")
-        .args([
-            "-r",
-            "function wp_mkdir_p($d) { return is_dir($d) || mkdir($d, 0755, true); }
-             require $argv[1];
-             SpacePressPlugin\\Trees::mirror($argv[2], $argv[3], 'runtime', $argv[4]);
-             SpacePressPlugin\\Trees::mirror($argv[2], $argv[3], 'app', $argv[5]);",
-            "runtime/spacepress-plugin/src/Trees.php",
-        ])
-        .arg(&root)
-        .arg(&public_assets)
-        .arg(&built.runtime_revision)
-        .arg(&built.app_hash)
-        .output()
-        .unwrap();
-    assert!(mirror.status.success(), "{}", String::from_utf8_lossy(&mirror.stderr));
-    assert!(
-        public_assets
-            .join("app")
-            .join(&built.app_hash)
-            .join(&svg.path)
-            .is_file()
-    );
-    assert!(
-        public_assets
-            .join("app")
-            .join(&built.app_hash)
-            .join(&robots.path)
-            .is_file()
-    );
-    assert!(
-        !public_assets
-            .join("app")
-            .join(&built.app_hash)
-            .join("plugins/spacepress-app-gallery/sp/app/functions.php")
-            .exists()
-    );
-    assert!(
-        !public_assets
-            .join("runtime")
-            .join(&built.runtime_revision)
-            .join("spacepress-loader.php")
-            .exists()
-    );
-
-    // NginxStatic::publishAssetPool consumes app/<hash>/assets.json in pure PHP.
-    let nginx_uploads = work.path().join("nginx-uploads");
-    fs::create_dir_all(&nginx_uploads).unwrap();
-    let app_plugin_dir = root
-        .join("app")
-        .join(&built.app_hash)
-        .join("plugins/spacepress-app-gallery");
-    let nginx_out = std::process::Command::new("php")
-        .args([
-            "-r",
-            "namespace SpacePress { final class Preview { public static function on(): bool { return false; } } }
-             namespace SpacePress\\Wp {
-               final class Runtime { public static function inspecting(): bool { return false; } }
-               final class Plugin { public function __construct(public string $dir) {} }
-             }
-             namespace {
-               define('SP_NGINX_STATIC_MIRROR', true);
-               function get_option($k, $d = false) { return $k === 'blog_public' ? 1 : 0; }
-               function apply_filters($h, $v) { return $h === 'sp_nginx_static_dir' ? $GLOBALS['sp_dir'] : $v; }
-               function has_filter($h) { return $h === 'sp_nginx_static_dir'; }
-               $GLOBALS['sp_dir'] = $argv[2];
-               require $argv[1];
-               $plugin = new SpacePress\\Wp\\Plugin($argv[3]);
-               echo (string) SpacePress\\Wp\\NginxStatic::publishAssetPool($plugin);
-             }",
-            "runtime/SpacePress/Wp/NginxStatic.php",
-        ])
-        .arg(&nginx_uploads)
-        .arg(&app_plugin_dir)
-        .output()
-        .unwrap();
-    assert!(
-        nginx_out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&nginx_out.stderr)
-    );
-    let published: usize = String::from_utf8_lossy(&nginx_out.stdout).trim().parse().unwrap();
-    assert!(published >= 1, "expected at least one published asset, got {published}");
-    let shared_svg = svg.shared_path.as_deref().unwrap();
-    assert!(
-        nginx_uploads.join("a/sp").join(shared_svg).is_file(),
-        "expected {} in nginx asset pool",
-        shared_svg
-    );
 }
