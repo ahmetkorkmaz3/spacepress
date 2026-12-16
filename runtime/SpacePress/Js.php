@@ -1739,6 +1739,53 @@ final class Js {
 		return $n <= 0 ? 0 : (int) min( $n, 9007199254740991 );
 	}
 
+	/** Visit present array-like indices in order. Length is fixed, values are read live. */
+	public static function present_values( JsArray|JsTypedArray|JsObject|JsArguments $source ): \Generator {
+		if ( $source instanceof JsArray ) {
+			for ( $i = 0, $length = count( $source->a ); $i < $length; $i++ ) {
+				if ( array_key_exists( $i, $source->a ) ) {
+					yield $source->a[ $i ];
+				}
+			}
+			return;
+		}
+		if ( $source instanceof JsTypedArray ) {
+			for ( $i = 0; $i < $source->length; $i++ ) {
+				yield $source->at( $i );
+			}
+			return;
+		}
+		$length = self::toLength( self::dynamicGet( $source, 'length' ) );
+		if ( $length <= count( $source instanceof JsObject ? $source->p : $source->a ) ) {
+			for ( $i = 0; $i < $length; $i++ ) {
+				if ( self::hasProperty( $i, $source ) ) {
+					yield self::dynamicGet( $source, $i );
+				}
+			}
+			return;
+		}
+		// Sparse lengths can reach 2^53-1. Re-index only after mutation.
+		$next = 0;
+		while ( $next < $length ) {
+			$own     = $source->p;
+			$extra   = $source instanceof JsObject ? $source->hidden : $source->a;
+			$keys    = $own + $extra + ( $source instanceof JsObject ? $source->class?->member_keys() ?? array() : array() );
+			$indices = array_filter( array_keys( $keys ), 'is_int' );
+			sort( $indices, SORT_NUMERIC );
+			foreach ( $indices as $index ) {
+				if ( $index < $next || $index >= $length ) {
+					continue;
+				}
+				yield self::dynamicGet( $source, $index );
+				if ( $source->p !== $own || ( $source instanceof JsObject ? $source->hidden : $source->a ) !== $extra ) {
+					$next = $index + 1;
+					continue 2;
+				}
+			}
+			break;
+		}
+	}
+
 	/** += needs the actual primitive types, including an absent old property. */
 	public static function plus( mixed $a, mixed $b, bool $missing ): mixed {
 		return self::dynamicBinary( '+', $missing ? JsUndefined::Value : $a, $b );
