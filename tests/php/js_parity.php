@@ -432,6 +432,22 @@ $cases = array(
 
 	// ---- toNumber / parseInt / parseFloat
 	array(
+		'[parseInt("f", 9007199254741007), parseInt("10", 9007199254740993), parseInt("10", 9007199254740995)]',
+		fn () => array( Js::parseInt( 'f', 9007199254741007 ), Js::parseInt( '10', 9007199254740993 ), Js::parseInt( '10', 9007199254740995 ) ),
+	),
+	array(
+		'[String(Math.max(9007199254740993, 0)), String(Math.min(-9007199254740993, 0)), String(Math.max(9223372036854775807))]',
+		fn () => array( Js::numStr( Js::max( 9007199254740993, 0 ) ), Js::numStr( Js::min( -9007199254740993, 0 ) ), Js::numStr( Js::max( PHP_INT_MAX ) ) ),
+	),
+	array(
+		'[Math.hypot(), Math.hypot(-3, 4), Math.hypot(NaN, -Infinity), Math.hypot(1, NaN), Math.hypot(-0)]',
+		fn () => array( Js::hypot(), Js::hypot( -3, 4 ), Js::hypot( NAN, -INF ), Js::hypot( 1, NAN ), Js::hypot( -0.0 ) ),
+	),
+	array(
+		'[String(Math.hypot(1, ...Array(100).fill(1e-8))), String(Math.hypot(...Array(100).fill(1e-8), 1))]',
+		fn () => array( Js::numStr( Js::hypot( 1, ...array_fill( 0, 100, 1e-8 ) ) ), Js::numStr( Js::hypot( ...array_merge( array_fill( 0, 100, 1e-8 ), array( 1 ) ) ) ) ),
+	),
+	array(
 		'["", "  12  ", " \n 4.5e1  ", ".5", "5.", "-0", "+.5e-2"].map(Number)',
 		fn () => array_map( Js::toNumber( ... ), array( '', '  12  ', "\u{a0}\n 4.5e1 \u{2028}", '.5', '5.', '-0', '+.5e-2' ) ),
 	),
@@ -480,6 +496,10 @@ $cases = array(
 	),
 
 	// ---- toFixed
+	array(
+		'[(9007199254740993).toFixed(2), (-9007199254740993).toFixed(2), (9223372036854775807).toFixed(2)]',
+		fn () => array( Js::toFixed( 9007199254740993, 2 ), Js::toFixed( -9007199254740993, 2 ), Js::toFixed( PHP_INT_MAX, 2 ) ),
+	),
 	array(
 		'[1.005.toFixed(2), 2.5.toFixed(0), (-1.5).toFixed(0), (-2.5).toFixed(0), 1.45.toFixed(1), 0.5.toFixed(0), 1.5.toFixed(0)]',
 		fn () => array( Js::toFixed( 1.005, 2 ), Js::toFixed( 2.5 ), Js::toFixed( -1.5 ), Js::toFixed( -2.5 ), Js::toFixed( 1.45, 1 ), Js::toFixed( 0.5 ), Js::toFixed( 1.5 ) ),
