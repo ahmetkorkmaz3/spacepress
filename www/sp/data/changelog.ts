@@ -20,7 +20,7 @@ export const releases: Release[] = [
       {
         topic: "Upgrade",
         href: "/docs/getting-started/installation#upgrade-an-existing-app",
-        text: "Update the project CLI, then run `spacepress generate` to recreate local types, the client, OpenAPI and theme CSS. Commit migrations and locks alongside the source.",
+        text: "App plugins now require WordPress 7.2 or later. On 7.1, upgrade WordPress before replacing the plugins or pushing the new build. Standalone Identity still supports 7.1. Update the project CLI, then run `spacepress generate` to recreate local types, the client, OpenAPI and theme CSS. Commit migrations and locks alongside the source.",
       },
       {
         topic: "Action inputs",

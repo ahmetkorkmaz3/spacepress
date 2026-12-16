@@ -38,8 +38,8 @@
   "content/docs/getting-started/installation.md": {
     "uid": "zr_7920cac7a56f3e471e53",
     "before": "sha256:c2b862241b160df12ee7348f60d196163c3b2fa105af8a42cd3e4325b4b765bd",
-    "after": "sha256:1d6488710e41910cd61e3ce1170d8d86b826243776dab4b07be0a6d85d6b1c14",
-    "source": "sha256:b29eb44435221b667c7ce2f13e98767b0396e72c12700c5f711485fd4548cf4c"
+    "after": "sha256:3d5c87ae86a7f19c7a09db938a99751b37b9ae6e963a7f6184fe1f3413026cff",
+    "source": "sha256:0aa148b136f90fc758272438370ecb7041ffc03249a46069363195ed7fe7d701"
   },
   "content/docs/getting-started/project-structure.md": {
     "uid": "zr_e76e7a887030c99a122b",
