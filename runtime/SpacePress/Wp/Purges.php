@@ -384,13 +384,19 @@ final class Purges {
 	/** Announce what this request's committed writes changed, once. */
 	public static function flush(): void {
 		if ( array() !== self::$lookups ) {
-			// Stop renders that started before the commit before reading the index.
-			// Renders that published earlier are now visible to the primary lookup.
-			\SpacePress\Render\ImageCache::purge( array() );
-			foreach ( self::$lookups as $lookup ) {
-				foreach ( self::paths( $lookup() ) as $path ) {
-					self::$paths[ $path ] = true;
+			try {
+				// Stop renders that started before the commit before reading the index.
+				// Renders that published earlier are now visible to the primary lookup.
+				\SpacePress\Render\ImageCache::purge( array() );
+				foreach ( self::$lookups as $lookup ) {
+					foreach ( self::paths( $lookup() ) as $path ) {
+						self::$paths[ $path ] = true;
+					}
 				}
+			} catch ( \Throwable $error ) {
+				// The edit has committed. An unknown read set requires a whole-host purge.
+				error_log( 'SpacePress purge lookup failed: ' . $error::class );
+				self::$everything = true;
 			}
 			self::$lookups = array();
 		}
@@ -399,7 +405,7 @@ final class Purges {
 		self::$paths      = array();
 		self::$scheduled  = false;
 		self::$everything = false;
-		if ( array() !== $paths && self::listening() ) {
+		if ( ( $everything || array() !== $paths ) && self::listening() ) {
 			$paths = $everything || count( $paths ) > self::PURGE_LIMIT ? array( '/*' ) : $paths;
 			\SpacePress\Render\Prebuilt::stale(
 				$paths,

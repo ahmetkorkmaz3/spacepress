@@ -173,6 +173,8 @@ final class Images {
 		$status = 503;
 		$bytes  = null;
 		try {
+			// A lagging replica could otherwise supply old content under a new cache version.
+			Plugin::instance()?->connection()->pin_primary();
 			$bytes = self::bytes( $image, $page, $revision, $allowed, $template, $exists );
 		} catch ( Halt | \SpacePress\HttpError ) {
 			$status = 404;

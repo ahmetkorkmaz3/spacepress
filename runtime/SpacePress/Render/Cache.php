@@ -284,7 +284,7 @@ final class Cache {
 		}
 		$url = self::path( $uri );
 		if ( ! str_contains( $url, '?' ) ) {
-			return self::record_url( $url, $reads, $also, false );
+			return self::record_url( $url, $reads, $also, false, uri: $uri );
 		}
 		$store = db()->store();
 		if ( ! $store instanceof CompositeStore ) {
@@ -359,7 +359,7 @@ final class Cache {
 	}
 
 	/** @param ?array<string, array{string, string}> $wanted */
-	private static function record_url( string $url, array $reads, array $also, bool $variant, ?array $wanted = null ): bool {
+	private static function record_url( string $url, array $reads, array $also, bool $variant, ?array $wanted = null, ?string $uri = null ): bool {
 		$wanted ??= self::wanted_rows( $reads, $also, $variant );
 		$now      = gmdate( 'Y-m-d\TH:i:s.000\Z' );
 		// The same reads as the URL's last render (the usual case: a page re-rendered after its cache
@@ -374,6 +374,9 @@ final class Cache {
 		}
 		if ( $variant && array() === $stored && ! self::room( $url ) ) {
 			return false;
+		}
+		if ( array() !== $stored && null !== $uri && Images::managed( $uri ) ) {
+			ImageCache::retire( $uri );
 		}
 		self::run( 'DELETE FROM {reads} WHERE "url" = ?', array( $url ) );
 		// Multi-row inserts, BATCH rows each. A row's parameters are at most (191 + 191 + 512)

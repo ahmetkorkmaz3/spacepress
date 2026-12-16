@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace SpacePress\Render;
 
+use SpacePress\Live\Versions;
 use SpacePress\Wp\CompositeStore;
+use SpacePress\Wp\Connection;
 use SpacePress\Wp\DbError;
 use SpacePress\Wp\LockBusy;
 use SpacePress\Wp\Plugin;
@@ -36,73 +38,51 @@ final class ImageCache {
 		return rtrim( $root, '/\\' ) . '/site-' . get_current_blog_id();
 	}
 
-	/** One byte selects a slot, so an arbitrary catch-all cannot fill the disk with PNGs. */
-	private static function slot( string $dir, string $url ): string {
-		return $dir . '/' . substr( hash( 'sha256', $url ), 0, 2 ) . '.card';
+	// The shared counters outlive a disk failure and cover hosts with separate private roots.
+	// Every purge interrupts unfinished renders. Only affected slots lose published bytes.
+	private const KIND = '@image';
+
+	private static function slot( string $url ): string {
+		return 'slot-' . substr( hash( 'sha256', $url ), 0, 2 );
 	}
 
-	/**
-	 * Every purge advances the generation observed by unfinished renders, even on a first
-	 * render whose read set isn't yet known. Already published images are evicted selectively.
-	 *
-	 * @param list<string> $paths root-relative paths, or the whole-host marker
-	 */
+	/** @return array{int, int, int} */
+	private static function versions( Connection $db, string $slot ): array {
+		return Versions::read( $db, array( array( self::KIND, 'render' ), array( self::KIND, 'all' ), array( self::KIND, $slot ) ), true );
+	}
+
+	/** A different read set must never leave the old copy reusable on another server. */
+	public static function retire( string $image ): void {
+		Versions::advance( Plugin::instance()->connection(), self::KIND, array( self::slot( $image ) ) );
+	}
+
+	/** @param list<string> $paths root-relative paths, or the whole-host marker */
 	public static function purge( array $paths ): void {
-		$dir = self::directory();
-		if ( null === $dir || ! is_dir( $dir ) ) {
-			return;
-		}
-		$all    = in_array( '/*', $paths, true );
-		$base   = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
-		$images = array();
+		$all   = in_array( '/*', $paths, true );
+		$base  = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
+		$slots = array();
 		foreach ( $paths as $path ) {
 			if ( $all || ! str_starts_with( $path, $base . '/' ) || str_contains( $path, '?' ) ) {
 				continue;
 			}
 			// A direct WordPress edit can announce just the source page.
-			$image            = Images::managed( $path ) ? $path : $base . Images::path( substr( $path, strlen( $base ) ) );
-			$images[ $image ] = true;
+			$image                         = Images::managed( $path ) ? $path : $base . Images::path( substr( $path, strlen( $base ) ) );
+			$slots[ self::slot( $image ) ] = true;
 		}
-		self::exclusive(
-			$dir,
-			static function ( $lock ) use ( $dir, $images, $all ): bool {
-				fwrite( $lock, bin2hex( random_bytes( 16 ) ) );
-				if ( $all ) {
-					foreach ( new \DirectoryIterator( $dir ) as $entry ) {
-						if ( preg_match( '/^[a-f0-9]{2}\.card$/D', $entry->getFilename() ) ) {
-							self::discard( $entry->getPathname() );
-						}
-					}
-				} else {
-					foreach ( $images as $image => $_ ) {
-						$file = self::slot( $dir, $image );
-						if ( self::owner( $file ) === $image ) {
-							self::discard( $file );
-						}
-					}
-				}
-				return true;
-			}
-		);
+		$scopes = $all ? array( 'all' ) : array_keys( $slots );
+		sort( $scopes, SORT_STRING );
+		$db = Plugin::instance()->connection();
+		try {
+			Versions::advance( $db, self::KIND, array( 'render', ...$scopes ) );
+		} catch ( DbError ) {
+			// A single failed batch must not strand stale files on other hosts.
+			Versions::advance( $db, self::KIND, array( 'render', 'all' ) );
+		}
 	}
 
 	private static function discard( string $file ): bool {
 		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A concurrent purge may already have removed this slot.
 		return @unlink( $file ) || ! file_exists( $file );
-	}
-
-	/** Serialize only the final rename and invalidation. Never hold this lock while calling app code. */
-	private static function exclusive( string $dir, callable $work ): bool {
-		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A read-only filesystem disables persistence.
-		$lock = @fopen( $dir . '/generation', 'c+b' );
-		if ( false === $lock ) {
-			return false;
-		}
-		try {
-			return flock( $lock, LOCK_EX ) && $work( $lock );
-		} finally {
-			fclose( $lock );
-		}
 	}
 
 	/** Each file stores the exact URL on its first line, then a SHA-256 key, Unix expiry and PNG. */
@@ -117,14 +97,23 @@ final class ImageCache {
 		return false === $line ? null : rtrim( $line, "\n" );
 	}
 
-	private static function read( string $file, string $prefix ): ?string {
-		$offset = strlen( $prefix );
-		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Missing or concurrently invalidated slots are ordinary misses.
+	/** @param array{int, int, int} $versions */
+	private static function prefix( string $image, string $key, array $versions ): string {
+		return $image . "\n" . hash( 'sha256', "$key:{$versions[1]}:{$versions[2]}" );
+	}
+
+	/** @return array{?string, int} The matching PNG, if any, and the generation for a cold render. */
+	private static function read( Connection $db, string $slot, string $file, string $image, string $key ): array {
+		$offset = strlen( $image ) + 1 + 64;
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Missing slots are ordinary misses.
 		$data = @file_get_contents( $file, false, null, 0, $offset + 5 + ImageRenderer::OUTPUT_LIMIT );
-		if ( false === $data || strlen( $data ) <= $offset + 4 || ! str_starts_with( $data, $prefix ) || unpack( 'N', $data, $offset )[1] <= time() ) {
-			return null;
+		// Check the shared state after reading the file, including on conditional requests.
+		$versions = self::versions( $db, $slot );
+		if ( false === $data || strlen( $data ) <= $offset + 4 || ! str_starts_with( $data, self::prefix( $image, $key, $versions ) )
+			|| unpack( 'N', $data, $offset )[1] <= time() ) {
+			return array( null, $versions[0] );
 		}
-		return substr( $data, $offset + 4 );
+		return array( substr( $data, $offset + 4 ), $versions[0] );
 	}
 
 	/** Retire the previous file before replacing its read set, including on a slot collision. */
@@ -134,7 +123,7 @@ final class ImageCache {
 			return false;
 		}
 		try {
-			if ( null !== $old && $old !== $image && Images::managed( $old ) && self::slot( dirname( $file ), $old ) === $file ) {
+			if ( null !== $old && $old !== $image && Images::managed( $old ) && self::slot( $old ) === self::slot( $image ) ) {
 				Cache::record( $old, array() );
 			}
 			return Cache::record( $image, $reads, $also );
@@ -145,59 +134,64 @@ final class ImageCache {
 
 	/** @param callable(): ?string $generate */
 	public static function remember( string $image, string $key, int $ttl, callable $generate ): ?string {
-		$dir   = self::directory();
 		$store = Plugin::instance()?->app()->store;
-		if ( $ttl <= 0 || ! $store instanceof CompositeStore || null === $dir || false === has_action( 'sp_purge_urls', array( self::class, 'purge' ) )
-			|| strlen( $image ) > 2046 || ! Cache::shareable( $image, array() ) || ! wp_mkdir_p( $dir ) || ! is_writable( $dir ) ) {
+		if ( $ttl <= 0 || ! $store instanceof CompositeStore || false === has_action( 'sp_purge_urls', array( self::class, 'purge' ) ) ) {
 			return $generate();
 		}
-		$file   = self::slot( $dir, $image );
-		$prefix = $image . "\n" . $key;
-		$hit    = self::read( $file, $prefix );
+		$db   = $store->db;
+		$slot = self::slot( $image );
+		$dir  = self::directory();
+		if ( null === $dir || strlen( $image ) > 2046 || ! Cache::shareable( $image, array() ) || ! wp_mkdir_p( $dir ) || ! is_writable( $dir ) ) {
+			$before = self::versions( $db, $slot );
+			$bytes  = $generate();
+			return self::versions( $db, $slot ) === $before ? $bytes : null;
+		}
+		$file  = $dir . '/' . substr( $slot, -2 ) . '.card';
+		[$hit] = self::read( $db, $slot, $file, $image, $key );
 		if ( null !== $hit ) {
 			return $hit;
 		}
 		try {
-			return $store->db->locked(
-				'sp:image:' . substr( hash( 'sha256', $file ), 0, 40 ),
+			return $db->locked(
+				'sp:image:' . substr( hash( 'sha256', DB_NAME . ':' . $db->prefix() . ':' . $slot ), 0, 40 ),
 				10,
-				static function () use ( $image, $dir, $file, $prefix, $ttl, $generate ): ?string {
-					$hit = self::read( $file, $prefix );
+				static function () use ( $image, $db, $slot, $file, $key, $ttl, $generate ): ?string {
+					[$hit, $before] = self::read( $db, $slot, $file, $image, $key );
 					if ( null !== $hit ) {
 						return $hit;
 					}
-					// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- The generation file is empty until the first purge.
-					$before = (string) @file_get_contents( $dir . '/generation' );
-					$bytes  = Reads::during( $generate, $reads, $also );
-					if ( null === $bytes || ! self::record( $file, $image, $reads, $also ) ) {
-						return $bytes;
+					$bytes = Reads::during( $generate, $reads, $also );
+					if ( null === $bytes ) {
+						return null;
 					}
-					$tmp  = $file . '.tmp';
-					$data = $prefix . pack( 'N', time() + $ttl ) . $bytes;
-					try {
-						// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- An unavailable cache leaves the live response usable.
-						if ( strlen( $data ) !== @file_put_contents( $tmp, $data ) ) {
-							return $bytes;
-						}
-						$stale = self::exclusive(
-							$dir,
-							static function ( $lock ) use ( $before, $file, $tmp ): bool {
-								if ( stream_get_contents( $lock ) !== $before ) {
-									return true;
-								}
-								// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A failed publish only disables reuse.
-								@rename( $tmp, $file );
-								return false;
-							}
-						);
-						return $stale ? null : $bytes;
-					} finally {
-						self::discard( $tmp );
+					$recorded = self::record( $file, $image, $reads, $also );
+					$current  = self::versions( $db, $slot );
+					if ( $before !== $current[0] ) {
+						return null;
 					}
+					if ( $recorded ) {
+						self::publish( $file, self::prefix( $image, $key, $current ) . pack( 'N', time() + $ttl ) . $bytes );
+					}
+					// Even a failed write must not return a result invalidated mid-render.
+					return self::versions( $db, $slot ) === $current ? $bytes : null;
 				}
 			);
 		} catch ( LockBusy ) {
 			return null;
+		}
+	}
+
+	/** The versioned prefix makes a late rename harmless even after a concurrent purge. */
+	private static function publish( string $file, string $data ): void {
+		$tmp = $file . '.tmp';
+		try {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- An unavailable cache leaves the live response usable.
+			if ( strlen( $data ) === @file_put_contents( $tmp, $data ) ) {
+				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A failed publish only disables reuse.
+				@rename( $tmp, $file );
+			}
+		} finally {
+			self::discard( $tmp );
 		}
 	}
 }

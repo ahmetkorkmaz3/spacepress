@@ -38,6 +38,9 @@ add_action( 'init', static function (): void {
 	if ( isset( $_SERVER['HTTP_X_NO_STORE'] ) ) {
 		add_filter( 'sp_image_cache_dir', '__return_false' );
 	}
+	if ( isset( $_SERVER['HTTP_X_SECOND_HOST'] ) ) {
+		add_filter( 'sp_image_cache_dir', static fn () => dirname( WP_CONTENT_DIR ) . '/other-host' );
+	}
 	add_filter( 'sp_image_allowed', static fn ( $allow, $page, $path ) => $allow && '/blog/notes/hello/' === $page && $image === $path && ! isset( $_SERVER['HTTP_X_PRIVATE'] ), 10, 3 );
 	add_filter( 'sp_render_image', static fn ( $png, $spec ) => '<div>Card</div>' === $spec['html'] ? $bytes : null, 10, 2 );
 	if ( isset( $_SERVER['HTTP_X_PROVIDER'] ) ) {
@@ -69,10 +72,19 @@ add_action( 'init', static function (): void {
 			if ( isset( $_SERVER['HTTP_X_RACE'] ) ) {
 				do_action( 'sp_purge_urls', array( $image ) );
 			}
+			if ( isset( $_SERVER['HTTP_X_FAIL'] ) ) {
+				\SpacePress\Wp\Connection::$observer = static function ( $sql ) {
+					$table = 'record' === $_SERVER['HTTP_X_FAIL'] ? 'sp__app_reads' : 'sp__versions';
+					if ( str_contains( $sql, $table ) ) {
+						\SpacePress\Wp\Connection::$observer = null;
+						throw new \SpacePress\Wp\DbError( 'simulated database failure' );
+					}
+				};
+			}
 			if ( isset( $_SERVER['HTTP_X_REVOKE'] ) ) {
 				$_SERVER['HTTP_X_DENIED'] = '1';
 			}
-			\SpacePress\Render\Reads::global( 'theme' );
+			\SpacePress\Render\Reads::global( isset( $_SERVER['HTTP_X_NEW_READS'] ) ? 'replacement' : 'theme' );
 			return array( 'html' => '<div>Card</div>' );
 		},
 		static function () {
@@ -158,7 +170,15 @@ $edit = static function ( $id, $title ) use ( $db ) {
 };
 $edit( $other, 'Unrelated' );
 eq( 'unrelated row does not evict', $fetch( $white ), $first );
+$second = array( 'X-Second-Host: yes' );
+eq( 'a second host renders into a separate private root', $fetch( $black, $second ), $first );
+eq( 'the second host can reuse its own bytes', $fetch( '', $second ), $first );
+// A writer without access to either disk must invalidate both copies, including validators.
+$offline = static fn () => false;
+add_filter( 'sp_image_cache_dir', $offline );
 $edit( $id, 'Changed' );
+remove_filter( 'sp_image_cache_dir', $offline );
+eq( 'a remote edit invalidates the second host before conditional reuse', $fetch( $white, array( ...$second, 'If-None-Match: ' . $etag ) )[1], $white );
 eq( 'a committed source row edit regenerates', $fetch( $white )[1], $white );
 Cache::globalWritten( 'theme' );
 Purges::flush();
@@ -179,8 +199,41 @@ do_action( 'sp_purge_urls', array( '/blog/notes/hello/' ) );
 eq( 'a direct source purge invalidates the image', $fetch( $white )[1], $white );
 eq( 'storage disabled renders directly', $fetch( $black, array( 'X-No-Store: 1' ) ), $first );
 eq( 'a direct render does not overwrite the cache', $fetch( '' )[1], $white );
+eq( 'a purge also stops a direct render without a private disk', $fetch( $black, array( 'X-No-Store: 1', 'X-Race: yes' ) )[0], 503 );
+eq( 'the second server can refill after a purge', $fetch( $white, $second )[1], $white );
+eq( 'a new build can replace the read set on the first server', $fetch( $black, array( 'X-Build: new', 'X-New-Reads: yes' ) )[1], $black );
+eq( 'a server cannot serve a card whose dependencies were replaced', $fetch( '', $second )[0], 503 );
 do_action( 'sp_purge_urls', array( '/*' ) );
 eq( 'a wildcard clears the cache', $fetch( $black )[1], $black );
+$announced = array();
+$listen = static function ( $urls ) use ( &$announced ) {
+	$announced[] = $urls;
+};
+add_action( 'sp_purge_urls', $listen );
+Purges::recorded( static function () {
+	throw new \SpacePress\Wp\DbError( 'read index unavailable after commit' );
+} );
+Purges::flush();
+eq( 'failed dependency lookup announces a whole-host purge', $announced, array( array( '/*' ) ) );
+eq( 'unknown dependencies retire every warm image', $fetch( $white )[1], $white );
+Cache::globalWritten( 'theme' );
+Purges::flush();
+eq( 'the next purge still targets only recorded reads', $announced[1], array( '/blog' . $image ) );
+eq( 'warm the remote root again', $fetch( $black, $second ), $first );
+\SpacePress\Wp\Connection::$observer = static function ( $sql ) {
+	if ( str_starts_with( $sql, 'INSERT INTO' ) && str_contains( $sql, 'sp__versions' ) ) {
+		\SpacePress\Wp\Connection::$observer = null;
+		throw new \SpacePress\Wp\DbError( 'transient failure retiring an image' );
+	}
+};
+do_action( 'sp_purge_urls', array( '/blog' . $image ) );
+eq( 'a failed targeted eviction falls back to invalidating all roots', $fetch( '', $second )[0], 503 );
+eq( 'other host listeners still receive the purge', $announced[2], array( '/blog' . $image ) );
+remove_action( 'sp_purge_urls', $listen );
+eq( 'a failed read-index write can serve a current render', $fetch( $black, array( 'X-Fail: record' ) ), $first );
+eq( 'unrecorded bytes were not published', $fetch( '' )[0], 503 );
+eq( 'a failed read-index write cannot return a superseded render', $fetch( $white, array( 'X-Fail: record', 'X-Race: yes' ) )[0], 503 );
+eq( 'a generation that cannot be validated discards the render', $fetch( $white, array( 'X-Fail: generation' ) )[0], 503 );
 eq( 'build revision selects fresh bytes', $fetch( $white, array( 'X-Build: next' ) )[1], $white );
 eq( 'custom provider uses its own PNG', $fetch( $white, array( 'X-Provider: r1' ) )[1], $white );
 eq( 'custom revision hit', $fetch( '', array( 'X-Provider: r1' ) )[1], $white );
