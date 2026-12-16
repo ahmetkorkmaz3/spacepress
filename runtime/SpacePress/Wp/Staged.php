@@ -387,7 +387,6 @@ final class Staged {
 					array(
 						'promoteAt' => true,
 						'promoteBy' => true,
-						'approved'  => true,
 						'error'     => true,
 					)
 				);
@@ -398,13 +397,19 @@ final class Staged {
 						}
 						self::checked( $db, $spec, $collection, self::patch( $spec, $collection, $state, $live, $viewer ), $live, array_replace( $live, $state['values'] ), $viewer );
 					}
+					$actor = self::actor( $viewer );
 					if ( isset( $meta['proposal'] ) ) {
+						// Older workers only accept a scalar actor. Keep the reviewer and approval
+						// together so a rollback refuses the event and leaves the proposal for review.
 						$meta['reviewing'] = true;
-						$meta['approved']  = self::approval( $collection, $id, $state );
+						$actor             = array(
+							'reviewer' => $actor,
+							'approved' => self::approval( $collection, $id, $state ),
+						);
 					}
 					$meta += array(
 						'promoteAt' => gmdate( 'Y-m-d\TH:i:s.000\Z', $time ),
-						'promoteBy' => self::actor( $viewer ),
+						'promoteBy' => $actor,
 					);
 				}
 				self::write_meta( $rid, $meta );
@@ -631,7 +636,7 @@ final class Staged {
 			}
 			self::run_due( $collection, $post, $meta );
 		};
-		$previous = get_current_user_id();
+		$previous     = get_current_user_id();
 		try {
 			$plugin->connection()->isolatingAfterCommit(
 				static function ( \Throwable $error ) use ( $post ): void {
@@ -651,7 +656,7 @@ final class Staged {
 	}
 
 	private static function run_due( string $collection, \WP_Post $post, array $meta ): void {
-		$by = $meta['promoteBy'] ?? null;
+		$by = isset( $meta['proposal'] ) ? ( $meta['promoteBy']['reviewer'] ?? null ) : ( $meta['promoteBy'] ?? null );
 		try {
 			// The promote runs as exactly who scheduled it. Only the trusted CLI's own schedule
 			// promotes trusted; anything else unrecognised is refused, never promoted as the system.
@@ -689,7 +694,6 @@ final class Staged {
 					array(
 						'promoteAt' => true,
 						'promoteBy' => true,
-						'approved'  => true,
 					)
 				)
 			);
@@ -947,7 +951,7 @@ final class Staged {
 		Rev::require( $collection, (int) $pk, $rev, $takeover, $viewer, staged: true, data: $state['values'] );
 		if ( null === $locked_revision ) {
 			self::require_review( $state, $rev );
-		} elseif ( isset( $state['meta']['proposal'] ) && ( $state['meta']['approved'] ?? null ) !== self::approval( $collection, (int) $pk, $state ) ) {
+		} elseif ( isset( $state['meta']['proposal'] ) && ( $state['meta']['promoteBy']['approved'] ?? null ) !== self::approval( $collection, (int) $pk, $state ) ) {
 			throw new HttpError( 409, 'stale_revision', 'The item changed after review. Review the changes again before publishing.' );
 		}
 
@@ -1171,7 +1175,6 @@ final class Staged {
 				array(
 					'promoteAt' => true,
 					'promoteBy' => true,
-					'approved'  => true,
 					'error'     => true,
 				)
 			)

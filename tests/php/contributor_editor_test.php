@@ -99,6 +99,7 @@ foreach ( array( array( 'post' => array() ), array( 'post' => array( $id, 1 ) ),
 $site->actAs( 'peer' );
 eq( 'another writer cannot read the notes', editor_request( 'GET', 'comments', $query )->get_status(), 403 );
 eq( 'another writer cannot load editor settings', editor_request( 'GET', 'editor/settings', array( 'post' => $id ) )->get_status(), 403 );
+eq( 'another writer cannot load editor assets', editor_request( 'GET', 'editor/assets', array( 'post' => $id ) )->get_status(), 403 );
 $site->actAs( 'writer' );
 [$status, $live] = $site->call( 'POST', '/guides', array( 'title' => 'Published guide', 'status' => 'published' ), 'reviewer' );
 check( 'a reviewer can publish', 201 === $status, $live );
@@ -116,5 +117,6 @@ eq( 'the dashboard list shows the same suggestions', json_decode( $body, true )[
 $site->actAs( 'writer' );
 $writer->remove_cap( 'sp_contribute' );
 eq( 'revocation blocks the next settings request', editor_request( 'GET', 'editor/settings', array( 'post' => $id ) )->get_status(), 403 );
+eq( 'revocation blocks the next assets request', editor_request( 'GET', 'editor/assets', array( 'post' => $id ) )->get_status(), 403 );
 eq( 'revocation blocks the next notes request', editor_request( 'GET', 'comments', $query )->get_status(), 403 );
 finish( 'contributor editor' );

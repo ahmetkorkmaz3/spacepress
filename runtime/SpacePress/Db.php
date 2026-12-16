@@ -3094,11 +3094,12 @@ final class Db {
 
 				return $this->nested(
 					function () use ( $collection, $spec, $pk, $patch, $hidden, $viewer ): array {
-						$guards   = null === $viewer ? array() : $this->write_guards( $collection, 'update', $viewer, $patch );
-						$opts     = array( 'where' => array( $spec['primaryKey'] => $pk ) );
-						$existing = $this->select_decoded( $collection, $opts, '', null, null, $guards, $viewer )[0]
+						$guards = null === $viewer ? array() : $this->write_guards( $collection, 'update', $viewer, $patch );
+						$opts   = array( 'where' => array( $spec['primaryKey'] => $pk ) );
+						// This path bypasses update(). Hold the ownership and draft guards through the restore.
+						$existing = $this->select_decoded( $collection, $opts, '', null, null, $guards, $viewer, forUpdate: true )[0]
 						?? throw HttpError::notFound( "No $collection row $pk" );
-						$written  = Js::atInstant( fn () => $this->update_one( $collection, $spec, $existing, $patch, $viewer, $hidden ) );
+						$written  = Js::atInstant( fn () => $this->update_one( $collection, $spec, $existing, $patch, $viewer, $hidden, lock_rows: true ) );
 
 						return $this->present( array( $written ), $collection, $viewer )[0];
 					}

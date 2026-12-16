@@ -228,7 +228,7 @@ wp --user=writer spacepress run handbook/guides-stage-block \
 
 For operators with Space write access, `sf run handbook/guides-stage-block --space my-space --input @edit.json` takes the same JSON object. The zero-based path counts named blocks, so `[1, 0]` selects the first child of the second block. For a follow-up edit, read `handbook/guides-staged-get` and use its `_rev`.
 
-An editor reviews `handbook/guides-staged-compare` and sends its exact `_rev` with the guide ID to `handbook/guides-staged-promote`. Include `at` to schedule publication. If the guide changes after scheduling, publication stops for a fresh review. On `409 stale_revision`, read and compare again before retrying.
+An editor reviews `handbook/guides-staged-compare` and sends its exact `_rev` with the guide ID to `handbook/guides-staged-promote`. Include `at` to schedule publication. If the guide changes after scheduling, publication stops for a fresh review. A worker from before proposal support also stops publication. After a rollback, reopen the suggestion on a compatible version and review it again before rescheduling. On `409 stale_revision`, read and compare again before retrying.
 
 ## CLI Reference
 

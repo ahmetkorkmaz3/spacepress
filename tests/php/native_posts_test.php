@@ -211,6 +211,9 @@ eq( 'review cannot accept an earlier version', facade( 'POST', "$path/promote", 
 eq( 'the reviewer can identify an active suggestion', $comparison['proposal'] ?? null, true );
 [$s, $scheduled] = facade( 'POST', "$path/promote", array( 'at' => '2099-01-01T00:00:00Z', '_rev' => $comparison['_rev'] ), 'ed' );
 check( 'the editor schedules the reviewed version', 200 === $s && isset( $scheduled['promoteAt'] ), $scheduled );
+// The previous cron handler accepts scalar user IDs, 'system' and 'anonymous' without checking approval.
+$approval = json_decode( get_post_meta( $scheduled['id'], \SpacePress\Wp\Staged::META, true ), true )['promoteBy'];
+check( 'a worker without proposal support cannot act as the reviewer', is_array( $approval ) && $approval['reviewer'] === $wp->userId( 'ed' ), $approval );
 eq( 'the writer cannot change the approved version', facade( 'PATCH', $path, array( 'title' => 'No', '_rev' => $scheduled['_rev'] ), 'writer' )[0], 404 );
 eq( 'editing a scheduled proposal needs an explicit cancellation', facade( 'PATCH', $path, array( 'title' => 'No', '_rev' => $scheduled['_rev'] ), 'ed' )[0], 409 );
 eq( 'scheduling preserves the live guide', get_post( $pid )->post_title, 'Editorial guide' );
