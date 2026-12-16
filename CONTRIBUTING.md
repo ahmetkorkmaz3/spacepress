@@ -237,7 +237,9 @@ the server's access boundaries against the real pinned Gutenberg plugin.
 
 ## Releases
 
-The release workflow publishes `spacepress`, `create-spacepress` and the platform binaries to npm. Download the Astro and Blocks tarballs from [GitHub Releases](https://github.com/spacefast/spacepress/releases).
+Install `spacepress` and `create-spacepress` from npm. Download the Astro and Blocks
+tarballs from the [GitHub release](https://github.com/spacefast/spacepress/releases)
+that matches your CLI version.
 
 | Package | Directory | Version | What |
 |---|---|---|---|
@@ -255,21 +257,30 @@ its browser code imports. A change to its source or lockfile is a change to the 
 manifests must agree (`node scripts/release/version.mjs` checks them). The adapters are
 versioned independently.
 
+Stable tags deploy the website after the npm job verifies publication. Prerelease tags
+and manual retries skip deployment. Before running **Deploy www** manually, check that
+`npm view create-spacepress@<version> version` and `npm view spacepress@<version> version`
+both return the exact version shown in the target revision’s Quick Start.
+
 [`.github/workflows/release.yml`](.github/workflows/release.yml) runs on PRs that touch the
 release tooling, on a manual dispatch, and on a pushed `v<Cargo version>` tag. It builds seven
 native compiler archives (`spacepress-v<version>-<rust target>.tar.gz`, each with a `.sha256`)
-and `spacepress.wasm`, packs all four npm packages and checks each tarball's file list
+and `spacepress.wasm`, packs the CLI, starter and adapters and checks each tarball's file list
 (`scripts/release/pack-check.mjs`: required files present, no tests, fixtures, environment
 files or keys), installs the packed `spacepress` from a local copy of the release assets,
 and runs the packed starter end to end on WordPress. Every archive carries its source
-revision, editor types, `Cargo.lock`, both license texts and every upstream notice.
+revision, editor types, `Cargo.lock`, `LICENSE`, `LICENSING.md` and every upstream notice.
 
-PRs and manual runs keep everything as an Actions artifact. A tag also attaches the archives,
+PRs and manual runs upload Actions artifacts. A tag also attaches the archives,
 checksums, wasm, the trimmed `spacepress-source.zip` (with `SOURCE.json`), `compiler-assets.json`
 (the revision and SHA-256 of each asset), the exact full source archive and the npm tarballs to a
-GitHub release. The workflow never publishes
-to npm: a maintainer publishes the reviewed tarballs from that release, `spacepress` first.
-The [installation guide](docs/installation.md#maintainer-release-steps) has the steps.
+GitHub release. A version tag publishes the CLI packages
+(`@spacepress/cli-*`, `spacepress`, and `create-spacepress`) via npm Trusted Publishing.
+A manual run from `main` with `publish_npm` enabled is only for retrying npm publication
+after the matching GitHub release and runtime archive for that exact source revision are already
+published (the runtime archive includes the revision, so a different revision produces a different
+checksum).
+See [Installation & Setup](www/content/docs/getting-started/installation.md) for installation details.
 
 ## Layout
 
