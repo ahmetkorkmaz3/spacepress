@@ -1027,6 +1027,26 @@ final class Js {
 		return intdiv( strlen( self::units( $s ) ), 2 );
 	}
 
+	/** Map a positive UTF-16 position to bytes, reporting positions inside a surrogate pair. */
+	public static function byte_offset( string $s, int|float $index, bool &$between ): ?int {
+		if ( $index > strlen( $s ) ) {
+			return null;
+		}
+		if ( ! preg_match( '/[\x80-\xff]/', $s ) ) {
+			return (int) $index;
+		}
+		$units = self::units( $s );
+		$end   = 2 * (int) $index;
+		if ( $end > strlen( $units ) ) {
+			return null;
+		}
+		if ( isset( $units[ $end + 1 ] ) && 0xDC === ( ord( $units[ $end + 1 ] ) & 0xFC ) ) {
+			$between = true;
+			$end    -= 2;
+		}
+		return strlen( self::fromUnits( substr( $units, 0, $end ) ) );
+	}
+
 	/** `s.at(i)` and `s[i]`: one code unit, relative indexes allowed. */
 	// phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the method name used by compiled PHP.
 	public static function strAt( string $s, mixed $i = 0 ): string|JsUndefined {
@@ -1278,7 +1298,7 @@ final class Js {
 		$last = 0;
 		foreach ( $matches as $match ) {
 			[$start, $end, $groups, $names] = $match;
-			// An empty match between the two halves of a surrogate pair (see RegExp::insidePair),
+			// An empty match between the two halves of a surrogate pair (see RegExp::inside_pair),
 			// one unit past the character's start: anything inserted there splits the pair. A
 			// template's `` $` `` and `$'` would carry a half too.
 			$between = $match[4] ?? false;
@@ -1315,7 +1335,7 @@ final class Js {
 		$m = count( $groups );
 
 		return preg_replace_callback(
-			'/\$(?:(\$)|(&)|(`)|(\')|(\d\d?)|<([^>]*)>)/',
+			null === $names ? '/\$(?:[$&`\']|(\d\d?))/' : '/\$(?:[$&`\']|(\d\d?)|<([^>]*)>)/',
 			static function ( array $x ) use ( $s, $start, $end, $groups, $names, $m, $between ): string {
 				$tok = $x[0];
 				return match ( true ) {
@@ -1323,8 +1343,8 @@ final class Js {
 					'$&' === $tok => substr( $s, $start, $end - $start ),
 					'$`' === $tok => $between ? self::loneSurrogate() : substr( $s, 0, $start ),
 					"\$'" === $tok => $between ? self::loneSurrogate() : substr( $s, $end ),
-					'<' === $tok[1] => null === $names ? $tok : ( $names[ $x[6] ] ?? '' ),
-					default => self::numberedGroup( $x[5], $groups, $m ),
+					'<' === $tok[1] => $names[ $x[2] ] ?? '',
+					default => self::numberedGroup( $x[1], $groups, $m ),
 				};
 			},
 			$tpl
