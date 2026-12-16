@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace SpacePress\Wp;
 
+use SpacePress\Loader\Loader;
+use SpacePress\Loader\Store;
 use SpacePress\Preview;
 use SpacePress\Render\RoutePlan;
 
@@ -554,12 +556,21 @@ final class NginxStatic {
 	 * into `<mirrorRoot>/a/sp/` so Atomic Nginx serves them directly with 10-year immutable cache.
 	 */
 	public static function publishAssetPool( Plugin $plugin ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+		$loaded = class_exists( Loader::class, false ) ? Loader::loaded() : null;
+		// A host supplying assetUrl owns publication, access checks and withdrawal.
+		if ( ! empty( $loaded['hostAssets'] ) ) {
+			return 0;
+		}
 		if ( ! self::allowsPublicMirror( $plugin ) ) {
 			return 0;
 		}
 		$root = self::mirrorRoot();
 		if ( null === $root ) {
 			return 0;
+		}
+		$inventory = null;
+		if ( null !== $loaded && method_exists( Store::class, 'browser_assets' ) ) {
+			$inventory = Store::browser_assets( $loaded['root'], $loaded['manifest'] );
 		}
 		$a_dir  = $root . '/a';
 		$sp_dir = $a_dir . '/sp';
@@ -573,11 +584,11 @@ final class NginxStatic {
 		);
 		foreach ( $buckets as $bucket => $rel_src ) {
 			$src_dir = $plugin->dir . '/' . $rel_src;
-			if ( ! is_dir( $src_dir ) ) {
+			if ( is_link( $src_dir ) || ! is_dir( $src_dir ) ) {
 				continue;
 			}
 			$dst_dir = $sp_dir . '/' . $bucket;
-			if ( ! is_dir( $dst_dir ) && ! @mkdir( $dst_dir, 0755, true ) && ! is_dir( $dst_dir ) ) {
+			if ( is_link( $dst_dir ) || ( ! is_dir( $dst_dir ) && ! @mkdir( $dst_dir, 0755, true ) && ! is_dir( $dst_dir ) ) ) {
 				continue;
 			}
 			$scanned = @scandir( $src_dir );
@@ -587,8 +598,15 @@ final class NginxStatic {
 				}
 				$from = $src_dir . '/' . $entry;
 				$to   = $dst_dir . '/' . $entry;
-				if ( is_link( $from ) || ! is_file( $from ) || is_file( $to ) ) {
+				if ( is_link( $from ) || ! is_file( $from ) || is_link( $to ) || is_file( $to )
+					|| array_intersect( explode( '.', strtolower( $entry ) ), self::REFUSED_EXTENSIONS ) ) {
 					continue;
+				}
+				if ( null !== $inventory ) {
+					$path = 'app/plugins/spacepress-app-' . $loaded['manifest']['name'] . "/$rel_src/$entry";
+					if ( ! isset( $inventory[ $path ] ) || hash_file( 'sha256', $from ) !== $inventory[ $path ] ) {
+						continue;
+					}
 				}
 				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Prefer hardlink, fall back to copy across mounts.
 				if ( @link( $from, $to ) || @copy( $from, $to ) ) {

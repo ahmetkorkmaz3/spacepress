@@ -39,13 +39,6 @@ function moduleResponse( string $url, bool $managed = false, string $method = 'G
 	return array( curl_getinfo( $c, CURLINFO_RESPONSE_CODE ), $out, $body );
 }
 
-// Mirror the compiled store tree into wp-content/spacepress-assets, as SpacePressPlugin\Trees::mirror does.
-$mirror = static function ( string $store, string $assets, string $appHash ): void {
-	$src = "$store/app/$appHash/plugins";
-	$dst = "$assets/app/$appHash/plugins";
-	wpCopy( $src, $dst );
-};
-
 // Boot and initialize the loose copy normally. Requests with the fixture header mount the
 // immutable compiler output through the real Loader with `url` pointing at wp-content/spacepress-assets.
 $mount    = sprintf(
@@ -68,7 +61,15 @@ $compact = isset($_GET['compact']);
         return str_ends_with($store, '/missing.js') ? null : '/static/' . $short;
     } : null,
 ]);
-if ($compact) {
+if (isset($_GET['publishpool'])) {
+    add_filter('sp_nginx_static_mirror', '__return_true');
+    add_filter('sp_nginx_static_dir', static fn () => WP_CONTENT_DIR . '/test-mirror');
+    add_action('wp_loaded', static function (): void {
+        $count = \SpacePress\Wp\NginxStatic::publishAssetPool(\SpacePress\Wp\Runtime::plugin());
+        echo json_encode([$count, is_dir(WP_CONTENT_DIR . '/test-mirror/a/sp')], JSON_THROW_ON_ERROR);
+        exit;
+    });
+} elseif ($compact) {
     $app = \SpacePress\Loader\Loader::loaded()['manifest']['app'];
     $plugin = $root . '/app/' . $app . '/plugins/spacepress-app-publicmodules/app.php';
     $admin = realpath($runtime) . '/spacepress-admin/build/index.php';
@@ -105,7 +106,18 @@ $site     = wpSite(
 	)
 );
 $manifest = json_decode( (string) file_get_contents( $argv[2] . '/build/' . $argv[4] . '.json' ), true, 16, JSON_THROW_ON_ERROR );
-$mirror( $argv[2], $site->content . '/spacepress-assets', (string) $manifest['app'] );
+require_once $argv[2] . '/runtime/' . $argv[3] . '/spacepress-loader.php';
+require_once dirname( __DIR__, 2 ) . '/runtime/spacepress-plugin/src/Trees.php';
+$mirror = $site->content . '/spacepress-assets';
+\SpacePressPlugin\Trees::mirror_build( $argv[2], $mirror, $manifest );
+if ( is_file( "$mirror/app/{$manifest['app']}/plugins/spacepress-app-publicmodules/sp/app/schema.php" )
+	|| ! is_file( "$mirror/runtime/$argv[3]/spacepress-runtime/sp/Render/client/router.js" ) ) {
+	throw new RuntimeException( 'Only the browser files should have been mirrored' );
+}
+$styles = glob( "$mirror/app/{$manifest['app']}/plugins/spacepress-app-publicmodules/sp/app/assets/*.css" );
+if ( 1 !== count( $styles ) || gzdecode( file_get_contents( "$styles[0].gz" ) ) !== file_get_contents( $styles[0] ) ) {
+	throw new RuntimeException( 'The CSS mirror lost its precompressed representation' );
+}
 // A shared runtime lives outside the store. __FILE__ in its plugins is canonical.
 $tree = $argv[2] . '/runtime/' . $argv[3];
 $shared = dirname( $argv[2] ) . '/shared-runtime';
@@ -129,6 +141,12 @@ if ( $urls !== array(
 	"$base/wp-content/plugins/unrelated/other.js",
 ) ) {
 	throw new RuntimeException( 'Unexpected plugin URLs: ' . json_encode( $urls, JSON_THROW_ON_ERROR ) );
+}
+
+$hostPool = json_decode( moduleResponse( "$base/?compact=1&publishpool=1", true )[2], true, 16, JSON_THROW_ON_ERROR );
+$ownPool  = json_decode( moduleResponse( "$base/?publishpool=1", true )[2], true, 16, JSON_THROW_ON_ERROR );
+if ( array( 0, false ) !== $hostPool || $ownPool[0] < 1 || true !== $ownPool[1] ) {
+	throw new RuntimeException( 'Unexpected asset publication ' . json_encode( array( $hostPool, $ownPool ) ) );
 }
 
 $looseScripts   = metadataScripts( (string) file_get_contents( "$base/" ) );

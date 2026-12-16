@@ -25,6 +25,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod browser_assets;
+pub use browser_assets::{BrowserAsset, BrowserAssets};
+
 pub const FORMAT: &str = "spacepress.build.v1";
 
 /// One build: which runtime tree and which app tree a request mounts.
@@ -131,11 +134,6 @@ pub(crate) fn tree_files(root: &Path) -> std::io::Result<Vec<(String, Vec<u8>)>>
     Ok(out)
 }
 
-fn tree_digest(root: &Path) -> std::io::Result<String> {
-    let files = tree_files(root)?;
-    Ok(digest(files.iter().map(|(p, b)| (p.as_str(), b.as_slice()))))
-}
-
 /// The revision of the resolved PHP runtime tree.
 pub(crate) fn try_runtime_revision() -> std::io::Result<String> {
     let tree = crate::emit::runtime_tree()?;
@@ -232,8 +230,7 @@ fn remove(path: &Path) -> std::io::Result<()> {
     }
 }
 
-fn write_runtime(store: &Store) -> Result<String, Diag> {
-    let tree = crate::emit::runtime_tree().map_err(io("load runtime"))?;
+fn write_runtime(store: &Store, tree: &[(String, Vec<u8>)]) -> Result<String, Diag> {
     let revision = digest(tree.iter().map(|(p, b)| (p.as_str(), b.as_slice())));
     let target = store.root.join("runtime").join(&revision);
     if target.is_dir() {
@@ -305,10 +302,16 @@ fn compile_in(
             return Err(error);
         }
     };
-    let app_hash = tree_digest(&staged).map_err(io("hash app"))?;
+    let runtime = crate::emit::runtime_tree().map_err(io("load runtime"))?;
+    let runtime_revision = write_runtime(&store, &runtime)?;
+    let mut files = tree_files(&staged).map_err(io("read app"))?;
+    let browser = BrowserAssets::new(&compiled.name, &runtime_revision, &files, &runtime);
+    let inventory = serde_json::to_vec(&browser).expect("browser inventory serializes");
+    fs::write(staged.join(BrowserAssets::FILE), &inventory).map_err(io("write browser inventory"))?;
+    files.push((BrowserAssets::FILE.into(), inventory));
+    let app_hash = digest(files.iter().map(|(p, b)| (p.as_str(), b.as_slice())));
     let client = staged.join("client").is_dir().then(|| format!("app/{app_hash}/client"));
     store.publish(&staged, &root.join("app").join(&app_hash))?;
-    let runtime_revision = write_runtime(&store)?;
     let manifest = BuildManifest {
         format: FORMAT.into(),
         name: compiled.name,
@@ -344,6 +347,7 @@ fn compile_in(
                 "_id": build_id,
                 "_jsonBytes": bytes.len(),
                 "manifest": manifest_val,
+                "browserAssetMounts": browser.mounts,
             }))
         );
         let staged_php = store.staging("build-php");

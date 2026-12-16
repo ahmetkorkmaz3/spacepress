@@ -9993,9 +9993,12 @@ fn public_metadata_scripts_carry_a_content_version() {
 export default defineConfig({ name: "publicmodules", admin: false });"#,
     )
     .unwrap();
+    let stylesheet: String = (0..100).map(|i| format!(".item-{i} {{ width: {i}px }}\n")).collect();
+    std::fs::write(project.join("sp/app/site.css"), stylesheet).unwrap();
     std::fs::write(
         project.join("sp/app/page.tsx"),
-        r#"export const metadata = () => ({ scripts: [
+        r#"import "./site.css";
+export const metadata = () => ({ scripts: [
   "/scripts/module%20name.mjs?mode=one&mode=two#ready",
   "https://cdn.example/remote.js?mode=one#ready",
 ] });
