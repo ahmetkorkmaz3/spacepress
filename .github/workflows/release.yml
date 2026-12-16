@@ -1,17 +1,6 @@
 name: Unsigned release artifacts
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/release.yml'
-      - 'scripts/release/**'
-      - 'packages/**/package.json'
-      - 'packages/cli/**'
-      - 'packages/create-spacepress/**'
-      - 'packages/blocks/**'
-      - 'LICENSE'
-      - 'LICENSING.md'
-      - 'licenses/**'
   workflow_dispatch:
     inputs:
       version:
@@ -28,6 +17,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 
 jobs:
   runtime:
@@ -83,6 +76,18 @@ jobs:
         run: node scripts/release/version.mjs "$REQUESTED_VERSION"
       - name: Install compiler toolchain
         run: rustup toolchain install "$(cat rust-toolchain)" --profile minimal --target "${{ matrix.target }}"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release/deps
+            target/release/build
+            target/${{ matrix.target }}/release/deps
+            target/${{ matrix.target }}/release/build
+          key: release-${{ matrix.target }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
+          restore-keys: |
+            release-${{ matrix.target }}-
       - if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - shell: bash
@@ -113,6 +118,18 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - run: rustup toolchain install "$(cat rust-toolchain)" --profile minimal --target wasm32-unknown-unknown
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release/deps
+            target/release/build
+            target/wasm32-unknown-unknown/wasm/deps
+            target/wasm32-unknown-unknown/wasm/build
+          key: release-wasm-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
+          restore-keys: |
+            release-wasm-
       - run: cargo build --locked --lib --no-default-features --profile wasm --target wasm32-unknown-unknown
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

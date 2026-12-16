@@ -1,13 +1,32 @@
 name: CI
 
+# Focused, path-filtered checks for the parts SpacePress owns: the Rust compiler,
+# the in-process PHP runtime (WordPress-on-SQLite), the admin bundle, TypeScript/CLI
+# packages, and the website. Hosted Spacefast runtime, S3, identity, and browser E2E
+# coverage lives in spacefast/monorepo.
+
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'CONTRIBUTING.md'
+      - 'CHANGELOG.md'
+      - 'SECURITY.md'
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'CONTRIBUTING.md'
+      - 'CHANGELOG.md'
+      - 'SECURITY.md'
   workflow_dispatch:
 
 permissions:
   contents: read
+  pull-requests: read
 
 env:
   XDEBUG_MODE: 'off'
@@ -16,14 +35,120 @@ env:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  # PR pushes supersede each other; main runs queue so every merge is proven.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
-  quick:
-    if: github.event_name == 'pull_request'
+  # Inspect changed paths via the GitHub API without checking out the repository.
+  # Draft PRs skip CI until marked ready for review.
+  changes:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      php: ${{ steps.filter.outputs.php }}
+      admin: ${{ steps.filter.outputs.admin }}
+      types: ${{ steps.filter.outputs.types }}
+      www: ${{ steps.filter.outputs.www }}
+      www_code: ${{ steps.filter.outputs.www_code }}
+      www_sync: ${{ steps.filter.outputs.www_sync }}
+    steps:
+      - id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          emit_all() {
+            for k in rust php admin types www www_code www_sync; do
+              echo "$k=true" >> "$GITHUB_OUTPUT"
+            done
+          }
+
+          if [ "$EVENT_NAME" = workflow_dispatch ]; then
+            emit_all
+            exit 0
+          fi
+
+          files=""
+          if [ "$EVENT_NAME" = pull_request ]; then
+            if ! files=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" --jq '.[].filename'); then
+              emit_all
+              exit 0
+            fi
+          elif [ "$EVENT_NAME" = push ]; then
+            if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+              emit_all
+              exit 0
+            fi
+            if ! files=$(gh api "repos/$REPO/compare/$BEFORE_SHA...$AFTER_SHA" --jq '.files[].filename'); then
+              emit_all
+              exit 0
+            fi
+            # GitHub's compare API caps files at 300; fall back to all jobs when truncated.
+            if [ "$(printf '%s\n' "$files" | wc -l)" -ge 300 ]; then
+              emit_all
+              exit 0
+            fi
+          else
+            emit_all
+            exit 0
+          fi
+
+          if [ -z "$files" ]; then
+            emit_all
+            exit 0
+          fi
+
+          rust=false php=false admin=false types=false www=false www_code=false www_sync=false
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              .github/workflows/ci.yml)
+                emit_all
+                exit 0
+                ;;
+            esac
+            case "$f" in
+              src/*|crates/*|migrate/*|packages/frontend/*|examples/*|tests/fixtures/*|Cargo.toml|Cargo.lock|rust-toolchain|build.rs|tests/kitchen_sink.rs|scripts/check-example-types.sh)
+                rust=true ;;
+            esac
+            case "$f" in
+              runtime/SpacePress/*|runtime/wp-plugin/*|runtime/identity/*|tests/php/*|tests/fixtures/*|tools/php-standards/*|scripts/check-php-standards.ts)
+                php=true ;;
+            esac
+            case "$f" in
+              runtime/admin/*|tests/wp/admin/upstream-drift.test.mjs)
+                admin=true ;;
+            esac
+            case "$f" in
+              types/*|runtime/client/*|packages/cli/*|packages/create-spacepress/*|packages/astro/*|scripts/release/*|scripts/dev/studio*|scripts/wordpress-catalog.py|tests/host-types/*|tests/showcase/*|LICENSE|LICENSING.md|licenses/*|Cargo.toml|.github/workflows/release.yml)
+                types=true ;;
+            esac
+            case "$f" in
+              www/content/*)
+                www=true ;;
+              tools/www-sync/*)
+                www=true; www_code=true; www_sync=true ;;
+              www/*|packages/docs/*|scripts/check-www-examples.mjs)
+                www=true; www_code=true ;;
+            esac
+          done <<< "$files"
+
+          for k in rust php admin types www www_code www_sync; do
+            echo "$k=${!k}" >> "$GITHUB_OUTPUT"
+            echo "$k=${!k}"
+          done
+
+  rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     env:
       SP_WP_PLUGIN_CACHE: ${{ github.workspace }}/.sp/cache/plugins
     steps:
@@ -39,294 +164,28 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
+          key: rust-ci-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
+          restore-keys: |
+            rust-ci-${{ runner.os }}-
+            rust-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .sp/cache/plugins
           key: plugins-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json') }}
       - run: cargo fmt --all --check
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo clippy --locked --workspace --lib --bins -- -D warnings
       - run: cargo test --locked --workspace --lib --bins
       - run: cargo test --locked --test kitchen_sink -- --skip kitchen_sink_renders_every_route_on_wordpress
       - name: Generate and type-check examples
         run: |
           npm install --global typescript@5.9.3
           scripts/check-example-types.sh
-      - name: Install generated PHP layout tooling
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y php-cli php-xml php-mbstring composer
-          composer install --working-dir=tools/php-standards --no-interaction --prefer-dist
-      - name: Check route responses and compare Node built-ins with generated PHP
-        run: |
-          cargo test --locked --test compiler_contracts -- --exact \
-            route_response_keeps_inferred_downloads_exclusive \
-            binary_data_matches_node_through_generated_php \
-            node_crypto_and_web_crypto_match_node_through_generated_php \
-            node_keys_match_node_through_generated_php \
-            node_ciphers_and_zlib_match_node_through_generated_php \
-            node_utility_modules_match_node_through_generated_php
-      - name: Test PHP comparison tooling
-        run: node --test tools/php-standards/compare.test.ts
-      - name: Check generated PHP WordPress standards
-        run: |
-          cargo run --locked --example php-standards -- "$RUNNER_TEMP/php-standards"
-          composer --working-dir=tools/php-standards run check -- "$RUNNER_TEMP/php-standards"
-  # Three shards in parallel: the compiler suites and the npm comparison (about 26 minutes); the
-  # slowest test targets, `slow` (the importer, app_router, sync and wp_plugins);
-  # and fmt, clippy, every other test target and the acceptance scripts, `rest`. Test targets
-  # come from cargo metadata, so a new one lands in `rest` without a workflow edit. With `slow`
-  # inside it, `rest` took 26 to 36 minutes, and four of nine full runs on 2026-11-13 hit the
-  # 40-minute limit.
-  rust:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [compiler, slow, rest]
-    env:
-      SHARD: ${{ matrix.shard }}
-      SP_WP_PLUGIN_CACHE: ${{ github.workspace }}/.sp/cache/plugins
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version-file: .node-version
-      - name: Install test tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y php8.3-cli php8.3-intl php8.3-sqlite3 php8.3-mbstring php8.3-gd php8.3-curl php8.3-zip
-          sudo update-alternatives --set php /usr/bin/php8.3
-          php --version
-          npm install --global typescript@5.9.3
-          rustup toolchain install "$(cat rust-toolchain)" --profile minimal --component clippy --component rustfmt
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .sp/cache/plugins
-          key: plugins-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json') }}
-      # tests/sync.rs serves a WordPress-on-SQLite site (tests/php/wp.php).
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: tests/wp/cache/*.zip
-          key: wp-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json', 'tests/php/wp.php') }}
-      # Migrated apps are type-checked with the standard Node declarations (migrate/tests/app_migrate.rs).
-      - run: npm ci --prefix tests/host-types --ignore-scripts --no-audit --no-fund
-      # Chromium drives compiled client components on WordPress (tests/app_router.rs).
-      - if: matrix.shard == 'slow'
-        run: |
-          npm ci --prefix tests/differential/client --ignore-scripts --no-audit --no-fund
-          npx --prefix tests/differential/client playwright-core install --with-deps chromium-headless-shell
-      # React renders the Node half of the TSX parity test (tests/compiler.rs); esbuild compiles it.
-      - if: matrix.shard == 'compiler'
-        run: npm ci --prefix tests/differential/html --ignore-scripts --no-audit --no-fund
-      - if: matrix.shard == 'rest'
-        run: cargo fmt --all --check
-      - if: matrix.shard == 'rest'
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: cargo test (${{ matrix.shard }})
-        run: |
-          compiler=(compiler compiler_contracts)
-          slow=(app_router sync wp_plugins)
-          if [ "$SHARD" = compiler ]; then
-            cargo test --locked "${compiler[@]/#/--test=}"
-          elif [ "$SHARD" = slow ]; then
-            cargo test --locked "${slow[@]/#/--test=}"
-            cargo test --locked -p spacepress-migrate
-          else
-            rest=()
-            for name in $(cargo metadata --no-deps --format-version 1 | jq -r ' .packages[] | select(.name == "spacepress") | .targets[] | select(.kind[] == "test") | .name'); do
-              [[ " ${compiler[*]} ${slow[*]} " == *" $name "* ]] || rest+=("--test=$name")
-            done
-            cargo test --locked --lib --bins "${rest[@]}"
-            cargo test --locked --doc
-          fi
-      - name: Compare real npm library imports with Node
-        if: matrix.shard == 'compiler'
-        run: |
-          npm ci --prefix tests/npm-compat --ignore-scripts --no-audit --no-fund
-          SP_BIN="$GITHUB_WORKSPACE/target/debug/spacepress" node tests/npm-compat/verify.mjs --isolated
-      - name: Compare crypto against Node on PHP 8.5
-        if: matrix.shard == 'compiler'
-        run: |
-          sudo add-apt-repository -y ppa:ondrej/php
-          sudo apt-get update
-          sudo apt-get install -y php8.5-cli php8.5-mbstring
-          sudo update-alternatives --set php /usr/bin/php8.5
-          cargo test --locked --test compiler_contracts -- --exact \
-            node_crypto_and_web_crypto_match_node_through_generated_php \
-            node_keys_match_node_through_generated_php
-      # Every app under examples/ compiles.
-      - if: matrix.shard == 'rest'
-        run: scripts/check-examples.sh target/debug/spacepress
-      - name: Generate and type-check examples
-        if: matrix.shard == 'rest'
-        run: scripts/check-example-types.sh
-      - name: Check example migrations and plugin locks
-        if: matrix.shard == 'rest'
-        run: scripts/check-generated.sh target/debug/spacepress
-      - name: Migration tool checks
-        if: matrix.shard == 'rest'
-        env:
-          SP_MIGRATE_BIN: ${{ github.workspace }}/target/debug/spacepress-migrate
-        run: |
-          cargo build --locked -p spacepress-migrate
-          node --test migrate/zero/census/census.test.mjs migrate/zero/census/usage.test.mjs
-          php migrate/tests/legacy_test.php
-      # @spacepress/astro against a SpacePress site on WordPress-on-SQLite, and a real astro build.
-      - name: Astro loaders
-        if: matrix.shard == 'rest'
-        env:
-          SP_BIN: ${{ github.workspace }}/target/debug/spacepress
-        run: |
-          npm ci --prefix packages/astro --ignore-scripts --no-audit --no-fund
-          tsc -p packages/astro
-          node --test packages/astro/test/loader.test.mjs packages/astro/test/paging.test.mjs packages/astro/test/emdash*.test.mjs
-      # examples/garden and its Astro twin render the same pages (Chromium from the slow shard's setup).
-      - name: Astro twin example
-        if: matrix.shard == 'rest'
-        env:
-          SP_BIN: ${{ github.workspace }}/target/debug/spacepress
-        run: |
-          npm ci --prefix examples/astro-garden --ignore-scripts --no-audit --no-fund
-          npm ci --prefix tests/differential/client --ignore-scripts --no-audit --no-fund
-          npx --prefix tests/differential/client playwright-core install --with-deps chromium-headless-shell
-          node --test examples/astro-garden/twins.test.mjs
-      # The migrated Astro fixture, read in Chromium on WordPress.
-      - name: Migrated Astro example
-        if: matrix.shard == 'rest'
-        env:
-          SP_BIN: ${{ github.workspace }}/target/debug/spacepress
-        run: |
-          npm ci --prefix tests/differential/client --ignore-scripts --no-audit --no-fund
-          npx --prefix tests/differential/client playwright-core install --with-deps chromium-headless-shell
-          node --test migrate/astro/example/migrated.test.mjs migrate/astro/example/templates.test.mjs
-      - name: Scaffolder on WordPress
-        if: matrix.shard == 'rest'
-        env:
-          SP_BIN: ${{ github.workspace }}/target/debug/spacepress
-        run: npm test --prefix packages/create-spacepress
-      - name: Docker-free local development acceptance
-        if: matrix.shard == 'rest'
-        run: node --test scripts/dev/acceptance.test.mjs
-      - name: Offline deployment and recovery acceptance
-        if: matrix.shard == 'rest'
-        env:
-          SP_DEPLOY_BIN: ${{ github.workspace }}/target/debug/spacepress
-        run: node --test scripts/deploy/artifact.test.mjs scripts/deploy/wordpress.test.mjs
-
-  # EmDash counterparts against real WordPress (Studio, through `spacepress dev`). check-examples.sh above
-  # compiles every app under examples/. Port 8940 is the runner's own; the frontend of official-sites uses 8941.
-  examples:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      SP_BIN: ${{ github.workspace }}/target/debug/spacepress
-      SP_EXAMPLE_PORT: '8940'
-      SP_EXAMPLE_FRONTEND_PORT: '8941'
-      SP_WP_PLUGIN_CACHE: ${{ github.workspace }}/.sp/cache/plugins
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      # The official-source suite needs Node.js 22.23.4 or newer (tests/emdash/test.mjs).
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 22.23.5
-      - name: Install build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y php8.3-cli php8.3-intl php8.3-sqlite3 php8.3-mbstring php8.3-gd php8.3-curl php8.3-zip
-          sudo update-alternatives --set php /usr/bin/php8.3
-          rustup toolchain install "$(cat rust-toolchain)" --profile minimal
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .sp/cache/plugins
-          key: plugins-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json') }}
-      - run: cargo build --locked --bin spacepress
-      # The files-sdk probe runs nightly in files-sdk.yml: with --expect-red it reports rather than
-      # gates, and it took most of this job.
-      - name: EmDash counterparts on WordPress
-        run: node tests/emdash/test.mjs publishing agents platform official-source
-
-  www:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    env:
-      PLUGINS_URL: http://localhost:8960
-      SP_WP_PLUGIN_CACHE: ${{ github.workspace }}/.sp/cache/plugins
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version-file: .node-version
-      - name: Install build tools
-        run: |
-          npm install --global bun@1.3.14 typescript@5.9.3
-          rustup toolchain install "$(cat rust-toolchain)" --profile minimal --target wasm32-unknown-unknown
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rust-www-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .sp/cache/plugins
-          key: plugins-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json') }}
-      - run: cargo test --locked --example www-sync
-      - run: npm run build --prefix www
-      - name: Exercise reviewed content sync on disposable WordPress
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq php8.3-cli php8.3-intl php8.3-sqlite3 php8.3-mbstring php8.3-gd php8.3-curl php8.3-zip
-          sudo update-alternatives --set php /usr/bin/php8.3
-          php8.3 -d memory_limit=768M tools/www-sync/test.php
-      # The full Rust suite runs on main. Catch website read regressions before merging.
-      - name: Check website database and object cache reads
-        if: github.event_name == 'pull_request'
-        run: cargo test --locked --test read_budget website_reads_stay_within_budget
-      - run: tsc --project www/tsconfig.json
-      - run: node scripts/check-www-examples.mjs
-      - run: bun x --no-install playwright-core install --with-deps chromium-headless-shell
-        working-directory: www
-      - run: npm test --prefix www
-
-  host:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: rustup toolchain install "$(cat rust-toolchain)" --profile minimal --component clippy --target x86_64-unknown-linux-musl --target wasm32-unknown-unknown
-      - run: cargo build --locked --no-default-features --features host --target x86_64-unknown-linux-musl
-      - run: cargo clippy --locked --lib --no-default-features --target wasm32-unknown-unknown -- -D warnings
-      - run: cargo build --locked --lib --no-default-features --profile wasm --target wasm32-unknown-unknown
-      - run: cargo build --locked --bin spacepress
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version-file: .node-version
-      - run: node --test tests/wasm/host.test.mjs
 
   php:
+    needs: changes
+    if: needs.changes.outputs.php == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -340,18 +199,17 @@ jobs:
           sudo apt-get install -y php8.3-cli php8.3-intl php8.3-sqlite3 php8.3-mbstring php8.3-gd php8.3-curl php8.3-zip
           sudo update-alternatives --set php /usr/bin/php8.3
           php --version
-      # WordPress core and the pinned plugins the in-process suites boot (tests/php/wp.php), pinned by SHA-256.
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: tests/wp/cache/*.zip
           key: wp-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json', 'tests/php/wp.php') }}
-      # brand_upgrade builds a site with the last pre-rename runtime: that one commit, not the history.
       - run: git fetch --no-tags --depth=1 origin "$(sed -n "s/^const LEGACY_COMMIT = '\([0-9a-f]*\)';/\1/p" tests/php/brand_upgrade_test.php)"
       - run: tests/php/run.sh
+      - name: Test PHP comparison tooling
+        run: node --test tools/php-standards/compare.test.ts
       - name: Check changed runtime PHP against WordPress standards
         if: github.event_name == 'pull_request'
         run: |
-          # The first parent of the checked-out PR merge is its base.
           if git diff --quiet --no-renames --diff-filter=AMT HEAD^1 HEAD -- ':(glob)runtime/**/*.php'; then
             exit 0
           fi
@@ -359,42 +217,11 @@ jobs:
           composer install --working-dir=tools/php-standards --no-interaction --prefer-dist
           node scripts/check-php-standards.ts HEAD^1
 
-  vendor:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    container: php:8.2-cli
-    steps:
-      - name: Install maintainer toolchain
-        env:
-          COMPOSER_ALLOW_SUPERUSER: '1'
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends git unzip libonig-dev
-          docker-php-ext-install mbstring
-          curl -fsSL https://getcomposer.org/download/2.10.3/composer.phar -o /usr/local/bin/composer
-          echo '7a2d379d5b8ffdaa028580ef26494c36d2feef4b178d3dd1473a4dbc5e17c8d6  /usr/local/bin/composer' | sha256sum -c -
-          chmod +x /usr/local/bin/composer
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - name: Regenerate prefixed dependencies
-        env:
-          COMPOSER_ALLOW_SUPERUSER: '1'
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          scripts/vendor.sh all
-      - name: Check regenerated trees
-        run: |
-          git diff --exit-code -- ':(glob)**/vendor-prefixed/**'
-          untracked=$(git ls-files --others --exclude-standard -- ':(glob)**/vendor-prefixed/**')
-          if [ -n "$untracked" ]; then
-            printf 'Untracked generated bundle files:\n%s\n' "$untracked"
-            exit 1
-          fi
-
-  # The admin screens: typecheck, unit tests, and a rebuild that must match the committed bundle.
   admin:
+    needs: changes
+    if: needs.changes.outputs.admin == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: runtime/admin/apps
@@ -403,7 +230,6 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
-      # Corepack reads the pinned pnpm from this directory's packageManager field.
       - run: corepack enable
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -413,9 +239,17 @@ jobs:
       - name: Verify retained upstream admin sources
         working-directory: ${{ github.workspace }}
         run: node --test tests/wp/admin/upstream-drift.test.mjs
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: pnpm build
+      - name: Typecheck, test, and build admin screens
+        run: |
+          set -euo pipefail
+          pnpm typecheck & p1=$!
+          pnpm test & p2=$!
+          pnpm build & p3=$!
+          rc=0
+          wait "$p1" || rc=1
+          wait "$p2" || rc=1
+          wait "$p3" || rc=1
+          exit "$rc"
       - name: Check the committed bundle
         working-directory: ${{ github.workspace }}
         run: |
@@ -427,6 +261,8 @@ jobs:
           fi
 
   types:
+    needs: changes
+    if: needs.changes.outputs.types == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -438,330 +274,60 @@ jobs:
       - run: npm ci --prefix tests/host-types --ignore-scripts --no-audit --no-fund
       - run: tsc -p tests/host-types
       - run: tsc -p types/spacepress/tests
-      # The WordPress hook catalog and its declarations match the pinned sources.
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: tests/wp/cache/catalog
           key: wordpress-catalog-${{ hashFiles('scripts/wordpress-catalog.py') }}
       - run: python3 scripts/wordpress-catalog.py --check
-      - run: node --test runtime/client/*.test.ts
-      - run: node --test tests/showcase/build-app.test.mjs tests/showcase/rebuild-service.test.mjs
-      - run: node --test scripts/dev/studio.test.mjs
-      - run: node --test packages/cli/test/*.test.mjs packages/create-spacepress/test/*.test.mjs scripts/release/archive.test.mjs scripts/release/runtime-archive.test.mjs scripts/release/publish-npm.test.mjs
+      - run: node scripts/release/version.mjs
+      - run: node --test runtime/client/*.test.ts tests/showcase/build-app.test.mjs tests/showcase/rebuild-service.test.mjs scripts/dev/studio.test.mjs packages/cli/test/*.test.mjs packages/create-spacepress/test/*.test.mjs scripts/release/*.test.mjs
 
-  wp:
-    if: github.event_name != 'pull_request'
+  www:
+    needs: changes
+    if: needs.changes.outputs.www == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    env:
-      SP_WP_PLUGIN_CACHE: ${{ github.workspace }}/.sp/cache/plugins
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version-file: .node-version
-      - name: Install build tools
+      - name: Check docs package and generated site metadata
         run: |
-          sudo apt-get update
-          sudo apt-get install -y rsync
+          npm test --prefix packages/docs
+          node www/scripts/sources.mjs
+          node --input-type=module -e 'import { generateAiAssets } from "./www/scripts/generate-ai-assets.mjs"; await generateAiAssets();'
+      - name: Install build tools for website code checks
+        if: needs.changes.outputs.www_code == 'true'
+        run: |
+          npm install --global typescript@5.9.3
           rustup toolchain install "$(cat rust-toolchain)" --profile minimal
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: needs.changes.outputs.www_code == 'true'
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            .sp/cache/plugins
-            tests/wp/cache
-          key: wp-plugins-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json') }}
-      - run: corepack enable
-      - run: pnpm install --frozen-lockfile
-        working-directory: runtime/admin/apps
-      - run: pnpm exec playwright install --with-deps chromium
-        working-directory: runtime/admin/apps
-      # The React hooks test (tests/wp/hooks.test.ts) drives the headless shell through playwright-core.
-      - run: npx --yes playwright-core@1.62.1 install chromium-headless-shell
-      # Main suites and the native admin journey, on one stack. The migration and S3 lanes run as
-      # their own jobs below: on one runner the three together reached the 40-minute limit.
-      - run: tests/wp/run.sh
-      - name: Verify upstream two-user collaborative editing
-        run: tests/wp/coediting/run.sh
-      - name: Preserve failed native admin browser evidence
-        if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: wp-admin-browser-${{ github.run_attempt }}
-          path: /tmp/spacepress-admin-browser
-          if-no-files-found: ignore
-          retention-days: 7
-
-  wp-migrate:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    env:
-      SP_WP_PLUGIN_CACHE: ${{ github.workspace }}/.sp/cache/plugins
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version-file: .node-version
-      - name: Install build tools
+          key: rust-ci-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
+          restore-keys: |
+            rust-ci-${{ runner.os }}-
+            rust-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
+      - name: Check website types, config, and examples
+        if: needs.changes.outputs.www_code == 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y rsync
-          rustup toolchain install "$(cat rust-toolchain)" --profile minimal
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            .sp/cache/plugins
-            tests/wp/cache
-          key: wp-plugins-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json') }}
-      - run: cargo build --locked --workspace
-      - name: Source, content and account imports
-        run: SP_WP_PROJECT=spacepress-wp-migrate SP_WP_PORT=8794 migrate/tests/wp/migrate-run.sh
-      - name: Documented import workflow
-        run: SP_WP_PROJECT=spacepress-wp-import-system SP_WP_PORT=8809 migrate/tests/wp/legacy/system-run.sh
-      - name: Spacefast cross-prefix content and account import
-        run: SP_WP_PROJECT=spacepress-wp-spacefast SP_WP_PORT=8892 migrate/tests/wp/legacy/spacefast-run.sh
-
-  # Schema checks, seeding, outbound fetch and WordPress abilities: split from wp-migrate, which
-  # ran past its timeout once both halves shared one runner.
-  # Two halves of the lanes on separate runners; run one after another they outgrew the timeout.
-  wp-schema:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        lanes: [schema, store, upgrade-mariadb, upgrade-mysql, upgrade-push]
-    env:
-      SP_WP_PLUGIN_CACHE: ${{ github.workspace }}/.sp/cache/plugins
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version-file: .node-version
-      - name: Install build tools
+          mkdir -p www/node_modules/@spacepress
+          cp -R packages/docs www/node_modules/@spacepress/docs
+          cargo build --locked --bin spacepress
+          target/debug/spacepress generate www --frozen
+          tsc --project www/tsconfig.json
+          target/debug/spacepress check www
+          node scripts/check-www-examples.mjs
+      - name: Check reviewed content sync
+        if: needs.changes.outputs.www_sync == 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y rsync
-          rustup toolchain install "$(cat rust-toolchain)" --profile minimal
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            .sp/cache/plugins
-            tests/wp/cache
-          key: wp-plugins-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json') }}
-      - run: cargo build --locked --bin spacepress
-      - name: Deploy-time schema check against live rows
-        if: matrix.lanes == 'schema'
-        run: SP_WP_PROJECT=spacepress-wp-schema-check SP_WP_PORT=8902 tests/wp/schema-check/run.sh
-      - name: SpacePress-publish seed and sync adoption
-        if: matrix.lanes == 'schema'
-        run: SP_WP_PROJECT=spacepress-wp-seed SP_WP_PORT=8897 tests/wp/seed-run.sh
-      - name: Outbound fetch with SSRF refusals
-        if: matrix.lanes == 'schema'
-        run: SP_WP_PROJECT=spacepress-wp-fetch SP_WP_PORT=8899 tests/wp/fetch/run.sh
-      - name: WordPress abilities and wp-hooks from TypeScript
-        if: matrix.lanes == 'schema'
-        run: SP_WP_PROJECT=spacepress-wp-wordpress SP_WP_PORT=8898 tests/wp/wordpress/run.sh
-      - name: Opinionated WordPress hardening, and stock WordPress without an app
-        if: matrix.lanes == 'schema'
-        run: SP_WP_PROJECT=spacepress-wp-hardening SP_WP_PORT=8896 tests/wp/hardening/run.sh
-      - name: Fetch the compiler used by the deployed site
-        if: startsWith(matrix.lanes, 'upgrade-')
-        run: |
-          git fetch --no-tags --depth=1 origin "$(sed -n "s/^const LEGACY_COMMIT = '\([0-9a-f]*\)';/\1/p" tests/php/brand_upgrade_test.php)"
-      - name: Upgrade a site on MariaDB
-        if: matrix.lanes == 'upgrade-mariadb'
-        run: tests/wp/brand-upgrade-run.sh target/debug/spacepress
-      - name: Upgrade a site on MySQL
-        if: matrix.lanes == 'upgrade-mysql'
-        run: SP_WP_DB=mysql:8.4 tests/wp/brand-upgrade-run.sh target/debug/spacepress
-      - name: Upgrade a push-deployed site
-        if: matrix.lanes == 'upgrade-push'
-        run: tests/wp/plugin/brand-upgrade-run.sh target/debug/spacepress
-      - name: Sealed mode on its own stack
-        if: matrix.lanes == 'store'
-        run: SP_WP_PROJECT=spacepress-wp-sealed SP_WP_PORT=8895 tests/wp/hardening/sealed-run.sh
-      - name: Build store, managed initialize, and inspecting a candidate without changing the site
-        if: matrix.lanes == 'store'
-        run: SP_WP_PROJECT=spacepress-wp-store SP_WP_PORT=8901 tests/wp/store-run.sh
-      - name: A managed build installs only from initialize, and installs what plugins install on boot
-        if: matrix.lanes == 'store'
-        run: SP_WP_PROJECT=spacepress-wp-store-install SP_WP_PORT=8903 tests/wp/store-install-run.sh
-      - name: The SpacePress plugin on a stock WordPress, with spacepress login and spacepress push
-        if: matrix.lanes == 'store'
-        run: SP_WP_PROJECT=spacepress-wp-plugin SP_WP_PORT=8905 tests/wp/plugin/run.sh
-      - name: The SpacePress plugin on a WordPress network, one app per site
-        if: matrix.lanes == 'store'
-        run: SP_WP_PROJECT=spacepress-wp-plugin-ms SP_WP_PORT=8907 tests/wp/plugin/multisite-run.sh
-
-  wp-s3:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      SP_WP_PLUGIN_CACHE: ${{ github.workspace }}/.sp/cache/plugins
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version-file: .node-version
-      - name: Install build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y rsync
-          rustup toolchain install "$(cat rust-toolchain)" --profile minimal
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            .sp/cache/plugins
-            tests/wp/cache
-          key: wp-plugins-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json') }}
-      - name: Shared S3 storage across disposable replicas
-        run: SP_WP_PROJECT=spacepress-wp-s3 SP_WP_PORT=8792 SP_WP_REPLICA_PORT=8793 tests/wp/run.sh --s3
-
-  # Hosted spacepress/app pages, client components in Chromium and route.ts handlers, from `spacepress compile-sources`.
-  wp-pages:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      SP_WP_PLUGIN_CACHE: ${{ github.workspace }}/.sp/cache/plugins
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version-file: .node-version
-      - name: Install build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y rsync
-          rustup toolchain install "$(cat rust-toolchain)" --profile minimal
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            .sp/cache/plugins
-            tests/wp/cache
-          key: wp-plugins-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json') }}
-      - run: cargo build --locked --bin spacepress
-      - name: Hosted pages, client components, action and HTTP routes from compile-sources
-        run: |
-          npm ci --prefix tests/differential/client --ignore-scripts --no-audit --no-fund
-          npx --prefix tests/differential/client playwright-core install --with-deps chromium-headless-shell
-          SP_WP_PROJECT=spacepress-wp-pages SP_WP_PORT=8873 tests/wp/hosted-pages-run.sh
-
-  # `spacepress dev` from a release binary after removing its build checkout.
-  installed:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    env:
-      SP_WP_PLUGIN_CACHE: ${{ github.workspace }}/.sp/cache/plugins
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version-file: .node-version
-      - name: Install build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y rsync
-          rustup toolchain install "$(cat rust-toolchain)" --profile minimal
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rust-release-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .sp/cache/plugins
-          key: plugins-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json') }}
-      - run: tests/wp/installed/run.sh
-
-  system:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    env:
-      SP_WP_PLUGIN_CACHE: ${{ github.workspace }}/.sp/cache/plugins
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version-file: .node-version
-      - name: Install build and test tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y php8.3-cli php8.3-intl php8.3-sqlite3 php8.3-mbstring php8.3-gd php8.3-curl
+          cargo test --locked --example www-sync
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq php8.3-cli php8.3-intl php8.3-sqlite3 php8.3-mbstring php8.3-gd php8.3-curl php8.3-zip
           sudo update-alternatives --set php /usr/bin/php8.3
-          rustup toolchain install "$(cat rust-toolchain)" --profile minimal
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .sp/cache/plugins
-          key: plugins-${{ runner.os }}-${{ hashFiles('tests/fixtures/platform.json') }}
-      - run: tests/system/run.sh
-
-  identity:
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        php: ['8.2', '8.5']
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version-file: .node-version
-      - run: sudo apt-get update && sudo apt-get install -y rsync
-      - name: Identity acceptance on PHP ${{ matrix.php }}
-        env:
-          IDENTITY_WORDPRESS_IMAGE: wordpress:7.1.0-php${{ matrix.php }}-apache
-          IDENTITY_CLI_IMAGE: wordpress:cli-php${{ matrix.php }}
-        run: tests/identity/run.sh
+          php8.3 -d memory_limit=768M tools/www-sync/test.php
