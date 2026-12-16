@@ -8,8 +8,8 @@
   "content/docs/core/index.md": {
     "uid": "zr_d0b2392cf818d42828f0",
     "before": "sha256:c72f1786343a2fdf10926dc01716b9a13bab17804f7735bb289a2a51edae5457",
-    "after": "sha256:c72f1786343a2fdf10926dc01716b9a13bab17804f7735bb289a2a51edae5457",
-    "source": "sha256:1bc6d2ccee612659bee04eba6b40a38e2ac4823bf1c4646df4891f31982d6283"
+    "after": "sha256:a43c7c0bc615c8d601743f787ed3f7d60067649e16599ccdb7c22319f4868de5",
+    "source": "sha256:23d7229b541102368b61c29dfad1740fe125899e29e799a67890ee1a094925a2"
   },
   "content/docs/core/pages-and-islands.md": {
     "uid": "zr_8ef18da62562fe42af48",
@@ -85,9 +85,9 @@
   },
   "content/docs/operations/admin.md": {
     "uid": "zr_626d1bb925432e521de2",
-    "before": "sha256:00f51cc652d94a17d9d951ee86b0c134bbca528c5435050e3cced971f55bc3fa",
-    "after": "sha256:6b9b6d31d850dfb834e4b9165d0585d632be58e87c61e42ca441c32bfd0edc5f",
-    "source": "sha256:2736c745a8960c141ac1131d9c94d0fa3ffed6a048470ed1636d486e093a63b3"
+    "before": "sha256:6b9b6d31d850dfb834e4b9165d0585d632be58e87c61e42ca441c32bfd0edc5f",
+    "after": "sha256:55edfe4d55316a3170e70d8ecdd46b464e3b5e696f2265e58e2e9f56d4b4d971",
+    "source": "sha256:50c0a9e92429b98f8ac9705ae225d948a5b7c5fe19d2f93bef57a943342eed61"
   },
   "content/docs/operations/cli-and-deploy.md": {
     "uid": "zr_3f4039830d3c09ef98d3",
