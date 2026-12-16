@@ -148,7 +148,8 @@ final class Access {
 
 	public static function contributes( array $rule, Viewer $viewer ): bool {
 		return isset( $rule['contributor'] ) && null !== $viewer->user && ! self::editor( $viewer )
-			&& user_can( (int) $viewer->user['id'], $rule['contributor'] );
+			&& ( user_can( (int) $viewer->user['id'], 'sp_contribute' )
+				|| user_can( (int) $viewer->user['id'], $rule['contributor'] ) );
 	}
 
 	/** On updates these fields may be absent. A full record must still be the writer's own draft. */

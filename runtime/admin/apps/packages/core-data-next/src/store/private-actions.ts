@@ -41,10 +41,11 @@ export function receiveEditorSettings( settings: any, post = 0 ) {
  * @param assets The editor assets object.
  * @return Action object.
  */
-export function receiveEditorAssets( assets: any ) {
+export function receiveEditorAssets( assets: any, post = 0 ) {
 	return {
 		type: 'RECEIVE_EDITOR_ASSETS',
 		assets,
+		post,
 	} as const;
 }
 

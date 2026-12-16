@@ -51,7 +51,7 @@ function editor_request( string $method, string $path, array $params = array() )
 }
 
 $writer = get_userdata( $site->userId( 'writer' ) );
-$writer->add_cap( 'sp_contribute_guides' );
+$writer->add_cap( 'sp_contribute' );
 get_userdata( $site->userId( 'peer' ) )->add_cap( 'sp_contribute_guides' );
 $site->actAs( 'writer' );
 $type = editor_request( 'GET', 'types/sp_guides', array( 'context' => 'edit' ) )->get_data();
@@ -114,7 +114,7 @@ eq( 'the native list identifies pending suggestions', editor_request( 'GET', 'sp
 [$status, , $body] = \SpacePress\Wp\Facade::route( $site->plugin(), 'GET', '/guides', $review, '' );
 eq( 'the dashboard list shows the same suggestions', json_decode( $body, true )['proposalIds'] ?? null, array( $live_id ) );
 $site->actAs( 'writer' );
-$writer->remove_cap( 'sp_contribute_guides' );
+$writer->remove_cap( 'sp_contribute' );
 eq( 'revocation blocks the next settings request', editor_request( 'GET', 'editor/settings', array( 'post' => $id ) )->get_status(), 403 );
 eq( 'revocation blocks the next notes request', editor_request( 'GET', 'comments', $query )->get_status(), 403 );
 finish( 'contributor editor' );

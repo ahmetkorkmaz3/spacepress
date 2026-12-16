@@ -60,7 +60,7 @@ export const getEditorAssets =
 			path: addQueryArgs( '/wp/v2/editor/assets', { post } ),
 		} );
 
-		dispatch.receiveEditorAssets( response );
+		dispatch.receiveEditorAssets( response, post );
 	};
 
 /**

@@ -23,7 +23,7 @@
     }
   },
   "workspaceSha256": "98f617b6679efb966341f491c2a15f4f7bb8d4d89838fdce31fc79b067c0ede4",
-  "lockfileSha256": "ce4e6354af5e5c6b784681d038547f641ca35f1181113d5d5d41ea319c6417e6",
+  "lockfileSha256": "037e76b6c8bb83972b53fa8b5bb2610383f97473554245dc5e8f1a3a03b1df7c",
   "privateApiBoundary": {
     "adr": "docs/decisions/2026-12-03-admin-upstream-decoupling.md",
     "unlockedPackages": [

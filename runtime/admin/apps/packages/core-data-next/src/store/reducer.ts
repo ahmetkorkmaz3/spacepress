@@ -6,7 +6,7 @@ const DEFAULT_STATE: State = {
 	fieldCollections: {},
 	viewConfigs: {},
 	editorSettings: {},
-	editorAssets: null,
+	editorAssets: {},
 };
 
 /**
@@ -40,7 +40,7 @@ export default function reducer(
 		case 'RECEIVE_EDITOR_ASSETS': {
 			return {
 				...state,
-				editorAssets: action.assets,
+				editorAssets: { ...state.editorAssets, [ action.post ]: action.assets },
 			};
 		}
 		case 'RECEIVE_ENTITY_VIEW_CONFIG': {

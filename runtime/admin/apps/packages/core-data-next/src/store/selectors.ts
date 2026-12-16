@@ -34,8 +34,8 @@ export function getEditorSettings( state: State, post = 0 ) {
  * @param state Current state.
  * @return Editor assets object or null if not loaded.
  */
-export function getEditorAssets( state: State, _post?: number ) {
-	return state.editorAssets;
+export function getEditorAssets( state: State, post = 0 ) {
+	return state.editorAssets[ post ] ?? null;
 }
 
 /**
