@@ -182,6 +182,7 @@ jobs:
         run: cargo test --locked --test kitchen_sink -- --skip kitchen_sink_renders_every_route_on_wordpress
       - name: Generate and type-check examples
         run: |
+          cargo build --locked --bin spacepress
           npm install --global typescript@5.9.3
           scripts/check-example-types.sh
 
