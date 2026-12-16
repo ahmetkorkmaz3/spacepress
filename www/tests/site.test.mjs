@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { after, before, test } from "node:test";
 import { chromium } from "playwright-core";
+import { releaseVersion } from "../../scripts/release/version.mjs";
 
 const base = new URL(process.env.SITE_URL).origin;
 let browser;
@@ -142,6 +143,15 @@ test("search, navigation and Markdown cover the same published reference pages",
   await page.getByRole("button", { name: "Search documentation" }).click();
   await page.getByRole("searchbox").fill("Retry a mutation");
   await page.locator('.sp-search-results a[href="/docs/core/actions-jobs-routes/"]').waitFor();
+});
+
+test("Quick Start shows the matching starter command and form handler", async () => {
+  const response = await fetch(base + "/md/quick-start.md");
+  assert.equal(response.status, 200);
+  const quickStart = await response.text();
+  const starter = new URL("../../packages/create-spacepress/template/sp/server.ts", import.meta.url);
+  assert.ok(quickStart.includes(`npm create spacepress@${await releaseVersion()} my-app`));
+  assert.ok(quickStart.includes(readFileSync(starter, "utf8").trim()));
 });
 
 test("the changelog matches its Markdown export and links to published documentation", async (t) => {
