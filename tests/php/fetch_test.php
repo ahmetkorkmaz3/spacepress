@@ -28,6 +28,7 @@ use SpacePress\JsWritableStream;
 use SpacePress\Media;
 use SpacePress\Media\RemoteDownload;
 use SpacePress\Media\VerifiedDownload;
+use SpacePress\Node\Module;
 use SpacePress\Schema;
 use SpacePress\Source;
 use SpacePress\Store;
@@ -192,6 +193,7 @@ eq(
 	'request shape is checked before any network work and rejects with TypeError',
 	array(
 		$type( fn () => Fetch::call( 42 ) ),
+		$type( fn () => Fetch::call( 'https://a.example/', array( 'headers' => null ) ) ),
 		$type( fn () => Fetch::call( 'https://a.example/', array( 'method' => 'CONNECT' ) ) ),
 		$type(
 			fn () => Fetch::call(
@@ -228,6 +230,7 @@ eq(
 	),
 	array(
 		'fetch() needs a URL string or URL',
+		'Headers constructor: expected an object, pairs or Headers',
 		'sp_fetch_method_denied',
 		'Request with GET method cannot have body.',
 		'Headers: invalid header value',
@@ -239,6 +242,10 @@ eq(
 		'fetch() method must be a string',
 	)
 );
+
+// Older builds emitted an empty string for new Response(null, { status: 204 }).
+$legacy = FetchResponse::from( '', new JsObject( array( 'status' => 204 ) ) );
+eq( 'an older compiled bodyless response still routes', $legacy->to_route_array(), array( 'status' => 204, 'headers' => array(), 'body' => '' ) );
 
 // Headers, URLSearchParams and Response, as the WHATWG classes behave (Node prints the same).
 $h = new FetchHeaders( new JsArray( array( new JsArray( array( 'X-A', ' 1 ' ) ), new JsArray( array( 'x-a', '2' ) ) ) ) );
@@ -754,8 +761,15 @@ try {
 				}
 				// In-flight AbortController triggered via timer.
 				$controller = new JsAbortController();
+				$listener   = static function (): void {};
+				$controller->signal->addEventListener( 'abort', $listener );
 				Timers::set(
-					static function () use ( $controller ): void {
+					static function () use ( $controller, $listener ): void {
+						eq(
+							'listener inspection exposes the user callback but keeps in-flight fetch cancellation private',
+							Module::get( 'events' )->call( 'getEventListeners', array( $controller->signal, 'abort' ) )->a,
+							array( $listener )
+						);
 						$controller->abort();
 					},
 					50,

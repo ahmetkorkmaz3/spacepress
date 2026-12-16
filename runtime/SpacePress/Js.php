@@ -209,7 +209,7 @@ final class Js {
 			$sign = '-' === $s[0] ? -1 : 1;
 			$s    = substr( $s, 1 );
 		}
-		$r            = null === $radix ? 0 : self::toInt32( $radix );
+		$r            = null === $radix ? 0 : self::toInt32( self::n( $radix ) );
 		$strip_prefix = true;
 		if ( 0 !== $r ) {
 			if ( $r < 2 || $r > 36 ) {
@@ -315,7 +315,7 @@ final class Js {
 		return $f;
 	}
 
-	private const MAX_EXACT = 9007199254740992.0; // 2^53
+	private const MAX_EXACT = 9007199254740992; // 2^53
 
 	/**
 	 * An integer arithmetic result as a JS number: PHP ints are exact to 2^63, JS numbers are doubles,
@@ -323,7 +323,7 @@ final class Js {
 	 * wraps `+ - * **` and `++`/`--` in this.
 	 */
 	public static function n( int|float $r ): int|float {
-		return is_int( $r ) && ( $r > 9007199254740992 || $r < -9007199254740992 ) ? (float) $r : $r;
+		return is_int( $r ) && ( $r > self::MAX_EXACT || $r < -self::MAX_EXACT ) ? (float) $r : $r;
 	}
 
 	/**
@@ -541,25 +541,17 @@ final class Js {
 
 	/** Math.hypot(...values): ±Infinity dominates NaN per ECMA-262 21.3.2.18. */
 	public static function hypot( int|float ...$values ): int|float {
-		if ( array() === $values ) {
-			return 0;
-		}
 		$max     = 0.0;
 		$has_nan = false;
-		$floats  = array();
 		foreach ( $values as $v ) {
-			$f = (float) self::n( $v );
-			if ( is_infinite( $f ) ) {
+			$abs = abs( (float) $v );
+			if ( is_infinite( $abs ) ) {
 				return INF;
 			}
-			if ( is_nan( $f ) ) {
+			if ( is_nan( $abs ) ) {
 				$has_nan = true;
-			} else {
-				$abs = abs( $f );
-				if ( $abs > $max ) {
-					$max = $abs;
-				}
-				$floats[] = $abs;
+			} elseif ( $abs > $max ) {
+				$max = $abs;
 			}
 		}
 		if ( $has_nan ) {
@@ -568,10 +560,14 @@ final class Js {
 		if ( 0.0 === $max ) {
 			return 0;
 		}
-		$sum = 0.0;
-		foreach ( $floats as $abs ) {
-			$ratio = $abs / $max;
-			$sum  += $ratio * $ratio;
+		$sum          = 0.0;
+		$compensation = 0.0;
+		foreach ( $values as $v ) {
+			$ratio        = $v / $max;
+			$term         = $ratio * $ratio - $compensation;
+			$next         = $sum + $term;
+			$compensation = ( $next - $sum ) - $term;
+			$sum          = $next;
 		}
 		return $max * sqrt( $sum );
 	}
@@ -819,6 +815,7 @@ final class Js {
 			throw new JsError( 'toFixed() digits argument must be between 0 and 100', 'RangeError' );
 		}
 		$digits = (int) $digits;
+		$n      = self::n( $n );
 		if ( is_int( $n ) ) {
 			return $n . ( $digits > 0 ? '.' . str_repeat( '0', $digits ) : '' );
 		}
@@ -1587,12 +1584,14 @@ final class Js {
 			// Ordinary functions own `prototype`, arrows don't; a PHP closure doesn't record which.
 			if ( 'prototype' === $key ) {
 				throw new JsError( 'Function prototype presence is not supported', 'TypeError' ); }
-			return self::prototypeHas( 'Function', $key );
+			return ( isset( self::$function_properties[ $object ] ) && array_key_exists( $key, self::$function_properties[ $object ] ) ) || self::prototypeHas( 'Function', $key );
 		}
 		if ( $object instanceof JsError ) {
-			if ( 'stack' === $key ) {
+			if ( 'stack' === $key || ( 'cause' === $key && JsUndefined::Value !== $object->cause ) ) {
 				return true; }
-			return self::prototypeHas( 'Error', $key );
+			return ( 'code' === $key && null !== $object->node_code )
+				|| ( 'errors' === $key && null !== $object->errors )
+				|| self::prototypeHas( 'Error', $key );
 		}
 		if ( $object instanceof RegExp ) {
 			return 'lastIndex' === $key || self::prototypeHas( 'RegExp', $key ); }
@@ -1638,7 +1637,7 @@ final class Js {
 			}
 			if ( '__proto__' === $key && ! $object->nullPrototype && ! array_key_exists( $key, $object->p ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				return true; }
-			unset( $object->p[ $key ] );
+			unset( $object->p[ $key ], $object->hidden[ $key ] );
 			return true;
 		}
 		if ( $object instanceof JsArray ) {
@@ -2197,7 +2196,7 @@ final class Js {
 	public static function max( int|float ...$n ): int|float {
 		$best = -INF;
 		foreach ( $n as $x ) {
-			if ( is_nan( (float) $x ) ) {
+			if ( $x !== $x ) { // Only NaN differs from itself.
 				return NAN;
 			}
 			if ( $x > $best || ( 0.0 === (float) $x && 0.0 === (float) $best && ! self::isNegZero( $x ) ) ) {
@@ -2205,13 +2204,13 @@ final class Js {
 			}
 		}
 
-		return $best;
+		return $best > self::MAX_EXACT || $best < -self::MAX_EXACT ? (float) $best : $best;
 	}
 
 	public static function min( int|float ...$n ): int|float {
 		$best = INF;
 		foreach ( $n as $x ) {
-			if ( is_nan( (float) $x ) ) {
+			if ( $x !== $x ) { // Only NaN differs from itself.
 				return NAN;
 			}
 			if ( $x < $best || ( 0.0 === (float) $x && 0.0 === (float) $best && self::isNegZero( $x ) ) ) {
@@ -2219,7 +2218,7 @@ final class Js {
 			}
 		}
 
-		return $best;
+		return $best > self::MAX_EXACT || $best < -self::MAX_EXACT ? (float) $best : $best;
 	}
 
 	private static function isNegZero( int|float $x ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
@@ -2291,10 +2290,15 @@ final class Js {
 			}
 			while ( $iter->step() ) {
 				$entry = $iter->value;
-				if ( ! self::is_object_value( $entry ) ) {
-					throw new JsError( 'Iterator value is not an entry object', 'TypeError' ); }
-				$key   = self::dynamicGet( $entry, '0' );
-				$value = self::dynamicGet( $entry, '1' );
+				if ( $entry instanceof JsArray && count( $entry->a ) >= 2 ) {
+					[$key, $value] = $entry->a;
+				} else {
+					if ( ! self::is_object_value( $entry ) ) {
+						throw new JsError( 'Iterator value is not an entry object', 'TypeError' );
+					}
+					$key   = self::dynamicGet( $entry, '0' );
+					$value = self::dynamicGet( $entry, '1' );
+				}
 				if ( ! $out instanceof JsObject ) {
 					$out->set( $key, $value );
 					continue;

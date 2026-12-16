@@ -5,6 +5,7 @@ namespace SpacePress\Node;
 use SpacePress\Js;
 use SpacePress\JsArray;
 use SpacePress\JsArrayBuffer;
+use SpacePress\JsArguments;
 use SpacePress\JsBigInt;
 use SpacePress\JsClass;
 use SpacePress\JsConstructor;
@@ -34,13 +35,21 @@ final class Util {
 			'deprecate'         => self::deprecate( ... ),
 			'types'             => new JsObject(
 				array(
-					'isUint8Array'  => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsTypedArray && 'Uint8Array' === $value->kind,
-					'isArrayBuffer' => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsArrayBuffer,
-					'isDate'        => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsDate,
-					'isRegExp'      => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof RegExp,
-					'isPromise'     => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsPromise,
-					'isKeyObject'   => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof KeyObject,
-					'isCryptoKey'   => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof CryptoKey,
+					'isTypedArray'      => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsTypedArray,
+					'isArrayBufferView' => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsTypedArray || $value instanceof JsDataView,
+					'isDataView'        => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsDataView,
+					'isUint8Array'      => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsTypedArray && 'Uint8Array' === $value->kind,
+					'isUint16Array'     => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsTypedArray && 'Uint16Array' === $value->kind,
+					'isArrayBuffer'     => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsArrayBuffer,
+					'isDate'            => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsDate,
+					'isRegExp'          => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof RegExp,
+					'isPromise'         => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsPromise,
+					'isMap'             => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsMap,
+					'isSet'             => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsSet,
+					'isNativeError'     => static fn ( mixed $value = JsUndefined::Value ): bool => Js::isError( $value ),
+					'isArgumentsObject' => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof JsArguments,
+					'isKeyObject'       => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof KeyObject,
+					'isCryptoKey'       => static fn ( mixed $value = JsUndefined::Value ): bool => $value instanceof CryptoKey,
 				)
 			),
 			'isDeepStrictEqual' => self::deep_equal( ... ),

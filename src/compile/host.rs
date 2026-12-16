@@ -537,10 +537,17 @@ impl Compiler<'_, '_> {
                 return self.response_new(args, span).map(Some);
             }
             "FormData" => {
-                if !args.is_empty() {
+                if args.is_empty() || matches!(args, [ArrEl::Item(e)] if matches!(e.kind, ExprKind::Undefined)) {
+                    return Ok(Some(Out::atom("(new \\SpacePress\\JsFormData())", Ty::Dynamic)));
+                }
+                if !self.javascript_module(self.fx.as_ref().expect("fn").module) {
                     return err(span, "`new FormData()` takes no arguments");
                 }
-                return Ok(Some(Out::atom("(new \\SpacePress\\JsFormData())", Ty::Dynamic)));
+                let argv = self.javascript_args(args)?;
+                return Ok(Some(Out::atom(
+                    format!("\\SpacePress\\Js::dynamicConstruct('FormData', {argv})"),
+                    Ty::Dynamic,
+                )));
             }
             "Buffer" => {
                 return err_help(
@@ -555,7 +562,7 @@ impl Compiler<'_, '_> {
             return err(span, format!("`new {g}` takes at most one argument"));
         }
         let init = match args.first() {
-            None => "null".to_string(),
+            None => String::new(),
             Some(_) => {
                 let e = self.arg(args, 0, span, "an init")?;
                 let v = self.expr(e)?;
@@ -566,6 +573,12 @@ impl Compiler<'_, '_> {
                         format!("`new {g}` can't take {}", v.ty.describe()),
                         "pass an object of strings, an array of [name, value] string pairs, or another instance",
                     );
+                }
+                if v.ty == Ty::Dynamic {
+                    return Ok(Some(Out::atom(
+                        format!("\\SpacePress\\{class}::construct({})", v.php),
+                        Ty::Host(ty),
+                    )));
                 }
                 v.php
             }
@@ -597,7 +610,10 @@ impl Compiler<'_, '_> {
         let data = self.finish_value(data, data_expr.span)?;
         let init_php = self.response_init(args.get(1), span)?;
         Ok(Out::atom(
-            format!("\\SpacePress\\FetchResponse::from_json({}, {init_php})", data.php),
+            format!(
+                "\\SpacePress\\FetchResponse::from({}, {init_php}, 'application/json')",
+                data.php
+            ),
             Ty::Host(HostTy::Response),
         ))
     }
@@ -612,7 +628,13 @@ impl Compiler<'_, '_> {
             );
         }
         let body_php = match args.first() {
-            None => "''".to_string(),
+            None => {
+                return Ok(Out::atom(
+                    "(new \\SpacePress\\FetchResponse(200, '', '', false, new \\SpacePress\\FetchHeaders()))"
+                        .to_string(),
+                    Ty::Host(HostTy::Response),
+                ));
+            }
             Some(_) => {
                 let e = self.arg(args, 0, span, "body")?;
                 let v = self.expr(e)?;
@@ -627,12 +649,12 @@ impl Compiler<'_, '_> {
                         "pass a string (or use `Response.json(data, init?)` for JSON)",
                     );
                 }
-                format!("({} ?? '')", v.wrapped())
+                v.php
             }
         };
         let init_php = self.response_init(args.get(1), span)?;
         Ok(Out::atom(
-            format!("\\SpacePress\\FetchResponse::from({body_php}, {init_php})"),
+            format!("\\SpacePress\\FetchResponse::from({body_php}, {init_php}, 'text/plain;charset=UTF-8')"),
             Ty::Host(HostTy::Response),
         ))
     }
@@ -646,6 +668,9 @@ impl Compiler<'_, '_> {
         };
         let v = self.expr(e)?;
         let v = self.finish_value(v, e.span)?;
+        if v.ty == Ty::Dynamic {
+            return Ok(v.php);
+        }
         let want = Ty::Obj(
             [
                 ("status".to_string(), (Ty::Num, true)),
@@ -922,11 +947,11 @@ impl Compiler<'_, '_> {
                 call(&argv, Ty::Null)
             }
             (HostTy::Headers, "forEach") => {
-                if args.len() != 1 {
-                    return err(span, "forEach() takes a callback");
+                if !(1..=2).contains(&args.len()) {
+                    return err(span, "forEach() takes a callback and an optional receiver");
                 }
                 let e = self.arg(args, 0, span, "a callback")?;
-                let f = self.callback(e, &[Ty::Str, Ty::Str, Ty::Host(HostTy::Headers)])?;
+                let f = self.callback_with_receiver(e, &[Ty::Str, Ty::Str, Ty::Host(HostTy::Headers)], args.get(1))?;
                 call(&[f.php], Ty::Null)
             }
             (HostTy::Headers, "entries" | "keys" | "values" | "getSetCookie") => err_help(
