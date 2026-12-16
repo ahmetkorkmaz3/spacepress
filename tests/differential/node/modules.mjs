@@ -1,12 +1,12 @@
-import path, { posix, sep, delimiter } from "node:path";
-import querystring, { decode, encode, escape, parse, stringify, unescape } from "node:querystring";
+import path, { _makeLong, posix, sep, delimiter } from "node:path";
+import querystring, { decode, encode, escape, parse, stringify, unescape, unescapeBuffer } from "node:querystring";
 import { StringDecoder } from "node:string_decoder";
 import util, { callbackify, deprecate, format, inherits, inspect, isDeepStrictEqual, promisify, TextDecoder, TextEncoder, types } from "node:util";
 import EventEmitter, { EventEmitter as NamedEmitter, errorMonitor, getEventListeners, getMaxListeners, listenerCount, once, setMaxListeners } from "node:events";
 import { createSecretKey, webcrypto } from "node:crypto";
 import { eventClassIdentity } from "./events.cjs";
 
-const pathConstants = [path.sep, path.delimiter, sep, delimiter, path.posix === posix];
+const pathConstants = [path.sep, path.delimiter, sep, delimiter, path.posix === posix, _makeLong === path.toNamespacedPath];
 
 const caught = (run) => {
   try {
@@ -58,6 +58,7 @@ export function nodePath() {
     path.format({ root: "/", dir: "/home/user/dir", base: "file.txt" }),
     path.format({ root: "/", name: "file", ext: "txt" }), path.format({ root: "/", name: "file", ext: ".txt" }),
     path.toNamespacedPath("/home/user"), path.toNamespacedPath(0),
+    _makeLong === path.toNamespacedPath, path._makeLong("/legacy"), path._makeLong(0),
     path.format(new Date(0)), caught(() => path.format([])),
     caught(() => path.join("a", 1)), caught(() => path.basename("a", null)),
     caught(() => path.resolve(1, "/a")), caught(() => path.parse(null)),
@@ -118,8 +119,36 @@ export function nodeQueryStringCustomEncode() {
   return [result, calls, live];
 }
 
+export function nodeQueryStringSeparatorCoercion() {
+  const emptyTrace = [];
+  const separator = { toString() { emptyTrace.push("sep"); return "&"; } };
+  const unusedAssignment = { toString() { emptyTrace.push("eq"); return "="; } };
+  const assignmentTrace = [];
+  let assignmentIndex = 0;
+  const assignment = { toString() { assignmentTrace.push(`eq${assignmentIndex}`); return `=${++assignmentIndex}`; } };
+  const ordered = { calls: 0, valueOf() { this.calls++; return "="; } };
+  const pairTrace = [];
+  let pairIndex = 0;
+  let pairAssignmentIndex = 0;
+  const pairSeparator = { toString() { pairTrace.push(`sep${pairIndex}`); return `&${++pairIndex}`; } };
+  const pairAssignment = { toString() { pairTrace.push(`eq${pairAssignmentIndex}`); return `=${++pairAssignmentIndex}`; } };
+  return [
+    stringify({}, separator, unusedAssignment), emptyTrace,
+    stringify({ a: "x", b: "y" }, "&", ordered, { encodeURIComponent: s => `${ordered.calls}:${s}` }),
+    stringify({ a: 1, b: 2, c: 3 }, "&", assignment), assignmentTrace,
+    stringify({ a: 1, b: 2, c: 3 }, pairSeparator, pairAssignment), pairTrace,
+  ];
+}
+
 export function nodeQueryStringUnescapeFallback() {
-  return ["+%zz", "a+%FF", "%2B+%zz", "+%20", "é+%zz", "ĥ41+%zz"].map(value => unescape(value, true));
+  return [
+    ["%A+%zz%2b+😀ĥ41", "hello+world", "%FF", "%4%41"].map(value => unescapeBuffer(value, true).toString("hex")),
+    [{ length: 0 }, { length: 2 }, [1, 2]].map(value => unescapeBuffer(value).toString("hex")),
+    caught(() => unescapeBuffer({ length: -1 })),
+    caught(() => unescapeBuffer()), caught(() => unescapeBuffer(12)),
+    [unescapeBuffer("a+%FF", true).toString("hex"), unescapeBuffer("a+%FF", false).toString("hex")],
+    ["+%zz", "a+%FF", "%2B+%zz", "+%20", "é+%zz", "ĥ41+%zz"].map(value => unescape(value, true)),
+  ];
 }
 
 export function nodeQueryString() {

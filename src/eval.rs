@@ -5616,6 +5616,7 @@ fn node_export(module: crate::builtins::BuiltinModule, name: &str, span: Span) -
     }
     if module == crate::builtins::BuiltinModule::Path {
         match f {
+            "_makeLong" => return Ok(Value::Builtin(Builtin::NodeModule(module, Some("toNamespacedPath")))),
             "sep" => return Ok(Value::str("/")),
             "delimiter" => return Ok(Value::str(":")),
             "posix" => return Ok(Value::Builtin(Builtin::NodeModule(module, None))),
