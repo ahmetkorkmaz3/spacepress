@@ -400,20 +400,25 @@ describe("@spacepress/admin-ui client & transports", () => {
       }),
     };
     const rows = [
-      { id: 1, author: 42, status: "draft" },
+      { id: 1, author: 42, status: "draft", _rev: "first" },
       { id: 2, author: 42, status: "pending" },
       { id: 3, author: 43, status: "draft" },
       { id: 4, author: 42, status: "published" },
       { id: 5, author: 42, status: "scheduled" },
     ];
-    const { transport, calls } = mockTransport(({ path }) => {
+    const { transport, calls } = mockTransport(({ path, method, body }) => {
       if (path === "/spacepress/v1/me") {
         const data = { id: 42, role: "subscriber", contributions: { guides: 42, other: "42" } };
         return { status: 200, headers: {}, body: { data } };
       }
+      if (method === "PATCH") {
+        expect(path).toBe("/spacepress/v1/guides/1");
+        expect(body).toEqual({ status: "pending", _rev: "first" });
+        return { status: 200, headers: {}, body: { data: { ...rows[0], status: "pending", _rev: "second" } } };
+      }
       const url = new URL(path, "https://example.test");
       const data = rows.find((row) => url.pathname.endsWith("/" + row.id)) ?? rows.slice(0, 2);
-      return { status: 200, headers: {}, body: native ? data : { data } };
+      return { status: 200, headers: {}, body: path.startsWith("/wp/") ? data : { data } };
     });
     const client = new SpacepressAdminClient({
       transport,
@@ -450,6 +455,8 @@ describe("@spacepress/admin-ui client & transports", () => {
     expect(client.usesNativeEditor({ ...guides, columns: {
       ...guides.columns, body: { ...guides.columns.body, write: "editor" },
     } }, null, true)).toBe(false);
+    const saved = await client.save(guides, { status: "pending", _rev: records[0].row._rev }, "1");
+    expect(saved).toMatchObject({ status: "pending", _rev: "second" });
     client.setRole("editor");
     expect(client.canCreate(guides)).toBe(true);
     expect((await client.read(guides, "4")).editable).toBe(true);

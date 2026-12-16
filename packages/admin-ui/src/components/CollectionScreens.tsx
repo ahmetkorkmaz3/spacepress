@@ -437,12 +437,12 @@ function ReviewContent({ collection: c, id, onBack, backHref, onReviewed }: Prop
     setDeclining(false);
     setAttempt((n) => n + 1);
   };
-  const decide = async (publish: boolean) => {
+  const decide = async (accept: boolean) => {
     if (busy || result || review.kind !== "ready") return;
     setBusy(true);
     try {
-      await client.decideProposal(c, id, review.value.revision, publish);
-      setResult(publish ? "Changes published." : "Suggestion declined.");
+      await client.decideProposal(c, id, review.value.revision, accept);
+      setResult(accept ? "Changes accepted." : "Suggestion declined.");
       onReviewed?.();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not save your decision.");
@@ -462,13 +462,15 @@ function ReviewContent({ collection: c, id, onBack, backHref, onReviewed }: Prop
           </>
         ) : (
           <>
-            {review.value.author && <p className="sp-ui-subtitle">Suggested by <bdi>{review.value.author}</bdi></p>}
-            {!review.value.changes.length && <p>No changes from the published version.</p>}
+            {review.value.author && <p className="sp-ui-subtitle">Last edited by <bdi>{review.value.author}</bdi></p>}
+            <p>{review.value.changes.length
+              ? "If the post is published, accepted changes go live immediately."
+              : "No changes from the current version."}</p>
             {review.value.changes.map(({ label, live, staged }, index) => (
               <section key={index}>
                 <h2>{label}</h2>
                 <div className="sp-ui-review-columns">
-                  <div><strong>Published</strong><pre>{display(live)}</pre></div>
+                  <div><strong>Current</strong><pre>{display(live)}</pre></div>
                   <div><strong>Suggested</strong><pre>{display(staged)}</pre></div>
                 </div>
               </section>
@@ -477,14 +479,14 @@ function ReviewContent({ collection: c, id, onBack, backHref, onReviewed }: Prop
               <div><p role="alert">{error}</p><Button {...buttonProps("secondary")} onClick={reload}>Reload changes</Button></div>
             ) : declining ? (
               <div className="sp-ui-header-actions">
-                <span>Decline this suggestion? The published version will stay as it is.</span>
+                <span>Decline this suggestion? The post will stay as it is.</span>
                 <Button {...buttonProps("secondary")} disabled={busy} onClick={() => setDeclining(false)}>Cancel</Button>
                 <Button {...buttonProps("danger")} disabled={busy} onClick={() => void decide(false)}>Confirm decline</Button>
               </div>
             ) : (
               <div className="sp-ui-header-actions">
                 <Button {...buttonProps("primary")} disabled={busy || !review.value.changes.length}
-                  onClick={() => void decide(true)}>Publish changes</Button>
+                  onClick={() => void decide(true)}>Accept changes</Button>
                 <Button {...buttonProps("secondary")} disabled={busy} onClick={() => setDeclining(true)}>Decline</Button>
               </div>
             )}

@@ -9,16 +9,6 @@ use SpacePress\Access;
 /** Gutenberg on a writer's own submission, without granting WordPress's blog-wide edit_posts. */
 final class ContributorEditor {
 
-	public static function register( Plugin $plugin ): void {
-		foreach ( $plugin->schema->collections() as $spec ) {
-			if ( isset( $spec['content'], $spec['access']['update']['contributor'] ) ) {
-				add_filter( 'rest_endpoints', array( self::class, 'endpoints' ) );
-				add_filter( 'rest_prepare_comment', array( self::class, 'note' ), 10, 2 );
-				return;
-			}
-		}
-	}
-
 	public static function allowed( \WP_Post $post ): bool {
 		$collection = CoreAccess::collection( $post->post_type );
 		if ( null === $collection || ! post_type_supports( $post->post_type, 'editor' ) ) {

@@ -114,6 +114,11 @@ eq( 'ordinary lists omit review data', editor_request( 'GET', 'sp_guides' )->get
 eq( 'the native list identifies pending suggestions', editor_request( 'GET', 'sp_guides', $review )->get_headers()['X-SpacePress-Proposals'] ?? null, (string) $live_id );
 [$status, , $body] = \SpacePress\Wp\Facade::route( $site->plugin(), 'GET', '/guides', $review, '' );
 eq( 'the dashboard list shows the same suggestions', json_decode( $body, true )['proposalIds'] ?? null, array( $live_id ) );
+eq( 'the reviewer can move the post back to drafts', editor_request( 'POST', "sp_guides/$live_id", array( 'status' => 'draft' ) )->get_status(), 200 );
+$reviewer = \SpacePress\Wp\CoreAccess::viewer();
+$changes = \SpacePress\Wp\Staged::compare( 'guides', $live_id, $reviewer );
+\SpacePress\Wp\Staged::promote( 'guides', $live_id, $reviewer, $changes['_rev'] );
+eq( 'accepting a suggestion preserves draft status', array( get_post( $live_id )->post_title, get_post_status( $live_id ) ), array( 'A correction', 'draft' ) );
 $site->actAs( 'writer' );
 $writer->remove_cap( 'sp_contribute' );
 eq( 'revocation blocks the next settings request', editor_request( 'GET', 'editor/settings', array( 'post' => $id ) )->get_status(), 403 );

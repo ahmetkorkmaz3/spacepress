@@ -478,18 +478,17 @@ final class Db {
 		return null;
 	}
 
-	/**
-	 * Whether $viewer reads only the published rows of a kind with drafts under a shorthand read rule.
-	 * WordPress's own posts: who reads a draft is core's answer, applied by the store's guards.
-	 */
-	private function drafts_hidden( array $spec, array $rule, Viewer $viewer ): bool {
-		return ( $spec['drafts'] ?? false ) && Access::isShorthand( $rule ) && ! ( $spec['native'] ?? false )
-			&& ( null === $viewer->user || Schema::roleRank( $viewer->user['role'] ) < Schema::roleRank( 'editor' ) );
-	}
-
-	/** Use core's status rather than the public draft projection, which also includes private posts. */
-	private function visible_drafts( array $spec, Viewer $viewer ): array|SqlPredicate {
-		if ( Access::contributes( $spec['access']['update'] ?? array(), $viewer ) ) {
+	/** Core owns native post visibility. Check stored statuses before projecting private posts as drafts. */
+	private function draft_guard( array $spec, array $rule, Viewer $viewer, string $deleted = 'exclude' ): array|SqlPredicate|null {
+		if ( ! ( $spec['drafts'] ?? false ) || ( $spec['native'] ?? false ) || ! Access::isShorthand( $rule ) || Access::editor( $viewer ) ) {
+			return null;
+		}
+		if ( 'exclude' !== $deleted ) {
+			return 'include' === $deleted && ( $spec['softDelete'] ?? false )
+				? array( 'OR' => array( array( 'status' => 'published' ), array( 'deletedAt' => array( 'isNotNull' => true ) ) ) )
+				: null;
+		}
+		if ( isset( $spec['access']['update']['contributor'] ) && Access::contributes( $spec['access']['update'], $viewer ) ) {
 			return new SqlPredicate(
 				"({a}.post_status = 'publish' OR ({a}.post_author = ? AND {a}.post_status IN ('draft', 'pending', 'auto-draft')))",
 				array( $viewer->user['id'] )
@@ -883,8 +882,9 @@ final class Db {
 				throw Access::deny( $viewer->user, "read $collection" );
 			}
 			$rule_guards = is_array( $r ) ? array( $r ) : array();
-			if ( $this->drafts_hidden( $spec, $rule, $viewer ) ) {
-				$rule_guards[] = $this->visible_drafts( $spec, $viewer );
+			$draft       = $this->draft_guard( $spec, $rule, $viewer );
+			if ( null !== $draft ) {
+				$rule_guards[] = $draft;
 			}
 			$guards = array( ...$rule_guards, ...$this->store->readGuards( $collection, $viewer, array() !== $rule_guards ) );
 		} else {
@@ -996,12 +996,9 @@ final class Db {
 			throw Access::deny( $viewer->user, "read $collection" );
 		}
 		$guards = is_array( $r ) ? array( $r ) : array();
-		if ( $this->drafts_hidden( $spec, $rule, $viewer ) ) {
-			if ( 'exclude' === $deleted ) {
-				$guards[] = $this->visible_drafts( $spec, $viewer );
-			} elseif ( 'include' === $deleted && ( $spec['softDelete'] ?? false ) ) {
-				$guards[] = array( 'OR' => array( array( 'status' => 'published' ), array( 'deletedAt' => array( 'isNotNull' => true ) ) ) );
-			}
+		$draft  = $this->draft_guard( $spec, $rule, $viewer, $deleted );
+		if ( null !== $draft ) {
+			$guards[] = $draft;
 		}
 
 		// If the app already restricts the scope, the keys must go through SQL anyway.
@@ -1484,9 +1481,9 @@ final class Db {
 	}
 
 	/** Recheck the final values after app hooks and normalization. */
-	private function check_contribution( array $spec, array $row, ?Viewer $viewer ): void {
+	private function check_contribution( array $spec, array $row, ?Viewer $viewer, array $existing = array() ): void {
 		if ( null !== $viewer && isset( $spec['access']['update']['contributor'] ) && ! Access::editor( $viewer )
-			&& ( ! Access::contributes( $spec['access']['update'], $viewer ) || ! Access::own_draft( $row, $viewer, true ) ) ) {
+			&& ( ! Access::contributes( $spec['access']['update'], $viewer ) || ! Access::own_draft( $row + $existing, $viewer, true ) ) ) {
 			throw Access::deny( $viewer->user, 'save this draft' );
 		}
 	}
@@ -1613,7 +1610,7 @@ final class Db {
 			}
 			$norm[ $name ] = Schema::normalize( $columns[ $name ], $value, $name, HttpError::seg( $name ) );
 		}
-		$this->check_contribution( $spec, $norm + $existing, $viewer );
+		$this->check_contribution( $spec, $norm, $viewer, $existing );
 		$slug_col   = $spec['slug'] ?? null;
 		$pk_value   = $this->pk_value( $spec, $previous );
 		$publishing = ( $spec['drafts'] ?? false )

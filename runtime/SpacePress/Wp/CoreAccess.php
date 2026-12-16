@@ -230,8 +230,8 @@ final class CoreAccess {
 		if ( null === $viewer || ( 'read_post' !== $cap && null === $viewer->user ) ) {
 			return false;
 		}
-		if ( isset( self::schema()->collection( $collection )['access']['update']['contributor'] ) && ! Access::editor( $viewer )
-			&& in_array( $cap, array( 'publish_post', 'delete_post' ), true ) ) {
+		if ( in_array( $cap, array( 'publish_post', 'delete_post' ), true )
+			&& isset( self::schema()->collection( $collection )['access']['update']['contributor'] ) && ! Access::editor( $viewer ) ) {
 			return false;
 		}
 		if ( 'auto-draft' === $post->post_status ) {

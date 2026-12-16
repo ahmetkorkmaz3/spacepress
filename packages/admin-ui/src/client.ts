@@ -330,8 +330,8 @@ export class SpacepressAdminClient {
     return result;
   }
 
-  private recordPath(c: Collection, suffix: string): string {
-    const path = this.targetPath(c.name, suffix);
+  private facadeRecordPath(c: Collection, id?: string): string {
+    const path = this.facadePath(c, id);
     return this.publicUrl && c.kindType === "post" && !this.nativeConfig(c.name)
       ? `${path}?viewPath=1`
       : path;
@@ -536,7 +536,6 @@ export class SpacepressAdminClient {
   }
 
   async read(c: Collection, id: string, signal?: AbortSignal): Promise<{ row: Row; editable: boolean }> {
-    const one = `/${encodeURIComponent(id)}`;
     const author = this.contributorId(c);
     let editable = allowed(c.access.update, this.currentRole) || author !== undefined;
     const record = (row: Row) => ({
@@ -546,11 +545,10 @@ export class SpacepressAdminClient {
     const nativeTransport = this.nativeConfig(c.name);
     if (!nativeTransport || author !== undefined) {
       // The facade includes stored block markup and the live revision needed for a proposal.
-      const path = nativeTransport ? this.proposalBase(c, id) : this.recordPath(c, one);
-      const payload = await this.requestJson({ path, signal });
+      const payload = await this.requestJson({ path: this.facadeRecordPath(c, id), signal });
       return record(this.fromFacadeRecord(c, payload));
     }
-    const basePath = `${nativeTransport.path}${one}`;
+    const basePath = `${nativeTransport.path}/${encodeURIComponent(id)}`;
     let value: unknown;
     try {
       value = await this.requestJson({
@@ -566,8 +564,9 @@ export class SpacepressAdminClient {
     return record(this.fromNative(c, value));
   }
 
-  private proposalBase(c: Collection, id: string): string {
-    return `${this.apiPrefix}/${encodeURIComponent(c.name)}/${encodeURIComponent(id)}`;
+  private facadePath(c: Collection, id?: string): string {
+    const base = `${this.apiPrefix}/${encodeURIComponent(c.name)}`;
+    return id ? `${base}/${encodeURIComponent(id)}` : base;
   }
 
   private proposalRow(payload: unknown): Row {
@@ -578,7 +577,7 @@ export class SpacepressAdminClient {
 
   async proposal(c: Collection, id: string, signal?: AbortSignal): Promise<Row | null> {
     try {
-      return this.proposalRow(await this.requestJson({ path: this.proposalBase(c, id) + "/staged", signal }));
+      return this.proposalRow(await this.requestJson({ path: this.facadePath(c, id) + "/staged", signal }));
     } catch (error) {
       if (error instanceof AdminApiError && error.status === 404) return null;
       throw error;
@@ -588,7 +587,7 @@ export class SpacepressAdminClient {
   async propose(c: Collection, id: string, changes: Row): Promise<Row> {
     if (!text(changes._rev)) throw new Error("Reload this record before proposing changes.");
     return this.proposalRow(await this.requestJson({
-      path: this.proposalBase(c, id) + "/staged",
+      path: this.facadePath(c, id) + "/staged",
       method: "PATCH",
       body: changes,
     }));
@@ -596,7 +595,7 @@ export class SpacepressAdminClient {
 
   async compareProposal(c: Collection, id: string, signal?: AbortSignal) {
     const data = object(unwrapEnvelope(await this.requestJson({
-      path: this.proposalBase(c, id) + "/staged/compare", signal,
+      path: this.facadePath(c, id) + "/staged/compare", signal,
     })));
     if (data.proposal !== true || !Array.isArray(data.changes) || typeof data._rev !== "string" || !data._rev) {
       throw new Error("This suggestion is no longer waiting for review.");
@@ -612,17 +611,18 @@ export class SpacepressAdminClient {
     return { changes, revision: data._rev, author: isRow(data.by) ? text(data.by.name) : undefined };
   }
 
-  async decideProposal(c: Collection, id: string, revision: string, publish: boolean): Promise<void> {
-    const path = this.proposalBase(c, id) + "/staged";
-    await this.requestRaw(publish
+  async decideProposal(c: Collection, id: string, revision: string, accept: boolean): Promise<void> {
+    const path = this.facadePath(c, id) + "/staged";
+    await this.requestRaw(accept
       ? { path: path + "/promote", method: "POST", body: { _rev: revision } }
       : { path: path + "?_rev=" + encodeURIComponent(revision), method: "DELETE" });
   }
 
   async save(c: Collection, values: Row, id?: string): Promise<Row> {
-    const isNative = Boolean(this.nativeConfig(c.name));
+    // Match read() so contributor forms send the revision as a write condition.
+    const isNative = this.nativeConfig(c.name) && (!id || this.contributorId(c) === undefined);
     const payload = await this.requestJson({
-      path: this.recordPath(c, id ? `/${encodeURIComponent(id)}` : ""),
+      path: isNative ? this.targetPath(c.name, id ? `/${encodeURIComponent(id)}` : "") : this.facadeRecordPath(c, id),
       method: id && !isNative ? "PATCH" : "POST",
       body: isNative ? this.toNative(c, values) : values,
     });

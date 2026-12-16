@@ -118,21 +118,21 @@ describe("@spacepress/admin-ui components", () => {
 
   test("editors discover proposals and must review the new revision after a conflict", async () => {
     const collection = { ...NOTES, access: { update: "contributor" } };
-    const published = { id: 8, title: "First title", status: "published" };
+    const post = { id: 8, title: "First title", status: "published" };
     let proposed = "A suggestion";
     let revision = "stage:1";
     const client = makeClient(({ path, method, body }) => {
       if (path.startsWith("/spacepress/v1/notes?") && new URLSearchParams(path.split("?")[1]).get("sp_review") === "1") {
-        return { status: 200, headers: {}, body: { data: [published], proposalIds: [8] } };
+        return { status: 200, headers: {}, body: { data: [post], proposalIds: [8] } };
       }
       if (path === "/spacepress/v1/notes/8/staged/compare") {
-        const changes = [{ field: "title", live: published.title, staged: proposed }];
-        return { status: 200, headers: {}, body: { data: { proposal: true, _rev: revision, changes } } };
+        const changes = [{ field: "title", live: post.title, staged: proposed }];
+        return { status: 200, headers: {}, body: { data: { proposal: true, _rev: revision, changes, by: { name: "Alex" } } } };
       }
       if (method === "POST" && path === "/spacepress/v1/notes/8/staged/promote") {
         if (object(body)._rev !== revision) return { status: 409, headers: {}, body: { detail: "Out of date" } };
-        published.title = proposed;
-        return { status: 200, headers: {}, body: { data: published } };
+        post.title = proposed;
+        return { status: 200, headers: {}, body: { data: post } };
       }
       throw new Error("Unexpected route");
     }, { role: "editor" });
@@ -151,16 +151,19 @@ describe("@spacepress/admin-ui components", () => {
       </AdminClientProvider>,
     );
     await screen.findByText("A suggestion");
+    expect(screen.getByText("Last edited by")).toHaveTextContent("Last edited by Alex");
     expect(screen.getByText("First title")).toBeInTheDocument();
+    post.status = "draft";
     proposed = "Final suggestion";
     revision = "stage:2";
-    fireEvent.click(screen.getByRole("button", { name: "Publish changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Accept changes" }));
     fireEvent.click(await screen.findByRole("button", { name: "Reload changes" }));
-    expect(published.title).toBe("First title");
+    expect(post.title).toBe("First title");
     await screen.findByText("Final suggestion");
-    fireEvent.click(screen.getByRole("button", { name: "Publish changes" }));
-    await screen.findByText("Changes published.");
-    expect(published.title).toBe("Final suggestion");
+    expect(screen.getByText("Current")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Accept changes" }));
+    await screen.findByText("Changes accepted.");
+    expect(post).toMatchObject({ title: "Final suggestion", status: "draft" });
   });
 
   test("an ordinary staged update cannot be reviewed as a suggestion", async () => {
@@ -171,7 +174,7 @@ describe("@spacepress/admin-ui components", () => {
       </AdminClientProvider>,
     );
     await screen.findByText("This suggestion is no longer waiting for review.");
-    expect(screen.queryByRole("button", { name: "Publish changes" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Accept changes" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Decline" })).toBeNull();
   });
 
