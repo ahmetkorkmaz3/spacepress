@@ -67,6 +67,7 @@ export function useEditorAssets( post?: number ) {
 
 	useEffect( () => {
 		let active = true;
+		setLoaded( undefined );
 		loadEditorAssets( post ).then(
 			() => { if ( active ) setLoaded( post ?? 0 ); },
 			( error ) => { if ( active ) setLoadError( error ); }

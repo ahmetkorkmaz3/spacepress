@@ -211,6 +211,8 @@ eq( 'review cannot accept an earlier version', facade( 'POST', "$path/promote", 
 eq( 'the reviewer can identify an active suggestion', $comparison['proposal'] ?? null, true );
 [$s, $scheduled] = facade( 'POST', "$path/promote", array( 'at' => '2099-01-01T00:00:00Z', '_rev' => $comparison['_rev'] ), 'ed' );
 check( 'the editor schedules the reviewed version', 200 === $s && isset( $scheduled['promoteAt'] ), $scheduled );
+// A pre-proposal editor finds staged revisions by this exact name and rewrites their metadata.
+eq( 'a legacy scheduler cannot find the proposal', $wp->scalar( 'SELECT ID FROM {prefix}posts WHERE post_parent = ? AND post_name = ?', array( $pid, "$pid-autosave-staged-v1" ) ), null );
 // The previous cron handler accepts scalar user IDs, 'system' and 'anonymous' without checking approval.
 $approval = json_decode( get_post_meta( $scheduled['id'], \SpacePress\Wp\Staged::META, true ), true )['promoteBy'];
 check( 'a worker without proposal support cannot act as the reviewer', is_array( $approval ) && $approval['reviewer'] === $wp->userId( 'ed' ), $approval );
@@ -228,6 +230,12 @@ check( 'only the reviewed version goes live', 'Proposed' === get_post( $pid )->p
 [, $current] = facade( 'GET', "/guides/$pid", null, 'writer' );
 [, $second] = facade( 'PATCH', $path, array( 'title' => 'Obsolete', '_rev' => $current['_rev'] ), 'writer' );
 [, $planned] = facade( 'POST', "$path/promote", array( 'at' => '2099-01-01T00:00:00Z', '_rev' => $second['_rev'] ), 'ed' );
+// An old worker may consume the WordPress event without being able to run it.
+wp_clear_scheduled_hook( 'publish_future_post', array( $planned['id'] ) );
+putenv( 'SP_NOW=2099-01-02T00:00:00Z' );
+$wp->actAs( 'ed' );
+eq( 'a missed schedule returns to review', \SpacePress\Wp\Staged::proposal_ids( array( $pid ) ), array( $pid ) );
+putenv( 'SP_NOW' );
 facade( 'PATCH', "/guides/$pid", array( 'title' => 'New live copy' ), 'ed' );
 putenv( 'SP_NOW=2099-01-02T00:00:00Z' );
 do_action( 'publish_future_post', $planned['id'] );

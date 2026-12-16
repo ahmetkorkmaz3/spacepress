@@ -1,6 +1,7 @@
+import { renderHook, waitFor } from '@testing-library/react';
 import apiFetch from '@wordpress/api-fetch';
 import { getCategories } from '@wordpress/blocks';
-import { configureEditorAssets, loadEditorAssets } from './use-editor-assets';
+import { configureEditorAssets, loadEditorAssets, useEditorAssets } from './use-editor-assets';
 
 let unavailable = false;
 apiFetch.use( async ( { path } ) => {
@@ -30,6 +31,16 @@ it( 'activates categories per post and loads shared scripts only once across vis
 	}
 	expect( document.querySelectorAll( '#shared-js' ) ).toHaveLength( 1 );
 	expect( document.querySelectorAll( '#shared-before-js' ) ).toHaveLength( 1 );
+} );
+
+it( 'waits for categories to be restored when returning before the next post loads', async () => {
+	const { result, rerender } = renderHook( useEditorAssets, { initialProps: 20 } );
+	await waitFor( () => expect( result.current.isReady ).toBe( true ) );
+	rerender( 21 );
+	rerender( 20 );
+	expect( result.current.isReady ).toBe( false );
+	await waitFor( () => expect( result.current.isReady ).toBe( true ) );
+	expect( getCategories() ).toEqual( [ { slug: '20', title: '20' } ] );
 } );
 
 it( 'retries a failed request for the same post', async () => {

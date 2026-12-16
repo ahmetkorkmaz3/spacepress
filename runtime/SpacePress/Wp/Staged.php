@@ -108,7 +108,7 @@ final class Staged {
 		update_meta_cache( 'post', array_values( $held ) );
 		$pending = array();
 		foreach ( $held as $id => $rid ) {
-			if ( self::pending_proposal( self::read_meta( $rid ) ) ) {
+			if ( self::pending_proposal( $rid, self::read_meta( $rid ) ) ) {
 				$pending[] = $id;
 			}
 		}
@@ -116,8 +116,10 @@ final class Staged {
 		return $pending;
 	}
 
-	private static function pending_proposal( array $meta ): bool {
-		return isset( $meta['proposal'] ) && ! isset( $meta['promoteAt'] );
+	private static function pending_proposal( int $rid, array $meta ): bool {
+		// An older worker can consume the event without recognizing the proposal.
+		return isset( $meta['proposal'] ) && ( ! isset( $meta['promoteAt'] )
+			|| ( strtotime( $meta['promoteAt'] ) <= self::now() && false === wp_next_scheduled( self::CRON, array( $rid ) ) ) );
 	}
 
 	/** The staged version as $viewer reads it: the row once promoted, and what was staged. */
@@ -166,9 +168,9 @@ final class Staged {
 					if ( $takeover || array_diff( array_keys( $patch ), $editable ) ) {
 						throw Access::deny( $viewer->user, 'propose these changes' );
 					}
-					Rev::proposal( $collection, $id, $rev );
+					Rev::proposal( $collection, $id, $rev, $rid );
 				} else {
-					Rev::require( $collection, $id, $rev, $takeover, $viewer, staged: true, data: $patch );
+					Rev::require( $collection, $id, $rev, $takeover, $viewer, staged: true, data: $patch, revision: $rid );
 					if ( null !== $state ) {
 						self::require_review( $state, $rev );
 					}
@@ -191,7 +193,6 @@ final class Staged {
 					$stored[ $name ] = Schema::store( $spec['columns'][ $name ], $value );
 				}
 				$stored = array_replace( array_intersect_key( $spec['columns'], $stored ), $stored );
-				$rid    = $posts->stagedWrite( $collection, $id, $rid, $stored, $viewer?->user['id'] ?? null );
 				$meta   = array( 'fields' => array_map( 'strval', array_keys( $stored ) ) );
 				if ( $writer ) {
 					$meta['proposal'] = $viewer->user['id'];
@@ -199,6 +200,7 @@ final class Staged {
 					$meta['proposal']  = $state['meta']['proposal'];
 					$meta['reviewing'] = true; // An editor has taken over this revision.
 				}
+				$rid = $posts->stagedWrite( $collection, $id, $rid, $stored, $viewer?->user['id'] ?? null, isset( $meta['proposal'] ) );
 				self::write_meta( $rid, $meta );
 
 				return self::view( $spec, $collection, $live, self::state( $posts, $spec, $collection, $id, $rid ) ?? throw self::nothing( $collection, $pk ), $viewer );
@@ -226,7 +228,7 @@ final class Staged {
 		$text             = $db->snapshot(
 			static function () use ( $db, $posts, $spec, $collection, $pk, $viewer, $field, $rev ): string {
 				[$live, $state] = self::open( $db, $posts, $spec, $collection, $pk, $viewer, proposals: true );
-				Rev::proposal( $collection, (int) $pk, $rev );
+				Rev::proposal( $collection, (int) $pk, $rev, $state['id'] ?? null );
 				$row = self::masked( $spec, $collection, array_replace( $live, $state['values'] ?? array() ), $viewer );
 				return $row[ $field ] ?? throw self::missing( $spec, $collection, $pk );
 			}
@@ -304,8 +306,8 @@ final class Staged {
 				return array(
 					'id'      => $state['id'],
 					'changes' => $changes,
-				) + self::who( $state ) + array( Rev::FIELD => Rev::staged( $collection, (int) $pk ) )
-				+ ( self::pending_proposal( $state['meta'] ) && ( null === $viewer || Access::editor( $viewer ) ) ? array( 'proposal' => true ) : array() );
+				) + self::who( $state ) + array( Rev::FIELD => Rev::staged( $collection, (int) $pk, $state['id'] ) )
+				+ ( self::pending_proposal( $state['id'], $state['meta'] ) && ( null === $viewer || Access::editor( $viewer ) ) ? array( 'proposal' => true ) : array() );
 			}
 		);
 	}
@@ -607,7 +609,7 @@ final class Staged {
 		$plugin = Plugin::instance();
 		$post   = get_post( is_object( $revision ) ? $revision : (int) $revision );
 		if ( null === $plugin || ! $post instanceof \WP_Post || 'revision' !== $post->post_type
-			|| $post->post_name !== WpPostStore::stagedName( (int) $post->post_parent ) // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+			|| ! in_array( $post->post_name, WpPostStore::staged_names( (int) $post->post_parent ), true )
 			|| ( $collection = CoreAccess::collection( (string) get_post_type( $post->post_parent ) ) ) === null // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 			|| ! self::enabled( $plugin->schema->collection( $collection ) ) ) {
 			return;
@@ -948,7 +950,7 @@ final class Staged {
 		if ( null === $state ) {
 			throw self::nothing( $collection, $pk );
 		}
-		Rev::require( $collection, (int) $pk, $rev, $takeover, $viewer, staged: true, data: $state['values'] );
+		Rev::require( $collection, (int) $pk, $rev, $takeover, $viewer, staged: true, data: $state['values'], revision: $state['id'] );
 		if ( null === $locked_revision ) {
 			self::require_review( $state, $rev );
 		} elseif ( isset( $state['meta']['proposal'] ) && ( $state['meta']['promoteBy']['approved'] ?? null ) !== self::approval( $collection, (int) $pk, $state ) ) {
@@ -1034,7 +1036,7 @@ final class Staged {
 	 */
 	private static function state( WpPostStore $posts, array $spec, string $collection, int $id, ?int $rid ): ?array {
 		$revision = null === $rid ? null : $posts->revision( $collection, $id, $rid );
-		if ( null === $revision || get_post( $rid )?->post_name !== WpPostStore::stagedName( $id ) ) {
+		if ( null === $revision || ! in_array( get_post( $rid )?->post_name, WpPostStore::staged_names( $id ), true ) ) {
 			return null;
 		}
 		$meta   = self::read_meta( $rid );
@@ -1060,7 +1062,7 @@ final class Staged {
 			'row'    => $row,
 			'fields' => array_values( array_filter( $state['fields'], static fn ( string $name ): bool => array_key_exists( $name, $row ) ) ),
 		)
-			+ self::who( $state ) + array( Rev::FIELD => Rev::staged( $collection, (int) $live[ $spec['primaryKey'] ] ) );
+			+ self::who( $state ) + array( Rev::FIELD => Rev::staged( $collection, (int) $live[ $spec['primaryKey'] ], $state['id'] ) );
 	}
 
 	/** Who staged last and when, and the scheduled promote (or why it did not run). */
@@ -1232,7 +1234,7 @@ final class Staged {
 			return null;
 		}
 		$revision = get_post( $claim[2] );
-		if ( ! $revision instanceof \WP_Post || (int) $revision->post_parent !== $claim[1] || $revision->post_name !== WpPostStore::stagedName( $claim[1] ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+		if ( ! $revision instanceof \WP_Post || (int) $revision->post_parent !== $claim[1] || ! in_array( $revision->post_name, WpPostStore::staged_names( $claim[1] ), true ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 			return null;
 		}
 

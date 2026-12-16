@@ -114,8 +114,24 @@ eq( 'ordinary lists omit review data', editor_request( 'GET', 'sp_guides' )->get
 eq( 'the native list identifies pending suggestions', editor_request( 'GET', 'sp_guides', $review )->get_headers()['X-SpacePress-Proposals'] ?? null, (string) $live_id );
 [$status, , $body] = \SpacePress\Wp\Facade::route( $site->plugin(), 'GET', '/guides', $review, '' );
 eq( 'the dashboard list shows the same suggestions', json_decode( $body, true )['proposalIds'] ?? null, array( $live_id ) );
-eq( 'the reviewer can move the post back to drafts', editor_request( 'POST', "sp_guides/$live_id", array( 'status' => 'draft' ) )->get_status(), 200 );
+// An old editor can create an independent ordinary stage during a rollback.
 $reviewer = \SpacePress\Wp\CoreAccess::viewer();
+$preview = \SpacePress\Wp\Staged::preview( 'guides', $live_id, null, $reviewer );
+$other = $site->plugin()->db()->store()->posts->stagedWrite( 'guides', $live_id, null, array( 'title' => 'Separate edit' ), $site->userId( 'reviewer' ) );
+update_metadata( 'post', $other, \SpacePress\Wp\Staged::META, wp_slash( wp_json_encode( array( 'fields' => array( 'title' ) ) ) ) );
+$shown = \SpacePress\Wp\Staged::previewed( 'guides', $live_id, $preview['token'] );
+eq( 'the preview still shows the original proposal', $shown['row']['title'], 'A correction' );
+try {
+	\SpacePress\Wp\Staged::promote( 'guides', $live_id, $reviewer, $shown['_rev'] );
+	check( 'the preview must not approve the other revision', false );
+} catch ( \SpacePress\HttpError $e ) {
+	eq( 'the preview cannot approve the other revision', $e->status, 409 );
+}
+$other_edit = \SpacePress\Wp\Staged::get( 'guides', $live_id, $reviewer );
+eq( 'the newer stage remains independent', $other_edit['row']['title'], 'Separate edit' );
+\SpacePress\Wp\Staged::discard( 'guides', $live_id, $reviewer, $other_edit['_rev'] );
+eq( 'the proposal returns after the other edit is resolved', \SpacePress\Wp\Staged::proposal_ids( array( $live_id ) ), array( $live_id ) );
+eq( 'the reviewer can move the post back to drafts', editor_request( 'POST', "sp_guides/$live_id", array( 'status' => 'draft' ) )->get_status(), 200 );
 $changes = \SpacePress\Wp\Staged::compare( 'guides', $live_id, $reviewer );
 \SpacePress\Wp\Staged::promote( 'guides', $live_id, $reviewer, $changes['_rev'] );
 eq( 'accepting a suggestion preserves draft status', array( get_post( $live_id )->post_title, get_post_status( $live_id ) ), array( 'A correction', 'draft' ) );

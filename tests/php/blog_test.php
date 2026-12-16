@@ -977,6 +977,19 @@ $current = $db->findFirst( 'guides', array( 'where' => array( 'id' => $guide ) )
 eq( 'the refused restore writes neither public nor private fields', array( $current['title'], $current['memo'] ), array( 'Second', 'Changed' ) );
 [$s, $restored] = req( 'POST', "/guides/$guide/revisions/$revision/restore", as: 'sub' );
 eq( 'the contributor can restore the unchanged draft', array( $s, $restored['title'] ?? null, array_key_exists( 'memo', $restored ) ), array( 200, 'First', false ) );
+// Under repeatable read, a plain SELECT still sees the initial title after a different writer commits.
+\SpacePress\Wp\Connection::$observer = static function ( string $sql ) use ( $guide ): void {
+	if ( str_contains( $sql, "post_type = 'sp_guides'" ) && str_contains( $sql, 'post_title AS' ) ) {
+		global $wpdb;
+		$wpdb->update( $wpdb->posts, array( 'post_title' => str_ends_with( $sql, ' FOR UPDATE' ) ? 'Latest' : 'First' ), array( 'ID' => $guide ) );
+	}
+};
+try {
+	$saved = $locked->update( 'guides', array(), array( 'id' => $guide ), true, new \SpacePress\Viewer( $users['sub'] ) );
+	eq( 'an empty contributor update returns the locked title', $saved[0]['title'], 'Latest' );
+} finally {
+	\SpacePress\Wp\Connection::$observer = null;
+}
 get_userdata( $wp->userId( 'sub' ) )->remove_cap( 'sp_contribute_guides' );
 
 // ================================================================ globals (§3.6)

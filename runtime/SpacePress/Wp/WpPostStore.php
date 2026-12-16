@@ -60,7 +60,8 @@ final class WpPostStore implements Store {
 	private array $cookieChecked = array(); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
 
 	/** What follows the item's id in the name of its staged revision ({@see stagedName()}). */
-	public const STAGED_SUFFIX = '-autosave-staged-v1';
+	public const STAGED_SUFFIX    = '-autosave-staged-v1';
+	private const PROPOSAL_SUFFIX = '-autosave-proposal-v1';
 
 	/**
 	 * Above this many custom meta fields, non-shadow (pending-backfill or revision) reads avoid
@@ -1423,8 +1424,13 @@ final class WpPostStore implements Store {
 	 * own slot (`<id>-autosave-v1`), which the editors overwrite per user and delete when they find
 	 * it older than the post.
 	 */
-	public static function stagedName( int $pk ): string {
-		return $pk . self::STAGED_SUFFIX;
+	public static function stagedName( int $pk, bool $proposal = false ): string {
+		return $pk . ( $proposal ? self::PROPOSAL_SUFFIX : self::STAGED_SUFFIX );
+	}
+
+	/** Older editors and schedulers only know the ordinary name. They must never rewrite a proposal. */
+	public static function staged_names( int $pk ): array {
+		return array( $pk . self::STAGED_SUFFIX, $pk . self::PROPOSAL_SUFFIX );
 	}
 
 	/** The id of the item's staged revision, or null when nothing is staged. */
@@ -1443,21 +1449,25 @@ final class WpPostStore implements Store {
 		if ( null === $pks ) {
 			$rows = $this->db->run(
 				"SELECT r.post_parent, r.ID, r.post_name FROM `$posts` r JOIN `$posts` p ON p.ID = r.post_parent"
-				. " WHERE r.post_type = 'revision' AND r.post_name LIKE ? AND p.post_type = ? ORDER BY r.ID",
-				array( '%-autosave-staged-v1', $this->schema->collection( (string) $collection )['wp']['postType'] ),
+				. " WHERE r.post_type = 'revision' AND (r.post_name LIKE ? OR r.post_name LIKE ?) AND p.post_type = ? ORDER BY r.ID",
+				array( '%' . self::STAGED_SUFFIX, '%' . self::PROPOSAL_SUFFIX, $this->schema->collection( (string) $collection )['wp']['postType'] ),
 			);
 		} elseif ( array() === $pks ) {
 			return array();
 		} else {
+			$names = array();
+			foreach ( $pks as $pk ) {
+				array_push( $names, ...self::staged_names( (int) $pk ) );
+			}
 			$rows = $this->db->run(
-				"SELECT post_parent, ID, post_name FROM `$posts` WHERE post_type = 'revision' AND post_parent IN ("
-				. implode( ', ', array_fill( 0, count( $pks ), '?' ) ) . ') AND post_name IN (' . implode( ', ', array_fill( 0, count( $pks ), '?' ) ) . ') ORDER BY ID',
-				array( ...array_map( 'intval', $pks ), ...array_map( self::stagedName( ... ), array_map( 'intval', $pks ) ) ),
+				"SELECT post_parent, ID, post_name FROM `$posts` WHERE post_type = 'revision' AND post_name IN ("
+				. implode( ', ', array_fill( 0, count( $names ), '?' ) ) . ') ORDER BY ID',
+				$names,
 			);
 		}
 		$out = array();
 		foreach ( $rows as $row ) {
-			if ( $row['post_name'] === self::stagedName( (int) $row['post_parent'] ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+			if ( in_array( $row['post_name'], self::staged_names( (int) $row['post_parent'] ), true ) ) {
 				$out[ (int) $row['post_parent'] ] = (int) $row['ID'];
 			}
 		}
@@ -1488,7 +1498,7 @@ final class WpPostStore implements Store {
 			$shadow_row   = null !== $shadow_table
 				? $this->db->run( "SELECT * FROM `$shadow_table` WHERE post_id = ?$lock", array( $pk ) )
 				: array();
-			$staged       = $this->db->run( "SELECT * FROM `$posts` WHERE post_parent = ? AND post_type = 'revision' AND post_name = ? ORDER BY ID$lock", array( $pk, self::stagedName( $pk ) ) );
+			$staged       = $this->db->run( "SELECT * FROM `$posts` WHERE post_parent = ? AND post_type = 'revision' AND post_name IN (?, ?) ORDER BY ID$lock", array( $pk, ...self::staged_names( $pk ) ) );
 			$meta         = array_map(
 				fn ( array $row ): array => $this->db->run(
 					"SELECT meta_id, meta_key, meta_value FROM `$postmeta` WHERE post_id = ? ORDER BY meta_id$lock",
@@ -1523,7 +1533,7 @@ final class WpPostStore implements Store {
 	 *
 	 * @param array<string, int|float|string|null> $values
 	 */
-	public function stagedWrite( string $collection, int $pk, ?int $rid, array $values, ?int $userId ): int { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	public function stagedWrite( string $collection, int $pk, ?int $rid, array $values, ?int $userId, bool $proposal = false ): int { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$spec   = $this->schema->collection( $collection );
 		$live   = $this->rows_where( $collection, 'r.ID = ?', array( $pk ) )[0] ?? null;
 		$parent = get_post( $pk );
@@ -1537,7 +1547,7 @@ final class WpPostStore implements Store {
 			'post_type'     => 'revision',
 			'post_status'   => self::STAGED_STATUS,
 			'post_parent'   => $pk,
-			'post_name'     => self::stagedName( $pk ),
+			'post_name'     => self::stagedName( $pk, $proposal ),
 			'post_title'    => $field( 'title', 'post_title' ),
 			'post_content'  => $field( 'content', 'post_content' ),
 			'post_excerpt'  => $field( 'excerpt', 'post_excerpt' ),

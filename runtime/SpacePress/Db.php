@@ -1316,12 +1316,11 @@ final class Db {
 				$guards = null === $viewer ? array() : $this->write_guards( $collection, 'update', $viewer, $set );
 				$out    = array();
 				$opts   = array( 'where' => $where );
-				// A conditional table update must see the current predicate match and hold it through the write.
-				$lock_rows = null === $viewer && array() !== $where
-					&& $this->store instanceof Wp\CompositeStore && $this->store->isTableBacked( $collection );
-				// A contributor must still own the unpublished post when the write acquires its lock.
-				$lock_draft   = null !== $viewer && isset( $spec['access']['update']['contributor'] ) && ! Access::editor( $viewer );
-				$rows         = $this->select_decoded( $collection, $opts, '', null, null, $guards, $viewer, forUpdate: $lock_rows || $lock_draft || ( null !== $viewer && array() !== $this->deleting ) );
+				// Read the current match through readback, even if a metadata-only update leaves the row untouched.
+				$lock_rows    = null === $viewer
+					? array() !== $where && $this->store instanceof Wp\CompositeStore && $this->store->isTableBacked( $collection )
+					: array() !== $this->deleting || ( isset( $spec['access']['update']['contributor'] ) && ! Access::editor( $viewer ) );
+				$rows         = $this->select_decoded( $collection, $opts, '', null, null, $guards, $viewer, forUpdate: $lock_rows );
 				$pk           = $spec['primaryKey'];
 				$bulk         = new BulkUpdate( $collection, $spec, $set, $viewer, array_map( static fn ( array $row ) => self::key( $row[ $pk ] ), $rows ), $errorViewer, $lock_rows ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$this->bulk[] = $bulk;
