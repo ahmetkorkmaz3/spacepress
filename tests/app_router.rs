@@ -729,7 +729,12 @@ fn generated_routes_type_links_and_params() {
     .unwrap();
     std::fs::write(
         project.join("sp/app/_lib/links.tsx"),
-        r#"import { CollectionLoop, Link, type PageProps } from "spacepress/app";
+        r#"import { CollectionLoop, Link, type ImageProps, type PageProps } from "spacepress/app";
+export function card({ params }: ImageProps<"notes" | "notes/[slug]">): string {
+  // @ts-expect-error: the index page does not bind a slug
+  const required: string = params.slug;
+  return params.slug ?? "All notes";
+}
 // The notes page loads a note by its slug, giving the collection an inferred permalink.
 export const linked = <CollectionLoop kind="notes">{note => note.title}</CollectionLoop>;
 // @ts-expect-error memos has neither a canonical page nor a configured permalink
@@ -1580,6 +1585,23 @@ fn refuses_route_shapes_and_exports_with_a_fix() {
         &[("sp/app/@modal/page.tsx", page)],
         "parallel route slot",
         "sp/app/@modal",
+    );
+    rejects(
+        &dir,
+        &[
+            ("sp/app/notes/page.tsx", page),
+            ("sp/app/notes/[slug]/page.tsx", page),
+            (
+                "sp/app/notes/opengraph-image.tsx",
+                r#"import type { ImageProps } from "spacepress/app";
+export default function Card({ params }: ImageProps<"notes/[slug]">) {
+  const slug: string = params.slug;
+  return <div>{slug}</div>;
+}"#,
+            ),
+        ],
+        "string | undefined",
+        "sp/app/notes/opengraph-image.tsx:3:",
     );
     // `apiReference()` reads a JSON file of the app's `public/`, named as a literal.
     rejects(
@@ -10850,6 +10872,10 @@ export default function Page({ params }: PageProps<"notes/[slug]">) {
 }"#,
         ),
         (
+            "sp/app/notes/page.tsx",
+            "export default function Notes() { return <main>Notes</main>; }",
+        ),
+        (
             "sp/app/notes/notice.ts",
             r#"import { get_option } from "spacepress/server/wp";
 export function notice() { return String(get_option("cardtest_notice") || "No notice"); }"#,
@@ -10858,8 +10884,9 @@ export function notice() { return String(get_option("cardtest_notice") || "No no
             "sp/app/notes/opengraph-image.tsx",
             r#"import { notice } from "./notice";
 import type { ImageProps } from "spacepress/app";
-export default function Card({ path }: ImageProps) {
-  return <div style={{width:"100%",height:"100%",fontSize:64}}>{notice()} {path}</div>;
+export default function Card({ params, path }: ImageProps<"notes" | "notes/[slug]" | "notes/manual" | "notes/private">) {
+  const title = params.slug ?? (path === "/notes/" ? "all" : path);
+  return <div style={{width:"100%",height:"100%",fontSize:64}}>{notice()} {title}</div>;
 }"#,
         ),
         (

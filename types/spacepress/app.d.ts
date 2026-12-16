@@ -34,9 +34,14 @@ export interface PageProps<R extends keyof Routes | string = string, S = Record<
   db: ReadOnlyDb;
 }
 
+// Shared templates may read a key that only some of their pages bind.
+type ImageParamKeys<P> = P extends unknown ? keyof P : never;
+type ImageParams<P, K extends PropertyKey = ImageParamKeys<P>> =
+  P extends unknown ? P & Partial<Record<Exclude<K, keyof P>, never>> : never;
+
 /** A public social image receives the canonical page path and anonymous read-only data. */
 export interface ImageProps<R extends keyof Routes | string = string> {
-  params: Params<R>;
+  params: ImageParams<Params<R>>;
   path: string;
   meta: { title: string; description: string; logo: string };
   style: { colors: Record<string, string>; radius: string; fonts: { sans: string; heading: string; mono: string } };

@@ -996,6 +996,31 @@ fn bind_canonical_routes(
     Ok(())
 }
 
+fn image_conflict(
+    pattern: &str,
+    program: &loader::Program,
+    schema: &Schema,
+    image_paths: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
+    if program
+        .app
+        .routes
+        .iter()
+        .any(|r| app::image_overlaps(pattern, &r.pattern()))
+        || image_paths.values().any(|other| app::image_overlaps(pattern, other))
+    {
+        return Some("another route".into());
+    }
+    schema.permalinks.iter().find_map(|(kind, url)| {
+        // Hierarchical permalinks use :path for a required catch-all.
+        let overlaps = match url.strip_suffix("/:path") {
+            Some(prefix) => app::image_overlaps(pattern, &format!("{prefix}/*path")),
+            None => app::image_overlaps(pattern, url),
+        };
+        overlaps.then(|| format!("`permalinks.{kind}`"))
+    })
+}
+
 pub(super) fn register(
     program: &loader::Program,
     ev: &mut eval::Evaluator,
@@ -1062,10 +1087,8 @@ pub(super) fn register(
             });
             match (value, page.map(|r| r.pattern())) {
                 (Value::Str(pattern), Some(source)) if app::valid_image_path(&source, pattern) => {
-                    let overlaps = program.app.routes.iter().any(|r| app::image_overlaps(pattern, &r.pattern()))
-                        || image_paths.values().any(|other| app::image_overlaps(pattern, other));
-                    if overlaps {
-                        diagnostics.push(Diag::new(span, format!("imagePath {pattern} overlaps another route"))
+                    if let Some(other) = image_conflict(pattern, program, &ext.schema, &image_paths) {
+                        diagnostics.push(Diag::new(span, format!("imagePath {pattern} overlaps {other}"))
                             .help("choose a separate path for the managed card").phase(crate::diag::Code::Schema));
                     } else {
                         image_paths.insert(source, pattern.to_string());

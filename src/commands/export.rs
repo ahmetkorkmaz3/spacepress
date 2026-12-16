@@ -54,7 +54,7 @@ static IMPORT_MAP: LazyLock<regex::Regex> =
 static MODULE_DATA: LazyLock<regex::Regex> =
     LazyLock::new(|| pattern(r#"(?s)(<script\b[^>]*\bid="wp-script-module-data-([^"]+)"[^>]*>)(.*?)(</script>)"#));
 static CSS_REFERENCE: LazyLock<regex::Regex> =
-    LazyLock::new(|| pattern(r#"url\(\s*['"]?([^'")]+)['"]?\s*\)|@import\s+['"]([^'"]+)['"]"#));
+    LazyLock::new(|| pattern(r#"(?i)url\(\s*['"]?([^'")]+?)['"]?\s*\)|@import\s+['"]([^'"]+)['"]"#));
 static NOINDEX: LazyLock<regex::Regex> =
     LazyLock::new(|| pattern(r#"(?i)<meta name=['"]robots['"] content=['"][^'"]*noindex"#));
 
@@ -343,6 +343,13 @@ struct Assets {
 }
 type AssetRequests = BTreeSet<(String, String)>;
 
+impl Assets {
+    fn requests(mut self) -> AssetRequests {
+        self.images.extend(self.files);
+        self.images
+    }
+}
+
 struct Export<'a> {
     agent: ureq::Agent,
     /// The rendering site: scheme, host and port, and its home path.
@@ -537,8 +544,7 @@ impl<'a> Export<'a> {
         }
         // Assets, and what they reference in turn (a stylesheet's fonts and images, a module's imports).
         let mut files = 0;
-        let mut seen = assets.images;
-        seen.extend(assets.files);
+        let mut seen = assets.requests();
         let mut queue: Vec<_> = seen.iter().cloned().collect();
         let mut written = BTreeSet::new();
         while let Some((path, query)) = queue.pop() {
@@ -558,12 +564,9 @@ impl<'a> Export<'a> {
             if path.ends_with(".css") || crate::assets::is_javascript(&path) {
                 let text = String::from_utf8_lossy(&body);
                 let (rewritten, references) = if path.ends_with(".css") {
-                    let references = self
-                        .referenced_styles(&text, &path)
-                        .into_iter()
-                        .map(|path| (path, String::new()))
-                        .collect();
-                    (self.relink(&text), references)
+                    let mut dependencies = Assets::default();
+                    let css = self.rewrite_styles(&text, &path, &mut dependencies);
+                    (css, dependencies.requests())
                 } else {
                     self.rewrite_module(&text, &path)?
                 };
@@ -750,7 +753,9 @@ impl<'a> Export<'a> {
             let file = path.rsplit('/').next().unwrap_or_default().contains('.')
                 && !path.ends_with(".md")
                 && !path.ends_with(".php");
-            let new = if file {
+            let new = if name != "action" && managed_image(path, &self.image_paths) {
+                self.image_url(assets, path, suffix)
+            } else if file {
                 if name == "action" {
                     out.push_str(whole.as_str());
                     continue;
@@ -795,7 +800,7 @@ impl<'a> Export<'a> {
         }
         out.push_str(&html[last..]);
         let out = self.config(&out, page, refusals);
-        let out = self.inline_styles(&out, assets);
+        let out = self.inline_styles(&out, page, assets);
         self.import_map(&out, assets)
     }
 
@@ -813,8 +818,13 @@ impl<'a> Export<'a> {
                         match self.local_path(&url.replace("&#038;", "&").replace("&amp;", "&")) {
                             Some(local) => {
                                 let (path, suffix) = split_suffix(&local);
-                                record_asset(assets, path, suffix);
-                                format!("{}{path}{} {descriptor}", self.flags.base, version_suffix(suffix))
+                                let url = if managed_image(path, &self.image_paths) {
+                                    self.image_url(assets, path, suffix)
+                                } else {
+                                    record_asset(assets, path, suffix);
+                                    format!("{}{path}{}", self.flags.base, version_suffix(suffix))
+                                };
+                                format!("{} {descriptor}", url.replace('&', "&amp;"))
                                     .trim_end()
                                     .to_string()
                             }
@@ -825,6 +835,13 @@ impl<'a> Export<'a> {
                 format!("{}={quote}{}{quote}", &c[1], candidates.join(", "))
             })
             .into_owned()
+    }
+
+    /// Fetch the live URL including its query. Only the exported URL gets the file extension and fragment.
+    fn image_url(&self, assets: &mut Assets, path: &str, suffix: &str) -> String {
+        let query = suffix.split('#').next().unwrap_or_default();
+        assets.images.insert((path.to_owned(), query.to_owned()));
+        format!("{}{}{suffix}", self.flags.base, exported_asset(path, &self.image_paths))
     }
 
     /// `<link rel="canonical">` and Open Graph and Twitter URLs name where the export is served:
@@ -857,15 +874,13 @@ impl<'a> Export<'a> {
                 (Some(local), Some(site)) => {
                     let target = if c[1].to_ascii_lowercase().contains(":image") {
                         let (path, suffix) = split_suffix(&local);
-                        let query = suffix.split('#').next().unwrap_or_default();
-                        assets.images.insert((path.to_owned(), query.to_owned()));
-                        format!("{}{suffix}", exported_asset(path, &self.image_paths))
+                        self.image_url(assets, path, suffix)
                     } else {
-                        local
+                        format!("{}{local}", self.flags.base)
                     };
                     tag.replacen(
                         m.get(0).expect("m").as_str(),
-                        &format!("content=\"{}\"", xml(&format!("{site}{}{target}", self.flags.base))),
+                        &format!("content=\"{}\"", xml(&format!("{site}{target}"))),
                         1,
                     )
                 }
@@ -877,13 +892,10 @@ impl<'a> Export<'a> {
     }
 
     /// `<style>` blocks (core's font faces, block styles): their `url(...)` files are exported too.
-    fn inline_styles(&self, html: &str, assets: &mut Assets) -> String {
+    fn inline_styles(&self, html: &str, page: &str, assets: &mut Assets) -> String {
         STYLE
             .replace_all(html, |c: &regex::Captures| {
-                for found in self.referenced_styles(&c[2], "/inline.css") {
-                    assets.files.entry(found).or_default();
-                }
-                format!("{}{}{}", &c[1], self.relink(&c[2]), &c[3])
+                format!("{}{}{}", &c[1], self.rewrite_styles(&c[2], page, assets), &c[3])
             })
             .into_owned()
     }
@@ -985,11 +997,13 @@ impl<'a> Export<'a> {
     }
 
     /// URLs a stylesheet references with `url(...)` or `@import`.
-    fn referenced_styles(&self, text: &str, from: &str) -> Vec<String> {
+    fn rewrite_styles(&self, text: &str, from: &str, assets: &mut Assets) -> String {
         let dir = from.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-        let mut out = Vec::new();
+        let mut out = String::new();
+        let mut last = 0;
         for c in CSS_REFERENCE.captures_iter(text) {
-            let raw = c.get(1).or(c.get(2)).expect("reference").as_str();
+            let reference = c.get(1).or(c.get(2)).expect("reference");
+            let raw = reference.as_str();
             if raw.starts_with("data:") || raw.starts_with('#') || raw.starts_with("@wordpress/") || raw.contains("${")
             {
                 continue;
@@ -1000,14 +1014,22 @@ impl<'a> Export<'a> {
                     None => continue,
                 }
             } else if raw.starts_with("./") || raw.starts_with("../") || !raw.contains(':') {
-                normalize(&format!("{dir}/{raw}"))
+                let (path, suffix) = split_suffix(raw);
+                format!("{}{suffix}", normalize(&format!("{dir}/{path}")))
             } else {
                 continue;
             };
-            let (path, _) = split_suffix(&local);
-            out.push(path.to_string());
+            let (path, suffix) = split_suffix(&local);
+            if managed_image(path, &self.image_paths) {
+                out.push_str(&text[last..reference.start()]);
+                out.push_str(&self.image_url(assets, path, suffix));
+                last = reference.end();
+            } else {
+                assets.files.entry(path.to_owned()).or_default();
+            }
         }
-        out
+        out.push_str(&text[last..]);
+        self.relink(&out)
     }
 
     /// Discover actual module specifiers and rewrite the ones anchored to the rendering site.
@@ -1463,6 +1485,78 @@ mod tests {
             ])
         );
         assert_eq!(exported_asset("/__sp/og/image", &[]), "/__sp/og/image.png");
+    }
+
+    #[test]
+    fn managed_card_references_match_the_exported_png() {
+        let listing = serde_json::json!({"home":"https://render.test/site"});
+        let flags = parse(&["--base".into(), "/docs".into()]).unwrap();
+        let mut export = Export::new(
+            "https://render.test",
+            &flags,
+            &crate::schema::Schema::default(),
+            &listing,
+        )
+        .unwrap();
+        export.image_paths.push("/cards/:slug/image".into());
+        let html = concat!(
+            r#"<img src="/site/__sp/og/news/image" srcset="/site/__sp/og/news/image 1x, /site/ordinary.png 2x">"#,
+            r#"<link imagesrcset="https://render.test/site/cards/news/image?x=a&amp;y=b#preview 640w">"#,
+            r#"<style>.banner{background:url('/site/cards/news/image?x=two')}</style>"#,
+        );
+        let mut assets = Assets::default();
+        let mut refusals = Vec::new();
+        let output = export.rewrite(
+            html,
+            "/",
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &mut assets,
+            &mut refusals,
+        );
+        assert!(refusals.is_empty(), "{refusals:?}");
+        assert_eq!(
+            output,
+            concat!(
+                r#"<img src="/docs/__sp/og/news/image.png" srcset="/docs/__sp/og/news/image.png 1x, /docs/ordinary.png 2x">"#,
+                r#"<link imagesrcset="/docs/cards/news/image.png?x=a&amp;y=b#preview 640w">"#,
+                r#"<style>.banner{background:url('/docs/cards/news/image.png?x=two')}</style>"#,
+            )
+        );
+        assert_eq!(
+            assets.images,
+            AssetRequests::from([
+                ("/__sp/og/news/image".into(), String::new()),
+                ("/cards/news/image".into(), "?x=a&y=b".into()),
+                ("/cards/news/image".into(), "?x=two".into()),
+            ])
+        );
+        assert_eq!(assets.files, BTreeMap::from([("/ordinary.png".into(), String::new())]));
+
+        let mut dependencies = Assets::default();
+        let css = export.rewrite_styles(
+            concat!(
+                "body{background:url( ../cards/news/image ),url(./bg.png),",
+                "url(https://external.test/cards/news/image),url(../cards/news/image?color=blue#full)}"
+            ),
+            "/styles/main.css",
+            &mut dependencies,
+        );
+        assert_eq!(
+            css,
+            concat!(
+                "body{background:url( /docs/cards/news/image.png ),url(./bg.png),",
+                "url(https://external.test/cards/news/image),url(/docs/cards/news/image.png?color=blue#full)}"
+            )
+        );
+        assert_eq!(
+            dependencies.requests(),
+            AssetRequests::from([
+                ("/cards/news/image".into(), String::new()),
+                ("/cards/news/image".into(), "?color=blue".into()),
+                ("/styles/bg.png".into(), String::new()),
+            ])
+        );
     }
 
     #[test]

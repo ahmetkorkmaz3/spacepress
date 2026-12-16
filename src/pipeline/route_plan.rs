@@ -145,6 +145,22 @@ fn literal(route: &AppRoute) -> bool {
     !route.pattern.split('/').any(|segment| segment.starts_with([':', '*']))
 }
 
+/// FieldAccess evaluates read rules recursively through groups, repeaters and every block layout.
+fn field_read_policies<'a>(fields: &'a indexmap::IndexMap<String, crate::schema::Column>, pending: &mut Vec<&'a str>) {
+    for field in fields.values() {
+        if let Some(Access::Fn(name)) = field.access.get("read") {
+            pending.push(name);
+        }
+        for nested in field
+            .fields
+            .iter()
+            .chain(field.layouts.iter().flat_map(|layouts| layouts.values()))
+        {
+            field_read_policies(nested, pending);
+        }
+    }
+}
+
 /// Follow the same helper calls and read policies for each independent render.
 fn analyze<'a>(
     mut pending: Vec<&'a str>,
@@ -189,11 +205,10 @@ fn analyze<'a>(
                 collections.get(key).map(|spec| (&spec.access, &spec.columns))
             };
             if let Some((rules, fields)) = rules {
-                for access in std::iter::once(rules).chain(fields.values().map(|field| &field.access)) {
-                    if let Some(Access::Fn(name)) = access.get("read") {
-                        pending.push(name);
-                    }
+                if let Some(Access::Fn(name)) = rules.get("read") {
+                    pending.push(name);
                 }
+                field_read_policies(fields, &mut pending);
             }
         }
         dependencies.insert(dep);
