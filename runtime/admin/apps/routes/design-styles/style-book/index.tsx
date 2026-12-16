@@ -15,7 +15,6 @@ import {
 	BlockEditorProvider,
 	__unstableEditorStyles as EditorStyles,
 	__unstableIframe as Iframe,
-	// @ts-expect-error block editor is not typed yet.
 } from '@wordpress/block-editor';
 import {
 	useMemo,
@@ -63,18 +62,7 @@ interface StyleBookBodyProps {
 	goTo?: { top: boolean } | null;
 }
 
-interface StyleBookSettings {
-	__unstableResolvedAssets?: Record< string, unknown >;
-	settings?: GlobalStylesSettings;
-	__experimentalFeatures?: GlobalStylesSettings;
-	styles?: Array< {
-		css?: string;
-		isGlobalStyles?: boolean;
-		assets?: any;
-		__unstableType?: string;
-	} >;
-	isPreviewMode?: boolean;
-}
+type StyleBookSettings = React.ComponentProps< typeof BlockEditorProvider >[ 'settings' ];
 
 interface ExamplesProps {
 	className: string;

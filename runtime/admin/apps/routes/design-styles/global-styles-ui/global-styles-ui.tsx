@@ -1,5 +1,4 @@
 import { Navigator, useNavigator } from '@wordpress/components';
-// @ts-expect-error - No type declarations available for @wordpress/block-editor
 import { BlockEditorProvider } from '@wordpress/block-editor';
 import { useMemo, useEffect } from '@wordpress/element';
 import {

@@ -10,7 +10,7 @@ import { useMemo } from '@wordpress/element';
 import { store as editorStore } from '@wordpress/editor';
 import { uploadMedia } from '@wordpress/media-utils';
 
-export function useGlobalStyles( id: string ) {
+export function useGlobalStyles( id: string | number | undefined ) {
 	const { userGlobalStyles } = useSelect(
 		( select ) => {
 			const { getEntityRecord, getEditedEntityRecord, canUser } =
@@ -23,6 +23,9 @@ export function useGlobalStyles( id: string ) {
 			 * NOTE: Please keep in sync any preload paths sent to `block_editor_rest_api_preload()`,
 			 * or set using the `block_editor_rest_api_preload_paths` filter, if this changes.
 			 */
+			if ( ! id ) {
+				return { userGlobalStyles: undefined };
+			}
 			const userCanEditGlobalStyles = canUser( 'update', {
 				kind: 'root',
 				name: 'globalStyles',

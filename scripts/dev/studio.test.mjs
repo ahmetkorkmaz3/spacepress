@@ -4,13 +4,13 @@ import { mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, symlink, write
 import { tmpdir } from 'node:os';
 import { delimiter, join, sep } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { setupSite, studioJson, studioPassword, ownedState, publishPlugins, pluginPrints, sourceDigest, watchSources, lock, siteAddress, listenAddress, addressPhp, withAddressLine, settingsOffset, forward, wordpressVersion, requireWordPress, detachedReport, migrationHistory, DEV_PLUGIN } from './studio.mjs';
+import { setupSite, updateStudioSqlite, studioJson, studioPassword, ownedState, publishPlugins, pluginPrints, sourceDigest, watchSources, lock, siteAddress, listenAddress, addressPhp, withAddressLine, settingsOffset, forward, wordpressVersion, requireWordPress, detachedReport, migrationHistory, DEV_PLUGIN } from './studio.mjs';
 import { liveUpdates } from './live.mjs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { viteAddress, launcherMap, FRONTEND_PLUGIN } from './frontend.mjs';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { EventEmitter, once } from 'node:events';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import { fileURLToPath } from 'node:url';
 
 test('Studio JSON survives telemetry around formatted and compact responses', () => {
@@ -51,6 +51,30 @@ test('native WordPress creation selects the stable update offered from the floor
   }), '7.2.1');
   assert.equal(await wordpressVersion(() => offered([{ response: 'latest', version: '7.2' }])), '7.2');
   assert.equal(await wordpressVersion(async () => { throw new Error('offline'); }), '7.2');
+});
+
+test('Studio only replaces its bundled SQLite driver with the verified platform release', async (t) => {
+  const site = await mkdtemp(join(tmpdir(), 'sp-studio-sqlite-'));
+  t.after(() => rm(site, { recursive: true, force: true }));
+  const mu = join(site, 'wp-content/mu-plugins');
+  const driver = join(mu, 'sqlite-database-integration');
+  const file = join(driver, 'load.php');
+  await mkdir(driver, { recursive: true });
+  const platform = JSON.parse(await readFile(new URL('../../tests/fixtures/platform.json', import.meta.url)));
+  const bundled = ' * Version: 3.2.0\n';
+  await writeFile(file, bundled);
+  await assert.rejects(updateStudioSqlite(site, assert.fail, async (url) => {
+    assert.equal(url, `https://downloads.wordpress.org/plugin/sqlite-database-integration.${platform.sqlite}.zip`);
+    return new Response('wrong archive');
+  }), /checksum mismatch/);
+  assert.equal(await readFile(file, 'utf8'), bundled);
+  for (const version of [platform.sqlite, '3.3.0']) {
+    await writeFile(file, ` * Version: ${version}\n`);
+    await updateStudioSqlite(site, assert.fail, assert.fail);
+  }
+  await rename(driver, join(mu, 'original'));
+  await symlink(join(mu, 'original'), driver, 'dir');
+  await assert.rejects(updateStudioSqlite(site, assert.fail, assert.fail), /symbolic link/);
 });
 
 test('Studio must run supported core before dev replaces installed plugins', () => {
@@ -94,7 +118,7 @@ test('lifecycle commands use the site list for missing registrations and leave W
   await Promise.all([mkdir(project), mkdir(bin), mkdir(studio, { recursive: true })]);
   const { marker, owner } = await ownedState(project, true);
   await writeFile(marker, JSON.stringify({ ...owner, created: true }));
-  await writeFile(join(studio, '../../package.json'), '{"name":"wp-studio","version":"2.5.0"}');
+  await writeFile(join(studio, '../../package.json'), '{"name":"wp-studio","version":"2.7.0"}');
   const updateBox = '\n╭───────────────────────────────────╮\n│ Run npm update -g wp-studio       │\n╰───────────────────────────────────╯\n';
   await writeFile(join(studio, 'main.mjs'), `
     import { existsSync, writeFileSync, rmSync } from 'node:fs';
@@ -216,7 +240,7 @@ test('a failed export startup reports the PHP download and exits with stdin stil
   const bin = join(root, 'bin');
   const studio = join(root, 'wp-studio');
   await mkdir(bin); await mkdir(join(studio, 'dist/cli'), { recursive: true });
-  await writeFile(join(studio, 'package.json'), JSON.stringify({ name: 'wp-studio', version: '2.5.0' }));
+  await writeFile(join(studio, 'package.json'), JSON.stringify({ name: 'wp-studio', version: '2.7.0' }));
   await writeFile(join(studio, 'dist/cli/main.mjs'), `
     import assert from 'node:assert/strict';
     import { getDefaultResultOrder } from 'node:dns';
@@ -264,7 +288,7 @@ test('a preserved file symlink gives Studio the physical setup file', async (t) 
   const studio = join(root, 'wp-studio');
   const content = join(root, 'content');
   await mkdir(bin); await mkdir(content); await mkdir(join(studio, 'dist/cli'), { recursive: true });
-  await writeFile(join(studio, 'package.json'), JSON.stringify({ name: 'wp-studio', version: '2.5.0' }));
+  await writeFile(join(studio, 'package.json'), JSON.stringify({ name: 'wp-studio', version: '2.7.0' }));
   await writeFile(join(studio, 'dist/cli/main.mjs'), `
     import { mkdirSync, readFileSync } from 'node:fs';
     if (process.argv.includes('--avoid-telemetry')) process.argv.splice(process.argv.indexOf('--avoid-telemetry'), 1);
@@ -676,14 +700,29 @@ test('the address reaches WordPress before it loads, from one line in wp-config.
   assert.match(commented, /sp-dev-address\.php/);
 });
 
-test('--host passes connections to the loopback listener untouched and lets go of them when it closes', { timeout: 20000 }, async (t) => {
-  const body = '<a href="http://localhost:8791/">kept as WordPress wrote it</a>';
-  const upstream = createServer((request, response) => response.end(`${request.headers.host} ${body}`));
+test('--host relays the requested site to Studio with its local Host header', { timeout: 20000 }, async (t) => {
+  const upstream = createServer((incoming, response) => {
+    response.writeHead(201, { 'x-upstream-host': incoming.headers.host });
+    response.write(`${incoming.method} ${incoming.url} `);
+    incoming.pipe(response);
+  });
   await new Promise((done) => upstream.listen(0, 'localhost', done));
   t.after(() => { upstream.closeAllConnections(); upstream.close(); });
-  const relay = await forward('127.0.0.1', 0, upstream.address().port);
-  const response = await fetch(`http://127.0.0.1:${relay.port}/`);
-  assert.equal(await response.text(), `127.0.0.1:${relay.port} ${body}`);
+  const relay = await forward('127.0.0.1', 0, upstream.address().port, 'https://box.example.test');
+  t.after(() => relay.close());
+  const response = await fetch(`http://127.0.0.1:${relay.port}/post?draft=1`, { method: 'POST', body: 'content' });
+  assert.equal(response.status, 201);
+  assert.equal(response.headers.get('x-upstream-host'), `localhost:${upstream.address().port}`);
+  assert.equal(await response.text(), 'POST /post?draft=1 content');
+
+  const status = (host) => new Promise((resolve, reject) => {
+    request({ hostname: '127.0.0.1', port: relay.port, headers: { host } }, (res) => {
+      res.resume();
+      resolve(res.statusCode);
+    }).on('error', reject).end();
+  });
+  assert.equal(await status('box.example.test'), 201);
+  assert.equal(await status('other.example.test'), 403);
   // A browser's idle connection (this one is kept alive) does not keep spacepress dev from stopping.
   await relay.close();
   await assert.rejects(fetch(`http://127.0.0.1:${relay.port}/`));

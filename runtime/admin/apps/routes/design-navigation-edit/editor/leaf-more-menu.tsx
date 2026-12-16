@@ -2,7 +2,6 @@ import { chevronUp, chevronDown, moreVertical } from '@wordpress/icons';
 import { DropdownMenu, MenuItem, MenuGroup } from '@wordpress/components';
 import { useDispatch, useSelect } from '@wordpress/data';
 import { __, sprintf } from '@wordpress/i18n';
-// @ts-expect-error - No type declarations available for @wordpress/block-editor
 import { BlockTitle, store as blockEditorStore } from '@wordpress/block-editor';
 
 const POPOVER_PROPS = {
@@ -23,7 +22,7 @@ export default function LeafMoreMenu( {
 	const removeLabel = sprintf(
 		/* translators: %s: block name */
 		__( 'Remove %s', 'spacepress-admin' ),
-		BlockTitle( { clientId, maximumLength: 25 } )
+		BlockTitle( { clientId, maximumLength: 25 } ) ?? __( 'block', 'spacepress-admin' )
 	);
 
 	const rootClientId = useSelect(

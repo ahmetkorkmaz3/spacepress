@@ -1,1 +1,1 @@
-<?php return array('name' => '@spacepress-admin/dataviews', 'dependencies' => array('react', 'react-dom', 'wp-data', 'wp-date', 'wp-hooks', 'wp-i18n'), 'moduleDependencies' => array(), 'version' => 'fdf3c645929786c60059');
+<?php return array('name' => '@spacepress-admin/dataviews', 'dependencies' => array('react', 'react-dom', 'wp-data', 'wp-date', 'wp-hooks', 'wp-i18n'), 'moduleDependencies' => array(), 'version' => '0283c6783217625cbebb');

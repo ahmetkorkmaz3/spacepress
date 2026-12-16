@@ -1,11 +1,10 @@
 import { useMemo, useState } from 'react';
-// @ts-expect-error - @wordpress/block-editor does not ship declarations.
 import { BlockPreview, store as blockStore } from '@wordpress/block-editor';
-import { __experimentalGetBlockLabel as getBlockLabel, cloneSanitizedBlock, createBlock, getBlockType, hasBlockSupport, type Block } from '@wordpress/blocks';
+import { getBlockLabel, __experimentalGetBlockLabel, cloneSanitizedBlock, createBlock, getBlockType, hasBlockSupport, type Block } from '@wordpress/blocks';
 import { useRefEffect } from '@wordpress/compose';
 import { mountCanvasStyles, onCanvasLoad } from './site-layout';
 import { Button, Modal, SearchControl } from '@wordpress/components';
-import { useDispatch, useSelect } from '@wordpress/data';
+import { useDispatch, useSelect, type CurriedSelectorsOf } from '@wordpress/data';
 import { __, sprintf } from '@wordpress/i18n';
 import { grid } from '@wordpress/icons';
 import { IconButton } from '@wordpress/ui';
@@ -19,16 +18,7 @@ declare global {
 	}
 }
 
-type Selectors = {
-	getBlockInsertionPoint(): { index: number; rootClientId?: string };
-	getGlobalBlockCount( name: string ): number;
-	getBlockParents( id: string ): string[];
-	getBlockEditingMode( id: string ): string;
-	areInnerBlocksControlled( id: string ): boolean;
-	canInsertBlockType( name: string, root: string ): boolean;
-	getBlocksByName( names: string[] ): string[];
-	getBlock( id: string ): Block | null;
-};
+type Selectors = CurriedSelectorsOf< typeof blockStore >;
 
 function available( blocks: Selectors, id: string ) {
 	return blocks.getBlockEditingMode( id ) === 'default' && ! blocks.areInnerBlocksControlled( id );
@@ -93,7 +83,7 @@ function LibraryDialog( { names, layout, styles, close }: PreviewStyles & { name
 	const matches = Object.entries( entries ).flatMap( ( [ name, block ] ) => {
 		const type = getBlockType( name );
 		if ( ! type ) return [];
-		const label = block && getBlockLabel( type, block.attributes, 'list-view' );
+		const label = block && ( getBlockLabel ?? __experimentalGetBlockLabel )( type, block.attributes, 'list-view' );
 		const title = type.title;
 		return [ title, label ].join( ' ' ).toLowerCase().includes( query.trim().toLowerCase() )
 			? [ { name, title, label, block } ] : [];

@@ -1,4 +1,4 @@
-import { lazy, useRef } from 'react';
+import { lazy, useRef, type ComponentProps } from 'react';
 import { unlock } from '@spacepress-admin/admin-toolkit';
 import { Disabled } from '@wordpress/components';
 import {
@@ -7,7 +7,6 @@ import {
 	BlockList,
 	__unstableIframe as Iframe,
 	__unstableEditorStyles as EditorStyles,
-	// @ts-expect-error - @wordpress/block-editor is not typed
 } from '@wordpress/block-editor';
 import '../media-modal';
 
@@ -39,9 +38,9 @@ function EditorPreview( {
 	template?: Record< string, unknown >[];
 	postType: string | undefined;
 	postId: string | undefined;
-	settings: Record< string, unknown >;
+	settings: ComponentProps< typeof EditorStyles >;
 } ) {
-	const iframeBodyRef = useRef< HTMLElement >();
+	const iframeRef = useRef< HTMLIFrameElement >( null );
 
 	return (
 		<div className="spacepress-admin-site-editor">
@@ -52,12 +51,12 @@ function EditorPreview( {
 				>
 					<Iframe
 						onLoad={ () => {
-							if ( iframeBodyRef.current ) {
-								iframeBodyRef.current.style.height = '100%';
-								iframeBodyRef.current.style.width = '100%';
+							if ( iframeRef.current ) {
+								iframeRef.current.style.height = '100%';
+								iframeRef.current.style.width = '100%';
 							}
 						} }
-						ref={ iframeBodyRef }
+						ref={ iframeRef }
 					>
 						<Disabled>
 							<EditorStyles styles={ settings.styles } />

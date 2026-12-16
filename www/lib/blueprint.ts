@@ -5,9 +5,9 @@
 // compiler returned written file by file and SpacePress's other plugins from the published zips.
 // The page and tests/playground/ both build it with this module, so the tests boot what a visitor gets.
 //
-// Two steps make up for what Playground lacks, both checked against @wp-playground/cli 3.1.58:
-// - Its bundled SQLite Database Integration is 3.1.1; SpacePress's runtime needs 3.1.2 or later
-//   (src/platform.rs), so the blueprint unpacks that release over it.
+// Two steps prepare Playground for the SpacePress runtime:
+// - Install the platform's SQLite Database Integration release over Playground's bundled copy.
+//   The driver requires 64-bit integers in PHP, including on WebAssembly.
 // - Its PHP has no OpenSSL config file, so openssl_pkey_new() fails and SpacePress's sign-in plugin
 //   can't create its signing key on activation. A must-use plugin writes an empty config, before
 //   any other plugin loads, on every request (Playground doesn't keep /root between requests).

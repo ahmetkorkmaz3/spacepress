@@ -1,5 +1,4 @@
 import { useLayoutEffect, useState } from 'react';
-// @ts-expect-error - @wordpress/block-editor does not ship declarations.
 import { store as blockStore } from '@wordpress/block-editor';
 import { getBlockType, hasBlockSupport } from '@wordpress/blocks';
 import { useDispatch, useSelect } from '@wordpress/data';
@@ -46,7 +45,7 @@ export function SectionFocus( { body, deck, initial, design }: {
 		const ids: string[] = blocks.getBlockOrder();
 		const selected = blocks.getSelectedBlockClientId();
 		const root = selected && blocks.getBlockHierarchyRootClientId( selected );
-		const id = [ root, last, ids[ initial ?? 0 ], ids[ 0 ] ].find( ( value ) => ids.includes( value ) );
+		const id = [ root, last, ids[ initial ?? 0 ], ids[ 0 ] ].find( ( value ) => value != null && ids.includes( value ) );
 		const name = id && blocks.getBlockName( id );
 		return {
 			order: ids,
@@ -100,8 +99,9 @@ export function SectionFocus( { body, deck, initial, design }: {
 			event.preventDefault();
 			// Forward Delete tries the parent's next sibling first. Target
 			// the visible pair instead, respecting locks and non-mergeable fields.
-			if ( sibling && blocks.canRemoveBlock( id ) && blocks.canRemoveBlock( sibling ) &&
-				getBlockType( blocks.getBlockName( id ) )?.merge ) {
+			const name = blocks.getBlockName( id );
+			if ( sibling && name && blocks.canRemoveBlock( id ) && blocks.canRemoveBlock( sibling ) &&
+				getBlockType( name )?.merge ) {
 				void mergeBlocks( id, sibling );
 			}
 		};

@@ -3,7 +3,6 @@ import type { Field, DataViewRenderFieldProps } from '@spacepress-admin/dataview
 import { __ } from '@wordpress/i18n';
 import { useMemo } from '@wordpress/element';
 import { parse } from '@wordpress/blocks';
-// @ts-expect-error - @wordpress/block-editor is not fully typed
 import { BlockPreview } from '@wordpress/block-editor';
 import { EditorProvider } from '@wordpress/editor';
 import './style.scss';

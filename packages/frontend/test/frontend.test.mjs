@@ -17,6 +17,23 @@ async function fixture(t) {
   return project;
 }
 
+test('old Solid entries cannot silently rebuild as React', async (t) => {
+  const root = await fixture(t);
+  const frameworks = { solid: ['browser/*.tsx'] };
+  const source = 'browser/index.tsx';
+  await writeFile(path.join(root, source), 'export default <button />;');
+  const message = /remove frameworks\.solid and rerun buildFrontend/;
+  await assert.rejects(buildFrontend({ root, entries: { main: source }, frameworks }), message);
+  await mkdir(path.join(root, '.sp'));
+  const record = { entries: { main: { source } }, frameworks };
+  await writeFile(path.join(root, '.sp/frontend-dev.json'), JSON.stringify(record));
+  await assert.rejects(rebuildFrontend({ root }), message);
+  await assert.rejects(serveFrontend({
+    root, ...record, host: '127.0.0.1', site: 'http://127.0.0.1:8881',
+    reach: async ({ port }) => `http://127.0.0.1:${port}`,
+  }), message);
+});
+
 test('builds browser entries and native Tailwind utilities with route-level assets', async (t) => {
   const root = await fixture(t);
   const file = (name, content) => writeFile(path.join(root, name), content);

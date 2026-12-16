@@ -1,5 +1,4 @@
 import { __ } from '@wordpress/i18n';
-// @ts-expect-error - WordPress private APIs
 import { privateApis as blockEditorPrivateApis } from '@wordpress/block-editor';
 import { __experimentalText as Text } from '@wordpress/components';
 import { unlock } from '@spacepress-admin/admin-toolkit';

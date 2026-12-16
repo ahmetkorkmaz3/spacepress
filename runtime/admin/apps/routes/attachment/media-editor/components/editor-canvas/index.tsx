@@ -5,12 +5,10 @@ import { useSelect } from '@wordpress/data';
 import { store as coreStore, useEntityId } from '@wordpress/core-data';
 import MediaRenderer from '../media-renderer';
 import { useMediaEditorState } from '../../provider/with-media-editor-state-provider';
-import type { MediaItem } from '../../types';
 
 export default function MediaEditorCanvas() {
-	/* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument */
 	const postId = useEntityId( 'postType', 'attachment' );
-	const post = useSelect< MediaItem | undefined >(
+	const post = useSelect(
 		( select ) =>
 			select( coreStore ).getEntityRecord(
 				'postType',
@@ -20,7 +18,6 @@ export default function MediaEditorCanvas() {
 			),
 		[ postId ]
 	);
-	/* eslint-enable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument */
 	const { isImageEditorOpen } = useMediaEditorState();
 	if ( ! post ) {
 		return null;

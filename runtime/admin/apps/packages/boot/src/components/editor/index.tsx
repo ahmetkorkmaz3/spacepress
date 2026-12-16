@@ -38,7 +38,8 @@ type SiteEditorProps = {
 function PublishedLink() {
 	const { permalink, label } = useSelect( ( select ) => {
 		const editor = select( editorStore );
-		const type = select( coreStore ).getPostType( editor.getCurrentPostType() );
+		const postType = editor.getCurrentPostType();
+		const type = postType ? select( coreStore ).getPostType( postType ) : undefined;
 		return {
 			permalink: type && editor.isCurrentPostPublished() && editor.getPermalink(),
 			label: type?.labels?.view_item,

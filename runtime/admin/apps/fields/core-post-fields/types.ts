@@ -1,5 +1,6 @@
+import type { Block } from '@wordpress/blocks';
 import type { Post } from '@wordpress/core-data';
 
-export interface PostWithContent extends Post {
-	blocks?: Array< Record< string, unknown > >;
-}
+export type PostWithContent = Post & {
+	blocks?: Block[];
+};

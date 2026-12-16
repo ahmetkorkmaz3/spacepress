@@ -26,6 +26,8 @@ add_filter('script_module_loader_src', static function ($src, $id) {
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
 
+const viteOrigin = (host, port) => `http://${host.includes(':') ? `[${host}]` : host}:${port}`;
+
 // Where a browser that has the site open reaches Vite, which listens on `host`:
 //   ''      the site's own address: something in front of the site passes /__sp_vite/ on to Vite,
 //           found by asking the site for Vite's ping. The only way for an https site, whose pages
@@ -45,7 +47,7 @@ export async function viteAddress({ site, local, host, listen, port, ping, token
     }
   }
   if (announced.protocol !== 'http:') return null;
-  const direct = `http://${host.includes(':') ? `[${host}]` : host}:${port}`;
+  const direct = viteOrigin(host, port);
   if (listen) return direct;
   return LOOPBACK.has(announced.hostname) ? direct : null;
 }
@@ -105,7 +107,7 @@ export async function startFrontend(project, managed, { site, local, host, liste
     await write(managed.marker, managed.owner);
   }
   if (!server.paths) {
-    console.log(`Fast Refresh is off: ${site} does not pass /__sp_vite/ on to Vite, so browser entries load as built and each save rebuilds them. To turn it on, point that path of your proxy at http://localhost:${server.port}/__sp_vite/ and start again.`);
+    console.log(`Fast Refresh is off: ${site} does not pass /__sp_vite/ on to Vite, so browser entries load as built and each save rebuilds them. To turn it on, point that path of your proxy at ${viteOrigin(host, server.port)}/__sp_vite/ and start again.`);
     return;
   }
   const publish = async () => {

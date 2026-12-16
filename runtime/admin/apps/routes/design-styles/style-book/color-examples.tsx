@@ -3,7 +3,6 @@ import { __experimentalGrid as Grid } from '@wordpress/components';
 import {
 	getColorClassName,
 	__experimentalGetGradientClass,
-	// @ts-expect-error - WordPress block editor module doesn't have proper types
 } from '@wordpress/block-editor';
 import type { Color, Gradient } from '@spacepress-admin/global-styles-engine';
 

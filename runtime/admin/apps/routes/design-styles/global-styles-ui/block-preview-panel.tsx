@@ -1,4 +1,3 @@
-// @ts-expect-error - No type declarations available for @wordpress/block-editor
 import { BlockPreview } from '@wordpress/block-editor';
 import { getBlockType, getBlockFromExample } from '@wordpress/blocks';
 import { __experimentalSpacer as Spacer } from '@wordpress/components';

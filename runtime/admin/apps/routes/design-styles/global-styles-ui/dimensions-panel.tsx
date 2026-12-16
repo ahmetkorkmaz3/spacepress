@@ -1,4 +1,3 @@
-// @ts-expect-error - WordPress private APIs
 import { privateApis as blockEditorPrivateApis } from '@wordpress/block-editor';
 import { useMemo } from '@wordpress/element';
 import { unlock } from '@spacepress-admin/admin-toolkit';

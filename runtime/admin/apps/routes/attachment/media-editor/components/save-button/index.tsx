@@ -95,7 +95,7 @@ export default function MediaEditorSaveButton( {
 				'postType',
 				'attachment',
 				postId,
-				{ throwOnError: true, isCached: false }
+				{ throwOnError: true }
 			);
 			return response;
 		} catch {

@@ -5,7 +5,7 @@ the suites, and where things live. The [README](README.md) is the front page.
 
 ## Toolchain
 
-Rust 1.100 (`rust-toolchain` pins it), PHP 8.2+ with `pdo_sqlite`, `mbstring`,
+Rust 1.100 (`rust-toolchain` pins it), 64-bit PHP 8.2+ with `pdo_sqlite` (SQLite 3.37.0+), `mbstring`,
 `gd`, `fileinfo`, `curl` and `zip` (the PHP suites boot WordPress in-process on
 the SQLite Database Integration plugin; `spacepress build` also lints with `php -l`
 when a host PHP executable is available),
@@ -13,10 +13,11 @@ Node 22.18+, npm, and TypeScript 5.9
 (`npm install --global typescript@5.9.3`). `cargo build --release` produces
 `target/release/spacepress`, stripped of debug symbols (`[profile.release]` in `Cargo.toml`).
 
-`spacepress dev` uses pinned WordPress Studio CLI 2.5.0 through npm and needs no
+`spacepress dev` uses pinned WordPress Studio CLI 2.7.0 through npm and needs no
 Docker or host PHP. It selects the stable WordPress update offered from the 7.2 floor,
-then pins that version for the site, with PHP 8.4 and SQLite Database
-Integration 3.1.3. The host PHP requirements above are for the PHP suites.
+then pins that version for the site with PHP 8.4. SpacePress updates Studio's
+bundled SQLite Database Integration 3.2.0 to 3.2.1 on its dev and export sites.
+The host PHP requirements above are for the PHP suites.
 The reference WordPress/MariaDB suites and the separate
 showcase launcher still need Docker with Compose, plus `bash` 4+, `python3`,
 `curl`, `sha256sum` and `rsync` on the host.
@@ -218,7 +219,7 @@ subdirectory lane) below the system temporary directory, printed at the start
 of the run, or to `SP_ADMIN_BROWSER_OUTPUT`.
 The committed admin bundle is rebuilt on Linux; CI checks it byte-for-byte.
 
-`tests/wp/coediting/run.sh` runs the separate Gutenberg 24.4.1 collaboration
+`tests/wp/coediting/run.sh` runs the separate Gutenberg 24.6.0 collaboration
 fixture after building the compiler and admin bundle. It creates a new local
 WordPress/MariaDB stack and retains its database, audit history, and ownership
 receipt. `SP_COEDITING_COMPILER` selects a compiler outside `target/debug`.

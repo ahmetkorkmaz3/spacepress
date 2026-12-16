@@ -10,7 +10,7 @@ final class Platform {
 	public const MYSQL     = '8.0';
 	public const MARIADB   = '10.11';
 	/** The SQLite Database Integration plugin (WordPress Playground, sites without a MySQL server). */
-	public const SQLITE  = '3.1.2';
+	public const SQLITE  = '3.2.1';
 	public const PLUGINS = array(
 		'secure-custom-fields' => array(
 			'version' => '6.9.7',
