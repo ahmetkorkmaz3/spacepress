@@ -2267,6 +2267,8 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
     assert_eq!(seen["spellings"], json!([false, false, false, false, false]));
     assert_eq!(seen["bare about"], json!([301, false]));
     // A render that began before forget() leaves no file behind.
+    assert_eq!(seen["evicted render"], false);
+    assert_eq!(seen["late publication"], json!([false, true]));
     assert_eq!(seen["forget race"], json!([false, false]));
     // A prebuilt address longer than the read index holds can't be recorded, so no write would
     // rebuild its file: neither the page nor its twin is written, and it renders per request.

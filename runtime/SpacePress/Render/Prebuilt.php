@@ -130,9 +130,14 @@ final class Prebuilt {
 		// Marked before the files go: a render already running in another process writes nothing,
 		// and a full build that began before now records nothing (write(), build()).
 		update_option( self::FORGOTTEN, microtime( true ), false );
-		if ( is_dir( self::dir() ) ) {
-			self::remove( self::dir() );
-		}
+		$dir = self::dir();
+		self::withdraw(
+			static function () use ( $dir ): void {
+				if ( is_dir( $dir ) ) {
+					self::remove( $dir );
+				}
+			}
+		);
 		delete_option( self::option() );
 		\SpacePress\Wp\NginxStatic::revoke();
 		\SpacePress\Wp\NginxStatic::purgeBuild( self::build_id() );
@@ -890,7 +895,7 @@ final class Prebuilt {
 			return true;
 		}
 		if ( null !== self::$plugin ) {
-			\SpacePress\Wp\NginxStatic::writePage( self::$plugin, self::build_id(), $path, $body_html, $html, $fence );
+			\SpacePress\Wp\NginxStatic::writePage( self::$plugin, self::build_id(), $path, $body_html, $html, $fence, $started );
 		}
 		if ( ! $twin_ok || ! self::write( $md, (string) wp_remote_retrieve_body( $markdown ), $path, $started ) ) {
 			@unlink( $md );
@@ -909,11 +914,29 @@ final class Prebuilt {
 			return false;
 		}
 		$tmp = $file . '.' . bin2hex( random_bytes( 4 ) ) . '.tmp';
-		if ( file_put_contents( $tmp, $bytes ) !== strlen( $bytes ) || max( self::stale_since( $path ), self::forgotten() ) >= $started ) {
+		// Hold only the final check and rename under the same lock as withdrawal.
+		// The lock lives above the build so forget() cannot remove it.
+		$written = file_put_contents( $tmp, $bytes ) === strlen( $bytes ) && \SpacePress\Wp\NginxStatic::withLock(
+			dirname( self::dir() ),
+			static fn (): bool => self::current( $path, $started ) && rename( $tmp, $file )
+		);
+		if ( ! $written ) {
 			@unlink( $tmp );
-			return false;
 		}
-		return rename( $tmp, $file );
+		return $written;
+	}
+
+	/** @internal Recheck under the private or public publication lock. */
+	public static function current( string $path, float $started ): bool {
+		return max( self::stale_since( $path ), self::forgotten() ) < $started;
+	}
+
+	/** Even when the cache is read-only, try to withdraw existing copies. */
+	private static function withdraw( callable $remove ): void {
+		$root = dirname( self::dir() );
+		if ( ( ! is_dir( $root ) && ! wp_mkdir_p( $root ) ) || false === \SpacePress\Wp\NginxStatic::withLock( $root, $remove ) ) {
+			$remove();
+		}
 	}
 
 	/** Removes the files of paths the build no longer lists. */
@@ -936,16 +959,17 @@ final class Prebuilt {
 		\SpacePress\Wp\NginxStatic::pruneBuild( self::build_id(), $listed );
 	}
 
-	/** When a write last named this path (`stale()`), as a Unix time; 0 for never. */
-	/**
-	 * When a write last named this path (`stale()`), as a Unix time; 0 for never. Read from the
-	 * database each time, past the object cache, so a long batch sees a write made during it.
-	 */
-	private static function stale_since( string $path ): float {
+	/** Read past the object cache so a long batch sees writes by other processes. */
+	private static function marks(): array {
 		global $wpdb;
 		$raw   = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::MARKS ) );
 		$marks = is_string( $raw ) ? maybe_unserialize( $raw ) : null;
-		return is_array( $marks ) ? (float) ( $marks[ $path ] ?? 0 ) : 0.0;
+		return is_array( $marks ) ? $marks : array();
+	}
+
+	private static function stale_since( string $path ): float {
+		$marks = self::marks();
+		return max( (float) ( $marks[ $path ] ?? 0 ), (float) ( $marks[''] ?? 0 ) );
 	}
 
 	/** When `forget()` last ran, as a Unix time; 0 for never. Read from the database, as `staleSince()`. */
@@ -1021,17 +1045,29 @@ final class Prebuilt {
 		if ( array() === $hit ) {
 			return array();
 		}
-		$marks = get_option( self::MARKS );
-		$marks = is_array( $marks ) ? array_filter( $marks, static fn ( float $at ): bool => $at + self::MAX_AGE > microtime( true ) ) : array();
-		foreach ( array_keys( $hit ) as $path ) {
-			foreach ( self::files( $path ) as $file ) {
-				@unlink( $file );
+		$files = array_map( self::files( ... ), array_keys( $hit ) );
+		self::withdraw(
+			static function () use ( $hit, $files ): void {
+				$now   = microtime( true );
+				$marks = array_filter( self::marks(), static fn ( float $at ): bool => $at + self::MAX_AGE > $now );
+				foreach ( array_keys( $hit ) as $path ) {
+					unset( $marks[ $path ] );
+					$marks[ $path ] = $now;
+				}
+				// Remember the newest evicted timestamp. A slow render of an evicted
+				// path must still be rejected, even during a large bulk edit.
+				if ( count( $marks ) > 500 ) {
+					$floor     = max( array_slice( $marks, 0, -499, true ) );
+					$marks     = array( '' => $floor ) + array_slice( $marks, -499, null, true );
+				}
+				update_option( self::MARKS, $marks, false );
+				foreach ( $files as $pair ) {
+					foreach ( $pair as $file ) {
+						@unlink( $file );
+					}
+				}
 			}
-			// Keep refreshed markers at the end so the cap evicts the oldest writes.
-			unset( $marks[ $path ] );
-			$marks[ $path ] = microtime( true );
-		}
-		update_option( self::MARKS, array_slice( $marks, -500, null, true ), false );
+		);
 		// Invalidate the public hardlinks too, even without a host purge callback.
 		\SpacePress\Wp\NginxStatic::purgePaths( $paths );
 

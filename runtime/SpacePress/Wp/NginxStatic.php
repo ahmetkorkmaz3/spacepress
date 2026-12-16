@@ -242,7 +242,7 @@ final class NginxStatic {
 	 * Mirror a single public static HTML page into `<mirrorRoot>/v/<build>/<path>/index.html`.
 	 * Link the private prebuild when available. The four-argument API also accepts standalone HTML.
 	 */
-	public static function writePage( Plugin $plugin, string $build, string $urlPath, string $html, ?string $prebuilt = null, ?int $expected_fence = null ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
+	public static function writePage( Plugin $plugin, string $build, string $urlPath, string $html, ?string $prebuilt = null, ?int $expected_fence = null, ?float $started = null ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
 		if ( ! self::mirrorEnabled( $plugin ) || ! self::isValidBuildId( $build ) ) {
 			return false;
 		}
@@ -275,9 +275,13 @@ final class NginxStatic {
 			return false;
 		}
 		$target = $dir_real . '/index.html';
+		$path   = $urlPath; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase
 		return self::withLock(
 			$v_real,
-			static function () use ( $v_real, $expected_fence, $prebuilt, $target, $html, $allowed ): bool {
+			static function () use ( $v_real, $expected_fence, $prebuilt, $target, $html, $allowed, $path, $started ): bool {
+				if ( null !== $started && ! \SpacePress\Render\Prebuilt::current( $path, $started ) ) {
+					return false;
+				}
 				if ( ( null !== $expected_fence && self::readFence( $v_real ) !== $expected_fence ) || ! self::isPublicInDatabase() ) {
 					return false;
 				}
@@ -393,7 +397,7 @@ final class NginxStatic {
 	 * @param callable(): T $callback
 	 * @return T|false
 	 */
-	private static function withLock( string $v_root, callable $callback ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
+	public static function withLock( string $v_root, callable $callback ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid
 		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Lock file open fails closed on read-only storage.
 		$handle = @fopen( $v_root . '/' . self::LOCK_FILE, 'c+b' );
 		if ( false === $handle ) {

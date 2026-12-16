@@ -422,6 +422,10 @@ update_option( 'sp_prebuilt_stale', $marks, false );
 	}
 );
 
+// The previous /older/1 marker was evicted. Even an old in-flight render
+// whose URL no longer has a history entry cannot restore that page.
+$out['evicted render'] = $m->invoke( null, \SpacePress\Render\Prebuilt::dir() . '/older/1.html', 'old', '/older/1', $marks['/about'] - 1 );
+
 // A cold mirror needs the final Action Scheduler batch before it can serve the site.
 // Use the HTTP filter for the many pages here. The earlier cases exercise the loopback.
 add_filter(
@@ -474,6 +478,15 @@ clearstatcache();
 $out['targeted batch'] = array(
 	is_file( "$cold/c/about/index.html" ),
 	$link['ino'] === lstat( "$cold/c" )['ino'],
+);
+// Delay public publication until after invalidation and a newer render.
+$prior = microtime( true ) - 1;
+\SpacePress\Render\Prebuilt::stale( array( '/about' ) );
+\SpacePress\Render\Prebuilt::build( array( '/about' ) );
+$build = basename( readlink( "$cold/c" ) );
+$out['late publication'] = array(
+	\SpacePress\Wp\NginxStatic::writePage( \SpacePress\Wp\Runtime::plugin(), $build, '/about', 'old', null, null, $prior ),
+	file_get_contents( "$cold/c/about/index.html" ) === file_get_contents( \SpacePress\Render\Prebuilt::dir() . '/about.html' ),
 );
 // The host may rotate the public generation without changing the app build.
 do_action( 'init' );
