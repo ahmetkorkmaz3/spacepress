@@ -4,26 +4,26 @@
   "maintainedBy": "SpacePress (in-tree under runtime/admin/)",
   "historicalOrigin": "Adapted from Automattic CIAB Admin / next-admin (GPL-2.0-or-later); maintained directly in this repository.",
   "wordpressPackages": {
-    "release": "WPDS and its dependencies (2026-12-02 stable npm publish), editor based on Gutenberg v23.9.0 (2026-08-26)",
+    "release": "WordPress 7.2 minimum, stable Gutenberg npm packages as of 2026-12-16. Jest tooling remains on the existing test presets.",
     "allowPrereleaseCanaries": false,
     "keyPins": {
-      "@wordpress/admin-ui": "3.3.0",
-      "@wordpress/block-editor": "17.0.0",
-      "@wordpress/components": "45.1.0",
-      "@wordpress/core-data": "7.54.0",
-      "@wordpress/dataviews": "22.2.0",
-      "@wordpress/editor": "14.54.0",
-      "@wordpress/element": "10.3.0",
-      "@wordpress/fields": "0.53.0",
-      "@wordpress/i18n": "7.3.0",
-      "@wordpress/icons": "21.1.0",
-      "@wordpress/route": "0.27.0",
-      "@wordpress/theme": "5.1.0",
-      "@wordpress/ui": "0.28.0"
+      "@wordpress/admin-ui": "3.4.1",
+      "@wordpress/block-editor": "20.3.1",
+      "@wordpress/components": "45.2.1",
+      "@wordpress/core-data": "9.4.1",
+      "@wordpress/dataviews": "22.3.1",
+      "@wordpress/editor": "16.4.1",
+      "@wordpress/element": "10.4.1",
+      "@wordpress/fields": "0.54.1",
+      "@wordpress/i18n": "7.4.1",
+      "@wordpress/icons": "21.2.1",
+      "@wordpress/route": "0.28.1",
+      "@wordpress/theme": "5.2.1",
+      "@wordpress/ui": "0.29.1"
     }
   },
-  "workspaceSha256": "41dde03d006091d4cf5262741501a98c8f393976ac696b432d868405a0af671e",
-  "lockfileSha256": "5059a796e8a9309b23fe0b48f491bd7377c4b15535633133d3aebead8bc2ecf9",
+  "workspaceSha256": "0b6c421b1e78e2f32726db25f2376d9161840c3e92cf4f11da56e97f8945794d",
+  "lockfileSha256": "8244f4787e3cb1fafdc17e3e56c31460f7cf0640dc6fb2f2000827abad4a40fe",
   "privateApiBoundary": {
     "adr": "docs/decisions/2026-12-03-admin-upstream-decoupling.md",
     "unlockedPackages": [

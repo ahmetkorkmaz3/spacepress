@@ -7,7 +7,6 @@ import {
 	shadow as shadowIcon,
 } from '@wordpress/icons';
 import { __ } from '@wordpress/i18n';
-// @ts-expect-error - WordPress private APIs
 import { privateApis as blockEditorPrivateApis } from '@wordpress/block-editor';
 import type { GlobalStylesSettings } from '@spacepress-admin/global-styles-engine';
 import { unlock } from '@spacepress-admin/admin-toolkit';

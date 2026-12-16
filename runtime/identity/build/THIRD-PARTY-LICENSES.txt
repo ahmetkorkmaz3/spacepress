@@ -583,7 +583,7 @@ SOFTWARE.
 
 ---
 
-@wordpress/a11y@5.3.0 ("GPL-2.0-or-later")
+@wordpress/a11y@5.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -1376,7 +1376,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/components@45.1.0 ("GPL-2.0-or-later")
+@wordpress/components@45.2.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -2169,7 +2169,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/compose@9.3.0 ("GPL-2.0-or-later")
+@wordpress/compose@9.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -2962,7 +2962,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/data@11.3.0 ("GPL-2.0-or-later")
+@wordpress/data@11.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -3755,7 +3755,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/dataviews@22.2.0 ("GPL-2.0-or-later")
+@wordpress/dataviews@22.3.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -4548,7 +4548,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/date@6.3.0 ("GPL-2.0-or-later")
+@wordpress/date@6.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -5341,7 +5341,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/deprecated@5.3.0 ("GPL-2.0-or-later")
+@wordpress/deprecated@5.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -6134,7 +6134,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/dom-ready@5.3.0 ("GPL-2.0-or-later")
+@wordpress/dom-ready@5.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -6927,7 +6927,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/dom@5.3.0 ("GPL-2.0-or-later")
+@wordpress/dom@5.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -7720,7 +7720,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/element@10.3.0 ("GPL-2.0-or-later")
+@wordpress/element@10.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -8513,7 +8513,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/escape-html@4.3.0 ("GPL-2.0-or-later")
+@wordpress/escape-html@4.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -9306,7 +9306,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/hooks@5.3.0 ("GPL-2.0-or-later")
+@wordpress/hooks@5.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -10099,7 +10099,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/html-entities@5.3.0 ("GPL-2.0-or-later")
+@wordpress/html-entities@5.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -10892,7 +10892,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/i18n@7.3.0 ("GPL-2.0-or-later")
+@wordpress/i18n@7.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -11685,7 +11685,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/icons@21.1.0 ("GPL-2.0-or-later")
+@wordpress/icons@21.2.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -12478,7 +12478,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/is-shallow-equal@6.3.0 ("GPL-2.0-or-later")
+@wordpress/is-shallow-equal@6.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -13271,7 +13271,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/kebab-case@2.3.0 ("GPL-2.0-or-later")
+@wordpress/kebab-case@2.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -14064,7 +14064,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/keycodes@5.3.0 ("GPL-2.0-or-later")
+@wordpress/keycodes@5.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -14857,7 +14857,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/primitives@5.3.0 ("GPL-2.0-or-later")
+@wordpress/primitives@5.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -15650,7 +15650,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/priority-queue@4.3.0 ("GPL-2.0-or-later")
+@wordpress/priority-queue@4.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -16443,7 +16443,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/private-apis@3.3.0 ("GPL-2.0-or-later")
+@wordpress/private-apis@3.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -17236,7 +17236,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/react-inert-value@2.3.0 ("GPL-2.0-or-later")
+@wordpress/react-inert-value@2.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -18029,7 +18029,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/redux-routine@6.3.0 ("GPL-2.0-or-later")
+@wordpress/redux-routine@6.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -18822,7 +18822,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/rich-text@9.0.0 ("GPL-2.0-or-later")
+@wordpress/rich-text@9.1.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -19615,7 +19615,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/theme@5.1.0 ("GPL-2.0-or-later")
+@wordpress/theme@5.2.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -20408,7 +20408,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/ui@0.28.0 ("GPL-2.0-or-later")
+@wordpress/ui@0.29.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -21201,7 +21201,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/undo-manager@2.3.0 ("GPL-2.0-or-later")
+@wordpress/undo-manager@2.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors
@@ -21994,7 +21994,7 @@ You may add additional accurate notices of copyright ownership.
 
 ---
 
-@wordpress/warning@4.3.0 ("GPL-2.0-or-later")
+@wordpress/warning@4.4.1 ("GPL-2.0-or-later")
 ## Gutenberg
 
     Copyright 2016-2026 by the contributors

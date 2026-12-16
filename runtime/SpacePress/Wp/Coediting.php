@@ -10,7 +10,7 @@ use SpacePress\Json;
 /** Authorization around Gutenberg's experimental, opaque collaboration documents. */
 final class Coediting {
 
-	public const VERSION  = '24.4.1';
+	public const VERSION  = '24.6.0';
 	public const DOCUMENT = '_crdt_document';
 	public const SNAPSHOT = '_crdt_autosave_snapshot';
 	public const HEADER   = 'X-SpacePress-Coediting-Schemas';

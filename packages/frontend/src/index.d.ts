@@ -8,7 +8,6 @@ export interface FrontendOptions {
   /** JSX uses React by default. Other JSX transforms are scoped to the supplied project-relative globs. */
   frameworks?: {
     preact?: string[];
-    solid?: string[];
     vue?: boolean;
   };
 }

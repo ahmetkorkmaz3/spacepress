@@ -169,7 +169,7 @@ async function preloadBlockContent(
 	return await Promise.all( promises );
 }
 
-async function preloadStylesPost( stylesPostId?: string ) {
+async function preloadStylesPost( stylesPostId?: string | number ) {
 	if ( ! stylesPostId ) {
 		return;
 	}
@@ -322,7 +322,7 @@ export async function canvasLoader(
 		} ),
 		resolveSelect( coreStore )
 			.__experimentalGetCurrentGlobalStylesId()
-			.then( ( id: string ) => preloadStylesPost( id ) ),
+			.then( preloadStylesPost ),
 		resolveSelect(
 			coreStore
 		).__experimentalGetCurrentThemeBaseGlobalStyles(),

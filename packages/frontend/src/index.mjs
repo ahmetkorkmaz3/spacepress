@@ -91,7 +91,7 @@ const frontendResolve = (root, reactAliases = projectReactAliases(root)) => ({
     ...appFallback(root),
     ...reactAliases,
   ],
-  dedupe: ['react', 'react-dom', 'preact', 'solid-js', 'vue'],
+  dedupe: ['react', 'react-dom', 'preact', 'vue'],
 });
 
 async function statIfPresent(file, inspect = lstat) {
@@ -239,37 +239,21 @@ function collectImmutableFiles(manifest, launchers = []) {
 async function frameworkPlugins(root, frameworks) {
   const plugins = [];
   const preact = frameworks.preact?.length ? createFilter(patterns(root, frameworks.preact)) : undefined;
-  const solid = frameworks.solid?.length ? patterns(root, frameworks.solid) : undefined;
+  if (frameworks.solid?.length) {
+    throw new Error('Solid JSX is no longer supported. Migrate the affected entries, remove frameworks.solid and rerun buildFrontend().');
+  }
 
   if (preact) {
-    const isSolid = solid && createFilter(solid);
     plugins.push({
       name: 'spacepress:preact',
       enforce: 'pre',
       transform(code, id) {
         const filename = id.split(/[?#]/, 1)[0];
         if (resourceQuery.test(id) || !/\.[jt]sx$/.test(filename) || !preact(filename)) return;
-        if (isSolid?.(filename)) this.error('A JSX file must match only one of the Preact and Solid include globs.');
         return transformWithOxc(code, filename, {
           jsx: { runtime: 'automatic', importSource: 'preact' },
           sourcemap: true,
         });
-      },
-    });
-  }
-  if (solid) {
-    const { default: solidPlugin } = await import('vite-plugin-solid');
-    // The Solid plugin applies its filter before stripping an import query.
-    const include = solid.flatMap((glob) => [glob, `${glob}[?]*`]);
-    plugins.push(solidPlugin({ include, exclude: resourceQuery, hot: false }), {
-      name: 'spacepress:solid-browser-exports',
-      configEnvironment: {
-        order: 'post',
-        handler(_name, config) {
-          // The Solid JSX transform is scoped to the app's globs. Dependencies use their compiled exports.
-          const resolve = config.resolve;
-          if (resolve?.conditions) resolve.conditions = resolve.conditions.filter((condition) => condition !== 'solid');
-        },
       },
     });
   }
@@ -439,7 +423,7 @@ export async function serveFrontend({ root, dir, host, port = 0, site, reach, en
       envPrefix: 'PUBLIC_',
       resolve: frontendResolve(root),
       optimizeDeps: { entries: [...modules.values()].map((entry) => entry.source) },
-      plugins: [tailwind(), react({ exclude: [resourceQuery, /\/node_modules\//, ...patterns(root, frameworks.preact), ...patterns(root, frameworks.solid)] }),
+      plugins: [tailwind(), react({ exclude: [resourceQuery, /\/node_modules\//, ...patterns(root, frameworks.preact)] }),
         ...await frameworkPlugins(root, frameworks), {
           name: 'spacepress:dev-launchers',
           resolveId(id) { if (modules.has(id)) return `\0${id}`; },

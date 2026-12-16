@@ -145,4 +145,4 @@ if ($sealed !== null) {
 }
 ```
 
-[Gutenberg](https://wordpress.org/plugins/gutenberg/) is optional. Add `gutenberg: "24.4.1"` under `plugins` to install the supported version. The allowed range is 24.4.1 up to, but excluding, 24.4.2. [Enable experimental collaboration in SpacePress Admin](/docs/operations/admin#enable-experimental-collaborative-editing).
+[Gutenberg](https://wordpress.org/plugins/gutenberg/) is optional. Add `gutenberg: "24.6.0"` under `plugins` to install the supported version. The allowed range is 24.6.0 up to, but excluding, 24.6.1. [Enable experimental collaboration in SpacePress Admin](/docs/operations/admin#enable-experimental-collaborative-editing).

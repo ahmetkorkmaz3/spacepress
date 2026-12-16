@@ -50,7 +50,7 @@ function parseLockfileWordPressVersions(yaml) {
         found.push({ source: 'overrides', pkg: stripQuotes(match[1]), version: stripQuotes(match[2]) });
       }
     } else if (section === 'packages') {
-      const match = line.match(/^  (['"]?@wordpress\/[^@'"]+)@([^'":]+)['"]?:\s*$/);
+      const match = line.match(/^  ['"]?(@wordpress\/[^@'"]+)@([^'":]+)['"]?:\s*$/);
       if (match) {
         found.push({ source: 'packages', pkg: stripQuotes(match[1]), version: stripQuotes(match[2]) });
       }
@@ -71,7 +71,7 @@ function parseLockfileWordPressVersions(yaml) {
         }
       }
     } else if (section === 'snapshots') {
-      const topMatch = line.match(/^  (['"]?@wordpress\/[^@'"]+)@([^'":(]+)/);
+      const topMatch = line.match(/^  ['"]?(@wordpress\/[^@'"]+)@([^'":(]+)/);
       if (topMatch) {
         found.push({ source: 'snapshots', pkg: stripQuotes(topMatch[1]), version: stripQuotes(topMatch[2]) });
       } else {
@@ -135,6 +135,9 @@ test('admin provenance manifest tracks pinned stable @wordpress packages with no
     'pnpm-lock.yaml must contain resolved @wordpress/* packages'
   );
   for (const { source, pkg, version } of lockVersions) {
+    if (source === 'packages') {
+      assert.equal(workspacePins.overrides.get(pkg), version, `Pin ${pkg}@${version} in the admin workspace overrides`);
+    }
     assert.match(
       version,
       STABLE_SEMVER,

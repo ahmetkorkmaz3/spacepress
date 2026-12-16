@@ -26,7 +26,7 @@ async function exists( pathToCheck ) {
 
 // Packages that should be bundled instead of externalized
 const bundledPackages = [
-	// WordPress 7.1 has no classic script handles for views, kebab-case,
+	// WordPress 7.2 has no classic script handles for views, kebab-case,
 	// or the React 18/19 inert shim used by WPDS and DataViews.
 	'@wordpress/views',
 	'@wordpress/kebab-case',

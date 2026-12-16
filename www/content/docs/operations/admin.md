@@ -192,11 +192,11 @@ Keep **Real-time collaboration** opt-in. Before enabling it, check which collect
 
 ## Enable experimental collaborative editing
 
-SpacePress Admin supports Gutenberg 24.4.1's experimental collaborative editing. The local collaboration test uses WordPress 7.2 by default. Eligible editors can work on a document's title, blocks, and typed fields in the **Fields** panel together. Gutenberg supplies Yjs, cursors, presence, and HTTP sync. SpacePress handles saves, access checks, hooks, staged versions, and revisions.
+SpacePress Admin supports Gutenberg 24.6.0's experimental collaborative editing. The local collaboration test uses WordPress 7.2 by default. Eligible editors can work on a document's title, blocks, and typed fields in the **Fields** panel together. Gutenberg supplies Yjs, cursors, presence, and HTTP sync. SpacePress handles saves, access checks, hooks, staged versions, and revisions.
 
 <Steps>
 <Step title="Pin Gutenberg">
-Add `gutenberg: "24.4.1"` to `plugins` in `spacepress.config.ts`.
+Add `gutenberg: "24.6.0"` to `plugins` in `spacepress.config.ts`.
 </Step>
 
 <Step title="Build and install">

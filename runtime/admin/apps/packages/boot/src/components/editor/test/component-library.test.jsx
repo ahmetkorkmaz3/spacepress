@@ -19,7 +19,7 @@ beforeAll( () => {
 			apiVersion: 3, title, category: 'text', edit: () => null, save: () => null,
 			attributes: { heading: { type: 'string' }, enabled: { type: 'boolean' } },
 			supports: { multiple: name !== single },
-			__experimentalLabel: ( attrs ) => attrs.heading,
+			label: ( attrs ) => attrs.heading,
 		} );
 	}
 	window.spContentBlocks = {

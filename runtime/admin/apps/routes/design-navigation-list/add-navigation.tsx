@@ -45,7 +45,8 @@ export const AddNavigationModal = ( {
 				}
 			);
 
-			if ( savedRecord ) {
+			const id = savedRecord?.id;
+			if ( typeof id === 'number' || typeof id === 'string' ) {
 				createSuccessNotice(
 					__( 'Navigation menu created successfully.', 'spacepress-admin' ),
 					{
@@ -55,9 +56,7 @@ export const AddNavigationModal = ( {
 
 				// Navigate to the newly created navigation menu
 				navigate( {
-					to: `/types/${ NAVIGATION_POST_TYPE }/edit/${ encodeURIComponent(
-						savedRecord.id
-					) }`,
+					to: `/types/${ NAVIGATION_POST_TYPE }/edit/${ encodeURIComponent( id ) }`,
 				} );
 			}
 		} catch ( error ) {

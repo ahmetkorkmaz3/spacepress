@@ -75,8 +75,8 @@ $site = wpSite(
 		'users'     => array( 'limited' => 'editor' ),
 		'plugins'   => array(
 			'gutenberg' => array(
-				'version' => '24.4.1',
-				'sha256'  => 'bdd790a279bc35c750dd70253658868df105ff29e04fb6db5aeb82fd4d3e0b02',
+				'version' => '24.6.0',
+				'sha256'  => '07bacd144da5fc2a61430a390522c812f23bcd967310da2b1cae86cd35588b73',
 			),
 		),
 		'muPlugins' => array(
@@ -149,7 +149,7 @@ function refused( string $label, WP_REST_Response $response, ?array $rooms = nul
 }
 
 $site->actAs( 'editor' );
-check( 'the actual pinned Gutenberg plugin is active', defined( 'GUTENBERG_VERSION' ) && GUTENBERG_VERSION === '24.4.1' );
+check( 'the actual pinned Gutenberg plugin is active', defined( 'GUTENBERG_VERSION' ) && GUTENBERG_VERSION === Coediting::VERSION );
 check( 'upstream collaboration experiment is enabled', wp_is_collaboration_enabled() );
 check( 'the unrestricted collection is eligible', Coediting::eligible( 'documents' ) );
 check( 'eligible collection is enabled for the upstream editor', ! wp_is_post_type_collaboration_disabled( 'sp_documents' ) );
@@ -164,14 +164,19 @@ $postType->rest_namespace = $namespace;
 wp_set_current_user( 0 );
 
 // Core's Add New editor already owns a post ID before its first save.
-$create_only = (int) wp_insert_post(
-	array(
-		'post_type'   => 'sp_noupdate',
-		'post_status' => 'auto-draft',
-		'post_author' => $site->userId( 'editor' ),
-		'post_title'  => '',
-	)
-);
+function editorAutoDraft( string $post_type ): int {
+	global $site;
+	return (int) wp_insert_post(
+		array(
+			'post_type'   => $post_type,
+			'post_status' => 'auto-draft',
+			'post_author' => $site->userId( 'editor' ),
+			'post_title'  => '',
+		)
+	);
+}
+
+$create_only = editorAutoDraft( 'sp_noupdate' );
 eq(
 	'a create-only editor can still make an ordinary first save',
 	native(
@@ -184,14 +189,7 @@ eq(
 	)->get_status(),
 	200
 );
-$auto      = (int) wp_insert_post(
-	array(
-		'post_type'   => 'sp_documents',
-		'post_status' => 'auto-draft',
-		'post_author' => $site->userId( 'editor' ),
-		'post_title'  => '',
-	)
-);
+$auto      = editorAutoDraft( 'sp_documents' );
 $auto_room = "postType/sp_documents:$auto";
 refused(
 	'another user cannot join an authors auto-draft',
@@ -425,6 +423,29 @@ AgentScope::store(
 );
 $headers = array( Coediting::HEADER . ': ' . json_encode( array( 'sp_documents' => Coediting::fingerprint( 'documents' ) ) ) );
 wp_set_current_user( 0 );
+
+// Gutenberg promotes an auto-draft on its first autosave and stores the shared document on the parent.
+$new_id          = editorAutoDraft( 'sp_documents' );
+[$status, $data] = httpNative(
+	'POST',
+	"/wp/v2/sp_documents/$new_id/autosaves",
+	array(
+		'title'   => 'First autosave',
+		'status'  => 'draft',
+		'content' => '<p>Autosaved body</p>',
+		'meta'    => array( Coediting::DOCUMENT => 'first autosaved document' ),
+	),
+	$site->appPassword( 'editor' ),
+	$headers
+);
+eq( 'the first autosave promotes the same post', array( $status, $data['id'] ?? null ), array( 200, $new_id ) );
+[$status, $data] = httpNative( 'GET', "/wp/v2/sp_documents/$new_id?context=edit", array(), $site->appPassword( 'editor' ) );
+eq(
+	'the draft keeps the first autosaved content and its shared document together',
+	array( $status, $data['status'] ?? null, $data['content']['raw'] ?? null, $data['meta'][ Coediting::DOCUMENT ] ?? null ),
+	array( 200, 'draft', '<p>Autosaved body</p>', 'first autosaved document' )
+);
+
 $scoped          = 'admin:' . $password;
 [$status, $data] = httpNative( 'POST', '/wp-sync/v1/updates', array( 'rooms' => array( pollRoom( $room ) ) ), $scoped, $headers );
 eq( 'scoped credential cannot enter an opaque room', array( $status, $data['code'] ?? null ), array( 403, 'sp_coediting_unavailable' ) );

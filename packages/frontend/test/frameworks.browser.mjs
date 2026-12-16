@@ -13,7 +13,7 @@ const require = createRequire(new URL('../../../tests/differential/client/packag
 const { chromium } = require('playwright-core');
 const compiler = process.env.SP_BIN ?? fileURLToPath(new URL('../../../target/debug/spacepress', import.meta.url));
 
-test('one WordPress route loads interactive React, Preact, Solid and Vue components', async (t) => {
+test('one WordPress route loads interactive React, Preact and Vue components', async (t) => {
   const root = await mkdtemp(fileURLToPath(new URL('./.frontend-frameworks-', import.meta.url)));
   t.after(() => rm(root, { recursive: true, force: true }));
   const files = {
@@ -25,14 +25,13 @@ test('one WordPress route loads interactive React, Preact, Solid and Vue compone
       import { frontend } from '../_generated/frontend';
       export const metadata = frontend.main;
       export default function Page() {
-        return <main><div id="react" /><div id="preact" /><div id="solid" /><div id="vue" /></main>;
+        return <main><div id="react" /><div id="preact" /><div id="vue" /></main>;
       }
     `,
     'browser/index.ts': `
       import './react.tsx';
       import './preact.tsx?fixture=preact';
       import preactSource from './preact.tsx?raw';
-      import './solid.tsx?fixture=solid';
       import { createApp } from 'vue';
       import Counter from './Counter.vue';
       if (!preactSource.includes('<Counter />')) throw new Error('Vite did not preserve the raw source.');
@@ -56,16 +55,6 @@ test('one WordPress route loads interactive React, Preact, Solid and Vue compone
       }
       render(<Counter />, document.querySelector('#preact')!);
     `,
-    'browser/solid.tsx': `
-      import { ToggleButton } from '@kobalte/core/toggle-button';
-      import { createSignal } from 'solid-js';
-      import { render } from 'solid-js/web';
-      function Counter() {
-        const [count, setCount] = createSignal(0);
-        return <ToggleButton onChange={() => setCount(count() + 1)}>Solid {count()}</ToggleButton>;
-      }
-      render(() => <Counter />, document.querySelector('#solid')!);
-    `,
     'browser/Counter.vue': `
       <script setup lang="ts">
         import { ref } from 'vue';
@@ -80,8 +69,7 @@ test('one WordPress route loads interactive React, Preact, Solid and Vue compone
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, contents);
   }
-  const frameworks = { preact: ['browser/preact.tsx'], solid: ['browser/solid.tsx'], vue: true };
-  await assert.rejects(buildFrontend({ root, frameworks: { ...frameworks, solid: ['browser/*.tsx'] } }), /must match only one/);
+  const frameworks = { preact: ['browser/preact.tsx'], vue: true };
   await buildFrontend({ root, frameworks });
   execFileSync(compiler, ['build', root]);
 
@@ -104,12 +92,11 @@ test('one WordPress route loads interactive React, Preact, Solid and Vue compone
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(url);
-  for (const framework of ['React', 'Preact', 'Solid', 'Vue']) {
+  for (const framework of ['React', 'Preact', 'Vue']) {
     const button = page.getByRole('button', { name: `${framework} 0`, exact: true });
     await button.click();
     await page.getByRole('button', { name: `${framework} 1`, exact: true }).waitFor();
   }
-  assert.equal(await page.getByRole('button', { name: 'Solid 1', exact: true }).getAttribute('aria-pressed'), 'true');
   const color = await page.getByRole('button', { name: 'Vue 1', exact: true }).evaluate((button) => getComputedStyle(button).color);
   assert.equal(color, 'rgb(31, 71, 131)');
   assert.deepEqual(errors, []);

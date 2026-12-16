@@ -45,15 +45,6 @@ type RoutePrivateApis = {
 	useRouter: () => RouteSubscription;
 };
 
-type UnsavedChangesCoreSelect = {
-	__experimentalGetDirtyEntityRecords: () => DirtyEntityRecord[];
-	isSavingEntityRecord: (
-		kind: string,
-		name: string,
-		key: number | string | undefined
-	) => boolean;
-};
-
 function getRoutePrivateApis(): RoutePrivateApis {
 	return unlock( privateApis ) as unknown as RoutePrivateApis;
 }
@@ -80,14 +71,8 @@ export default function UnsavedChangesModal() {
 	const isEntityValid = entityValid && (documentChanges?.valid ?? true);
 	const { clearEntityRecordEdits } = useDispatch( coreStore );
 	const { createErrorNotice } = useDispatch( noticesStore );
-	const { entityRecords, isSaving } = useSelect< {
-		entityRecords: DirtyEntityRecord[];
-		isSaving: boolean;
-	} >( ( select ) => {
-		// eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- WordPress core-data does not expose typed selectors for dirty entity access.
-		const coreSelect = select(
-			coreStore
-		) as unknown as UnsavedChangesCoreSelect;
+	const { entityRecords, isSaving } = useSelect( ( select ) => {
+		const coreSelect = select( coreStore );
 		const dirtyEntityRecords =
 			coreSelect.__experimentalGetDirtyEntityRecords();
 

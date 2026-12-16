@@ -37,9 +37,10 @@ const UpdateUserRoleModal = ( {
 
 	const handleConfirmUpdate = useCallback( async () => {
 		setIsBusy( true );
-		const updates = items.map(
+		type BatchRequest = Parameters< typeof dispatch.__experimentalBatch >[ 0 ][ number ];
+		const updates = items.map< BatchRequest >(
 			( item ) =>
-				( { saveEntityRecord }: typeof dispatch ) =>
+				( { saveEntityRecord } ) =>
 					saveEntityRecord(
 						'root',
 						`user`,

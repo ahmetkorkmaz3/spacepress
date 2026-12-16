@@ -21,5 +21,5 @@ documents.on({
 });
 
 export default defineConfig({ name: "coediting", plugins: {
-  gutenberg: { version: "24.4.1", sha256: "bdd790a279bc35c750dd70253658868df105ff29e04fb6db5aeb82fd4d3e0b02" },
+  gutenberg: { version: "24.6.0", sha256: "07bacd144da5fc2a61430a390522c812f23bcd967310da2b1cae86cd35588b73" },
 } });

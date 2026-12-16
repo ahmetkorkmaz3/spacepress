@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { chromiumPath } from '../../../tests/differential/client/chromium.mjs';
 import { buildFrontend } from '../src/index.mjs';
+import { forward } from '../../../scripts/dev/studio.mjs';
 
 const require = createRequire(new URL('../../../tests/differential/client/package.json', import.meta.url));
 const { chromium } = require('playwright-core');
@@ -28,7 +29,7 @@ test('React Fast Refresh preserves state on a real Studio WordPress page', { tim
       await exited;
     }
     const site = join(root, '.sp/dev/wordpress');
-    const studio = (...args) => exec('npx', ['--yes', '--package', 'wp-studio@2.5.0', '--', 'studio', ...args, '--avoid-telemetry'], { timeout: 60000 });
+    const studio = (...args) => exec('npx', ['--yes', '--package', 'wp-studio@2.7.0', '--', 'studio', ...args, '--avoid-telemetry'], { timeout: 60000 });
     const { stdout } = await studio('list', '--format=json');
     if (JSON.parse(stdout).some((entry) => entry.path === site)) await studio('delete', site, '--no-files', '--format=json');
     await rm(root, { recursive: true, force: true });
@@ -173,11 +174,12 @@ test('React Fast Refresh preserves state on a real Studio WordPress page', { tim
     // runs, and dev says Fast Refresh is off.
     const owner = JSON.parse(await readFile(join(root, '.sp/dev/owner.json'), 'utf8'));
     // 127.0.0.2 stands for the other machine's name for this one: not loopback by name, and not
-    // where Vite listens. `routeVite` passes /__sp_vite/ on to Vite, sockets included.
-    const proxy = (routeVite) => new Promise((done) => {
-      const target = (url) => (routeVite && url.startsWith('/__sp_vite/') ? owner.frontendPort : Number(port));
+    // where Vite listens. The second proxy passes /__sp_vite/ on to Vite, sockets included.
+    const proxy = () => new Promise((done) => {
+      const target = (url) => (url.startsWith('/__sp_vite/') ? owner.frontendPort : Number(port));
       const relay = createServer((incoming, outgoing) => {
-        const upstream = request({ host: 'localhost', port: target(incoming.url), path: incoming.url, method: incoming.method, headers: incoming.headers }, (answer) => {
+        const headers = { ...incoming.headers, host: `localhost:${target(incoming.url)}` };
+        const upstream = request({ host: 'localhost', port: target(incoming.url), path: incoming.url, method: incoming.method, headers }, (answer) => {
           outgoing.writeHead(answer.statusCode, answer.headers);
           answer.pipe(outgoing);
         });
@@ -196,9 +198,9 @@ test('React Fast Refresh preserves state on a real Studio WordPress page', { tim
     });
     const shut = (relay) => new Promise((done) => { relay.close(done); relay.closeAllConnections(); });
 
-    const plain = await proxy(false);
-    t.after(() => shut(plain));
-    let announced = `http://127.0.0.2:${plain.address().port}`;
+    const plain = await forward('127.0.0.2', 0, Number(port));
+    t.after(() => plain.close());
+    let announced = `http://127.0.0.2:${plain.port}`;
     await start('--url', announced);
     assert.match(output, new RegExp(`Fast Refresh is off: ${announced} does not pass /__sp_vite/ on to Vite`));
     page = await open(announced);
@@ -210,19 +212,17 @@ test('React Fast Refresh preserves state on a real Studio WordPress page', { tim
     await writeFile(join(root, 'browser/Counter.tsx'), component('Built again'));
     await waitForOutput('Updated.');
     assert.match(await bundle(), /Built again/);
-    const rebuiltButton = page.getByRole('button', { name: 'Built again 0', exact: true });
-    for (let attempt = 0; attempt < 20 && !await rebuiltButton.isVisible(); attempt++) {
-      await new Promise((done) => setTimeout(done, 500));
-      await page.reload();
-    }
-    await rebuiltButton.waitFor();
+    // A manual reload can race the dev client's own reload after publication.
+    await page.close();
+    page = await open(announced);
+    await page.getByRole('button', { name: 'Built again 0', exact: true }).waitFor();
     await page.close();
     await stop();
-    await shut(plain);
+    await plain.close();
 
     // The same address with /__sp_vite/ passed on to Vite: everything the page loads comes from
     // the site's own address, and Fast Refresh keeps state there too.
-    const routed = await proxy(true);
+    const routed = await proxy();
     t.after(() => shut(routed));
     announced = `http://127.0.0.2:${routed.address().port}`;
     await start('--url', announced);

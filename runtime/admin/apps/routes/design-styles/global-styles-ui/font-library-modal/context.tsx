@@ -128,12 +128,12 @@ function FontLibraryProvider( { children }: { children: React.ReactNode } ) {
 			| Record< string, FontFamilyPreset[] >
 			| undefined
 	) => {
-		// Gets the global styles database post content.
-		const updatedGlobalStyles = globalStyles.record;
+		if ( ! globalStyles.record ) {
+			return;
+		}
 
-		// Updates the database version of global styles with the edited font families in the client.
-		setImmutably(
-			updatedGlobalStyles ?? {},
+		const updatedGlobalStyles = setImmutably(
+			globalStyles.record,
 			[ 'settings', 'typography', 'fontFamilies' ],
 			fonts
 		);

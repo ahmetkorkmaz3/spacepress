@@ -10,7 +10,6 @@ import { NewFromPage } from './new-from-page';
 import { IconButton } from '@wordpress/ui';
 import { arrowLeft, styles } from '@wordpress/icons';
 import { PostLastRevision, store as editorStore } from '@wordpress/editor';
-// @ts-expect-error - @wordpress/block-editor does not ship declarations.
 import { store as blockStore } from '@wordpress/block-editor';
 import { useDispatch, useSelect } from '@wordpress/data';
 import { store as coreStore } from '@wordpress/core-data';
@@ -164,7 +163,7 @@ export function usePageCanvas( postType: string, postId: string, preview: boolea
 					setPresentation( page );
 				}
 				consume();
-				void selectBlock( clientId, null );
+				if ( clientId ) void selectBlock( clientId, null );
 			},
 			consume
 		);

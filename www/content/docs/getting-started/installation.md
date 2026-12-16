@@ -100,7 +100,7 @@ Run `npm run status` in the project directory to check the site. Run `npm run st
 
 ## Upgrade an existing app
 
-SpacePress 1.0.1 and standalone SpacePress Identity support WordPress 7.1. Newer app plugins [require WordPress 7.2 or later](/docs/operations/deploy-self-hosted#server-requirements). If your site runs 7.1, upgrade WordPress before replacing the plugins or pushing the new build.
+SpacePress 1.0.1 supports WordPress 7.1. Newer app plugins and standalone SpacePress Identity [require WordPress 7.2 or later](/docs/operations/deploy-self-hosted#server-requirements). If your site runs 7.1, upgrade WordPress before replacing the plugins or pushing the new build. For self-hosted SQLite sites, check that PHP is 64-bit and upgrade SQLite Database Integration to 3.2.1 or later first.
 
 Start from a clean branch. In a project created with npm, update the local CLI and regenerate the files your editor and agents use.
 

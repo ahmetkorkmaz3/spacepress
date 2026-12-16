@@ -1,1 +1,1 @@
-<?php return array('name' => 'post-new', 'dependencies' => array('wp-core-data', 'wp-data'), 'moduleDependencies' => array(), 'version' => '536b27d356023ab258cd');
+<?php return array('name' => 'post-new', 'dependencies' => array('wp-core-data', 'wp-data', 'wp-i18n'), 'moduleDependencies' => array(), 'version' => 'c561311158eb5d171c4c');

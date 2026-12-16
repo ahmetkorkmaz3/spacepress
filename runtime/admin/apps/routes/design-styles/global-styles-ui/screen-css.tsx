@@ -1,6 +1,5 @@
 import { __ } from '@wordpress/i18n';
 import { Link } from '@wordpress/ui';
-// @ts-expect-error - WordPress private APIs
 import { privateApis as blockEditorPrivateApis } from '@wordpress/block-editor';
 import { unlock } from '@spacepress-admin/admin-toolkit';
 import { ScreenHeader } from './screen-header';
