@@ -882,22 +882,9 @@ trait JsDynamic {
 			return match ( $name ) {
 				'get' => $receiver->get( $get( 0 ) ),
 				'has' => $receiver->has( $get( 0 ) ),
-				'set' => ( static function () use ( $receiver, $get ): JsUndefined {
-					$receiver->set( $get( 0 ), $get( 1 ) );
-					return JsUndefined::Value;
-				} )(),
-				'append' => ( static function () use ( $receiver, $get ): JsUndefined {
-					$receiver->append( $get( 0 ), $get( 1 ) );
-					return JsUndefined::Value;
-				} )(),
-				'delete' => ( static function () use ( $receiver, $get ): JsUndefined {
-					$receiver->delete( $get( 0 ) );
-					return JsUndefined::Value;
-				} )(),
-				'forEach' => ( static function () use ( $receiver, $get ): JsUndefined {
-					$receiver->forEach( self::callback( $get( 0 ) ) );
-					return JsUndefined::Value;
-				} )(),
+				'set', 'append' => $receiver->$name( $get( 0 ), $get( 1 ) ) ?? JsUndefined::Value,
+				'delete' => $receiver->delete( $get( 0 ) ) ?? JsUndefined::Value,
+				'forEach' => $receiver->forEach( self::callback( $get( 0 ), $get( 1 ) ) ) ?? JsUndefined::Value,
 				default => throw new JsError( $name . ' is not a function', 'TypeError' ),
 			};
 		}
@@ -1638,7 +1625,8 @@ trait JsDynamic {
 		if ( 'FormData' === $constructor ) {
 			return new JsFormData(); }
 		if ( 'Headers' === $constructor ) {
-			return new FetchHeaders( $a[0] ?? null ); }
+			return FetchHeaders::construct( ...$a );
+		}
 		// `Boolean` reached through a stored reference (`const o = { B: Boolean }; new o.B(x)`)
 		// escapes the build-time refusal. A wrapper object is truthy even around `false`, so a
 		// primitive here would diverge silently; throw the build-time message instead.
