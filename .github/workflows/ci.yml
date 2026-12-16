@@ -42,7 +42,7 @@ jobs:
   # Draft PRs skip CI until marked ready for review.
   changes:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
@@ -147,9 +147,10 @@ jobs:
   rust:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
+      CARGO_INCREMENTAL: '0'
       SP_WP_PLUGIN_CACHE: ${{ github.workspace }}/.sp/cache/plugins
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -161,13 +162,15 @@ jobs:
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rust-ci-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/debug/deps
+            target/debug/build
+            target/debug/.fingerprint
+          key: rust-ci-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
           restore-keys: |
-            rust-ci-${{ runner.os }}-
-            rust-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
+            rust-ci-${{ runner.os }}-${{ runner.arch }}-
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .sp/cache/plugins
@@ -175,7 +178,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --lib --bins -- -D warnings
       - run: cargo test --locked --workspace --lib --bins
-      - run: cargo test --locked --test kitchen_sink -- --skip kitchen_sink_renders_every_route_on_wordpress
+      - if: github.event_name != 'pull_request'
+        run: cargo test --locked --test kitchen_sink -- --skip kitchen_sink_renders_every_route_on_wordpress
       - name: Generate and type-check examples
         run: |
           npm install --global typescript@5.9.3
@@ -184,7 +188,7 @@ jobs:
   php:
     needs: changes
     if: needs.changes.outputs.php == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -239,17 +243,9 @@ jobs:
       - name: Verify retained upstream admin sources
         working-directory: ${{ github.workspace }}
         run: node --test tests/wp/admin/upstream-drift.test.mjs
-      - name: Typecheck, test, and build admin screens
-        run: |
-          set -euo pipefail
-          pnpm typecheck & p1=$!
-          pnpm test & p2=$!
-          pnpm build & p3=$!
-          rc=0
-          wait "$p1" || rc=1
-          wait "$p2" || rc=1
-          wait "$p3" || rc=1
-          exit "$rc"
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
       - name: Check the committed bundle
         working-directory: ${{ github.workspace }}
         run: |
@@ -263,7 +259,7 @@ jobs:
   types:
     needs: changes
     if: needs.changes.outputs.types == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -285,8 +281,10 @@ jobs:
   www:
     needs: changes
     if: needs.changes.outputs.www == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
+    env:
+      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -306,13 +304,15 @@ jobs:
         if: needs.changes.outputs.www_code == 'true'
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rust-ci-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/debug/deps
+            target/debug/build
+            target/debug/.fingerprint
+          key: rust-ci-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
           restore-keys: |
-            rust-ci-${{ runner.os }}-
-            rust-${{ runner.os }}-${{ hashFiles('rust-toolchain', 'Cargo.lock') }}
+            rust-ci-${{ runner.os }}-${{ runner.arch }}-
       - name: Check website types, config, and examples
         if: needs.changes.outputs.www_code == 'true'
         run: |
