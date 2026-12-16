@@ -57,7 +57,7 @@ fn rebuilding_a_page_with_images_keeps_its_public_asset_urls() {
     for i in 1..=8 {
         fs::write(
             app.join(format!("icon{i}.svg")),
-            format!(r#"<svg viewBox="0 0 {i} {i}"></svg>"#),
+            format!(r#"<svg viewBox="0 0 {i} {i}">{}</svg>"#, " ".repeat(600)),
         )
         .unwrap();
         imports.push_str(&format!("import icon{i} from './icon{i}.svg';\n"));
@@ -69,12 +69,104 @@ fn rebuilding_a_page_with_images_keeps_its_public_asset_urls() {
     )
     .unwrap();
 
+    fs::create_dir(project.join("public")).unwrap();
+    fs::write(project.join("public/settings.json"), "{}").unwrap();
+    fs::write(project.join("public/disabled.php.js"), "private").unwrap();
     let sources = work.path().join("sources");
     let store = work.path().join("store");
     spacepress::host::sources(&project, &sources).unwrap();
     let first = spacepress::host::compile_to_store(&sources, &store, &sources, None).unwrap();
     let rebuilt = spacepress::host::compile_to_store(&sources, &store, &sources, Some(&first.build_id)).unwrap();
     assert_eq!(first.app_hash, rebuilt.app_hash);
+    let app = store.join("app").join(&first.app_hash);
+    let revision = &first.runtime_revision;
+    let inventory: spacepress::host::BrowserAssets =
+        serde_json::from_slice(&fs::read(app.join("browser-assets.json")).unwrap()).unwrap();
+    assert_eq!(inventory.format, "spacepress.browser-assets.v1");
+    assert_eq!(inventory.runtime, *revision);
+    assert_eq!(inventory.mounts["runtime"], "r-{runtime}");
+    assert_eq!(
+        inventory.mounts["app/plugins/spacepress-app-gallery/sp/app/assets"],
+        "{app}/assets"
+    );
+    assert!(inventory.files.windows(2).all(|pair| pair[0].path < pair[1].path));
+    let runtime = store.join("runtime").join(revision);
+    let mut images = 0;
+    for file in &inventory.files {
+        use sha2::Digest;
+        let (tree, relative) = file.path.split_once('/').unwrap();
+        let base = match tree {
+            "app" => &app,
+            "runtime" => &runtime,
+            _ => panic!("unexpected tree {tree}"),
+        };
+        let bytes = fs::read(base.join(relative)).unwrap();
+        let sha256: String = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(file.sha256, sha256);
+        assert!(file.immutable);
+        assert!(!relative.ends_with(".php") && !relative.contains("disabled.php") && !relative.contains(".htaccess"));
+        if let Some(name) = relative.strip_prefix("plugins/spacepress-app-gallery/sp/app/assets/") {
+            if let Some(identity) = name.strip_suffix(".svg.gz") {
+                assert_eq!(file.alias, format!("assets/{identity}.svg.gz"));
+                assert_eq!(file.mime, "application/gzip");
+                continue;
+            }
+            assert_eq!(file.mime, "image/svg+xml");
+            assert_eq!(file.alias, format!("assets/{name}"));
+            images += 1;
+        }
+    }
+    assert_eq!(images, 8);
+    #[cfg(feature = "cli")]
+    assert_eq!(
+        inventory
+            .files
+            .iter()
+            .filter(|file| file.alias.ends_with(".svg.gz"))
+            .count(),
+        images
+    );
+    let alias = |path: &str| {
+        inventory
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .unwrap()
+            .alias
+            .as_str()
+    };
+    assert_eq!(
+        alias("app/plugins/spacepress-app-gallery/public/settings.json"),
+        "{app}/public/settings.json"
+    );
+    assert_eq!(
+        alias("runtime/spacepress-runtime/sp/Render/client/router.js"),
+        "r-{runtime}/spacepress-runtime/sp/Render/client/router.js"
+    );
+
+    // A cached mount table and a loader mounting a retained build agree without reading the full inventory.
+    let output = std::process::Command::new("php")
+        .args([
+            "-r",
+            r#"
+define('ABSPATH', '/');
+require $argv[1];
+$manifest = SpacePress\Loader\Store::manifestFast($argv[2], $argv[3], $mounts);
+$paths = SpacePress\Loader\Loader::asset_paths($manifest, $mounts);
+$old = SpacePress\Loader\Loader::asset_paths($manifest);
+echo json_encode([$mounts, $paths == $old]);
+"#,
+        ])
+        .arg(runtime.join("spacepress-loader.php"))
+        .arg(&store)
+        .arg(&first.build_id)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        serde_json::json!([inventory.mounts, true])
+    );
 }
 
 #[test]

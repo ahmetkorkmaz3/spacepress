@@ -127,9 +127,9 @@
   },
   "content/docs/reference/host-contract.md": {
     "uid": "zr_9d24b40254b01bf6ed82",
-    "before": "sha256:d1f370fff96a5671ca28f8db835921b39515cf80fc8b0dfb47507306609cee95",
-    "after": "sha256:267265718fec782c9ee5b35fe7b530ef2f914310b7ea0e5a986b1e2bad366189",
-    "source": "sha256:874159d8907a39d273e88c4252f2bf18343f6f62f6ccdb90337352464395d8ca"
+    "before": "sha256:267265718fec782c9ee5b35fe7b530ef2f914310b7ea0e5a986b1e2bad366189",
+    "after": "sha256:ec36c1eaf92a58cec990b4fbc3e207e606ec47a452ff208846942f58537c1543",
+    "source": "sha256:c85ad622d0ff8f83c7acca380c0dd8111a60f32057106184979e542f80ff9922"
   },
   "content/docs/reference/index.md": {
     "uid": "zr_97e3f4a3a8fc2466e9dc",

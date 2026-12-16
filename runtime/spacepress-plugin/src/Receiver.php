@@ -639,9 +639,7 @@ final class Receiver {
 		$build = $deployment['build'];
 		// A build's browser files are made public here, when it goes live, and not when its trees
 		// are uploaded: a dry run uploads them too.
-		foreach ( array( 'runtime', 'app' ) as $kind ) {
-			Trees::mirror( $root, Site::assets(), $kind, $deployment['manifest'][ $kind ] );
-		}
+		Trees::mirror_build( $root, Site::assets(), $deployment['manifest'] );
 		$id = (string) $request['id'];
 		try {
 			// One deployment installs at a time. The baseline is read again inside the lock: two pushes
@@ -844,9 +842,7 @@ final class Receiver {
 				}
 				Site::checkCommerce( $manifest );
 				$root = (string) Site::root();
-				foreach ( array( 'runtime', 'app' ) as $kind ) {
-					Trees::mirror( $root, Site::assets(), $kind, $manifest[ $kind ] );
-				}
+				Trees::mirror_build( $root, Site::assets(), $manifest );
 				$canSyncPublic = class_exists( \SpacePress\Wp\PublicFiles::class ) && class_exists( \SpacePress\Schema::class ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				if ( $canSyncPublic && ! method_exists( \SpacePress\Wp\PublicFiles::class, 'syncSymlinksForDir' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					throw new \RuntimeException( 'Active runtime cannot synchronize public files during rollback.' );
