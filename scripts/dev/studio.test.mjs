@@ -1055,6 +1055,11 @@ test('a rebuild waits for a build lock held by another build', async () => {
   assert.equal(calls, 1, 'a stopping watcher does not wait');
 
   calls = 0;
+  let checks = 0;
+  await assert.rejects(retryWhileBuildLocked(async () => { calls += 1; throw locked(); }, { wait: 1, stopped: () => (checks += 1) > 1 }), /cannot acquire build lock/);
+  assert.equal(calls, 1, 'a stop that arrives during the wait admits no further attempt');
+
+  calls = 0;
   await assert.rejects(retryWhileBuildLocked(async () => { calls += 1; throw new Error('Failed (1): build\nerror[SP0001]: unknown field'); }, { wait: 1 }), /unknown field/);
   assert.equal(calls, 1, 'a compile error is not retried');
 });

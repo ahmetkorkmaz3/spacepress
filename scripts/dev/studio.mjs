@@ -968,6 +968,8 @@ export async function retryWhileBuildLocked(run, { wait = 250, limit = 60000, st
     catch (error) {
       if (!/cannot acquire build lock/.test(error.message) || stopped() || Date.now() + wait > deadline) throw error;
       await new Promise((resolveWait) => setTimeout(resolveWait, wait));
+      // A stop that arrives during the wait admits no further attempt.
+      if (stopped()) throw error;
     }
   }
 }
@@ -1139,7 +1141,12 @@ async function main() {
     await rm(diagnosticPath, { force: true });
     try {
       // While Vite serves the browser entries, the compiler leaves their built bundle alone.
-      await execute(first, args, { timeout, log: true, env: frontend?.serving ? { ...studioEnv, SP_DEV_SERVES_FRONTEND: '1' } : studioEnv });
+      // Retry only the compiler call: the history check above ran once for this build, and a denied
+      // attempt can already have written this build's own migration before it asked for the lock.
+      await retryWhileBuildLocked(
+        () => execute(first, args, { timeout, log: true, env: frontend?.serving ? { ...studioEnv, SP_DEV_SERVES_FRONTEND: '1' } : studioEnv }),
+        { stopped: () => stopping },
+      );
     } catch (error) {
       error.diagnostics = (await json(diagnosticPath).catch(() => null))?.diagnostics;
       throw error;
@@ -1384,7 +1391,7 @@ async function main() {
           digest = next;
           console.log('\nSources changed; rebuilding…');
           try {
-            const revision = await retryWhileBuildLocked(() => build(allowDestructive), { stopped: () => stopping });
+            const revision = await build(allowDestructive);
             // A rebuilt bundle names its launchers by content, so Vite's launcher map follows it,
             // whether or not the app plugin changed.
             await frontend?.refresh();
@@ -1399,11 +1406,7 @@ async function main() {
             buildError = null;
             await record();
             console.log('Updated.');
-          } catch (error) {
-            // The failed sources were never built: a save, even one that changes nothing, retries them.
-            digest = null;
-            await report(error);
-          }
+          } catch (error) { await report(error); }
         } while (dirty && !stopping);
       } catch (error) { console.error(error.message); }
       finally { running = false; if (stopping) finish(); }
