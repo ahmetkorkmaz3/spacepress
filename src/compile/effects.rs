@@ -50,6 +50,11 @@ thread_local! {
     static PROJECTIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+thread_local! {
+    static OWNER_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whether a write at `written` can change the value read at `view` (one is a prefix of the other).
 pub fn overlaps(written: &[Step], view: &[Step]) -> bool {
     projected_suffix(written, view).is_some() || projected_suffix(view, written).is_some()
@@ -880,10 +885,7 @@ struct Solved {
     event_bindings: [IndexMap<Span, ByBinding>; 2],
     /// Each place's alias targets, for the aliases of the current pass, by place number.
     alias_targets: Vec<Option<Rc<[Id]>>>,
-    /// Group sizes of each numbered set (`events`, `write_events`, `function_numeric`,
-    /// `function_writes`, by position and key) and of `numeric`, `writes`, `incoming` and
-    /// `incoming_writes`.
-    groups: IndexMap<(usize, Span), Groups>,
+    /// Group sizes in numeric, writes, incoming and incoming_writes.
     plain_groups: [Groups; 4],
 }
 
@@ -2534,6 +2536,10 @@ impl Graph {
         let mut touched_external = false;
         let mut saw_hidden = false;
         if let Some(owner) = owner_filter {
+            #[cfg(test)]
+            if !pending.is_empty() {
+                OWNER_WALKS.with(|count| count.set(count.get() + 1));
+            }
             let mut visited = std::mem::take(&mut solved.scratch_visited);
             for &id in &pending {
                 visited.insert(id);
@@ -2885,11 +2891,50 @@ impl Graph {
         ]
     }
 
-    /// JavaScript-owned bindings, not yet widened, whose group in some effect set is larger
-    /// than `WIDEN_ABOVE`. Sets only grow within a solve, so each group is counted once per
-    /// place, from where the previous pass stopped.
+    /// Numbered sets share many places. Classify each place once, then count by
+    /// binding number in a single pass through the sets. A count belongs to just
+    /// one set, so tag it with that set's number instead of clearing every counter.
     fn widening_candidates(&self, solved: &mut Solved) -> IndexMap<Span, Widening> {
         let mut over = IndexMap::new();
+        if self.javascript_functions.is_empty() {
+            return over;
+        }
+        let mut bindings = IndexSet::new();
+        let groups: Vec<_> = self
+            .places
+            .iter()
+            .map(|p| {
+                (p.path.len() > 1 && !self.widened.contains_key(&p.binding) && self.javascript_owned(p.binding))
+                    .then(|| bindings.insert_full(p.binding).0)
+            })
+            .collect();
+        let mut counts = vec![(usize::MAX, 0); bindings.len()];
+        for (number, set) in [
+            &self.events,
+            &self.write_events,
+            &self.function_numeric,
+            &self.function_writes,
+        ]
+        .into_iter()
+        .flat_map(|sets| sets.values())
+        .filter(|set| set.len() > WIDEN_ABOVE)
+        .enumerate()
+        {
+            for &id in &set.order {
+                let Some(group) = groups[id as usize] else {
+                    continue;
+                };
+                let (last, count) = &mut counts[group];
+                if *last != number {
+                    *last = number;
+                    *count = 0;
+                }
+                *count += 1;
+                if *count == WIDEN_ABOVE + 1 {
+                    over.insert(bindings[group], Widening::Dynamic);
+                }
+            }
+        }
         let mut count = |groups: &mut Groups, places: &mut dyn Iterator<Item = &Place>| {
             for p in places {
                 if p.path.len() > 1 && !self.widened.contains_key(&p.binding) && self.javascript_owned(p.binding) {
@@ -2901,25 +2946,6 @@ impl Graph {
                 }
             }
         };
-        for (kind, sets) in [
-            &self.events,
-            &self.write_events,
-            &self.function_numeric,
-            &self.function_writes,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            for (key, set) in sets {
-                let groups = solved.groups.entry((kind, *key)).or_default();
-                let read = groups.read;
-                groups.read = set.len();
-                count(
-                    groups,
-                    &mut set.unread(read, set.len()).iter().map(|id| &self.places[*id as usize]),
-                );
-            }
-        }
         for (groups, set) in
             solved
                 .plain_groups
@@ -3388,6 +3414,7 @@ impl Graph {
                 let mut taken = std::mem::take(sets);
                 let is_event_set = matches!(set, EffectSet::Events | EffectSet::WriteEvents);
                 let is_write_events = matches!(set, EffectSet::WriteEvents);
+                let mut last_expansion: Option<(Span, Vec<Id>, Vec<Id>)> = None;
                 for (key, paths) in taken.iter_mut() {
                     let owner_filter = if is_event_set {
                         self.event_owners.get(key).copied()
@@ -3399,6 +3426,23 @@ impl Graph {
                     let is_call_write_event = is_write_events && self.call_events.contains_key(key);
                     let check_hidden_escapes = is_write_events && !solved.external_added.contains(key);
                     let recheck_hidden = check_hidden_escapes && escapes_grew && solved.has_hidden_alias.contains(key);
+                    // With new aliases each call in an owner replays its full write set.
+                    // Identical inputs have identical visible aliases, in the same order.
+                    // Only reuse a completed expansion if it did not widen the graph.
+                    let cache_owner = owner_filter.filter(|_| {
+                        is_call_write_event && !check_hidden_escapes && !aliased.is_empty() && !paths.order.is_empty()
+                    });
+                    if let Some(owner) = cache_owner
+                        && let Some((previous, input, added)) = &last_expansion
+                        && owner == *previous
+                        && paths.order == *input
+                    {
+                        for &id in added {
+                            paths.insert(id);
+                        }
+                        solved.expanded[set as usize].insert(*key, paths.len());
+                        continue;
+                    }
                     let pending: Vec<Id> = if owner_filter.is_some() && (!aliased.is_empty() || recheck_hidden) {
                         paths
                             .unread(0, paths.len())
@@ -3420,6 +3464,8 @@ impl Graph {
                             .filter(|&id| !(is_call_write_event && solved.global_escaped.contains(id)))
                             .collect()
                     };
+                    let start = paths.len();
+                    let widened = runaway.len();
                     let (touched_external, saw_hidden) = self.expand_aliases(
                         paths,
                         pending,
@@ -3428,6 +3474,11 @@ impl Graph {
                         &mut solved,
                         &mut runaway,
                     );
+                    if widened != runaway.len() {
+                        last_expansion = None;
+                    } else if let Some(owner) = cache_owner {
+                        last_expansion = Some((owner, paths.order[..start].to_vec(), paths.order[start..].to_vec()));
+                    }
                     let expanded_len = paths.len();
                     if check_hidden_escapes {
                         if touched_external {
@@ -3793,6 +3844,76 @@ fn scalar_return_annotation(annotation: &TyAnn) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn span(start: u32) -> Span {
+        Span {
+            file: 0,
+            start,
+            end: start + 1,
+        }
+    }
+
+    #[test]
+    fn widening_counts_distinct_paths_within_one_event() {
+        let mut graph = Graph::default();
+        let binding = span(1);
+        graph.javascript_functions.insert(binding);
+        let mut solved = Solved::default();
+        for index in 0..=WIDEN_ABOVE {
+            let path = Place::new(binding).at(Step::Index).at(field(&index.to_string()));
+            if index < WIDEN_ABOVE {
+                graph.record(EffectSet::WriteEvents, span(2), path.clone());
+            }
+            if index > 0 {
+                graph.record(EffectSet::WriteEvents, span(3), path);
+            }
+        }
+        // Both sets are large enough to check, but each includes just the maximum
+        // allowed number of deep paths. A direct field does not count.
+        for event in [span(2), span(3)] {
+            graph.record(EffectSet::WriteEvents, event, Place::new(binding).at(field("direct")));
+        }
+        assert!(graph.widening_candidates(&mut solved).is_empty());
+        graph.record(
+            EffectSet::WriteEvents,
+            span(3),
+            Place::new(binding).at(Step::Index).at(field("0")),
+        );
+        let over = graph.widening_candidates(&mut solved);
+        assert!(matches!(over.get(&binding), Some(Widening::Dynamic)));
+    }
+
+    #[test]
+    fn calls_with_identical_writes_share_one_alias_walk_and_preserve_distinct_inputs() {
+        let mut graph = Graph::default();
+        let owner = span(1);
+        let global = span(2);
+        let source = span(3);
+        let target = span(4);
+        graph.reachable.insert(owner);
+        graph.bindings.insert(source, owner);
+        graph.bindings.insert(target, owner);
+        graph.copies.insert((Place::new(source), Place::new(target), owner));
+        graph.escaped.insert(Place::new(global));
+        graph.escaped.insert(Place::new(source));
+        for n in 10..110 {
+            graph.call_events.insert(span(n), owner);
+            graph.event_owners.insert(span(n), owner);
+        }
+        graph.record(EffectSet::WriteEvents, span(109), Place::new(source).at(field("extra")));
+        OWNER_WALKS.with(|count| count.set(0));
+        let effects = graph.solve().ok().unwrap();
+        for n in 10..110 {
+            let writes: Vec<_> = effects
+                .places_in(&effects.write_events, span(n))
+                .unwrap()
+                .cloned()
+                .collect();
+            assert!(writes.contains(&Place::new(target).at(Step::Descendants)));
+            assert_eq!(writes.contains(&Place::new(target).at(field("extra"))), n == 109);
+        }
+        assert_eq!(OWNER_WALKS.with(std::cell::Cell::get), 2);
+    }
 
     fn field(name: &str) -> Step {
         Step::Field(name.into())
