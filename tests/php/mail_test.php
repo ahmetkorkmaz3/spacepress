@@ -18,11 +18,12 @@ require __DIR__ . '/harness.php';
 $schema                      = require dirname( __DIR__ ) . '/fixtures/blog/schema.php';
 $schema['actions']['notify'] = array(
 	'input'      => array(
-		'to'   => array(
+		'to'    => array(
 			'type'    => 'text',
 			'notNull' => true,
 		),
-		'fail' => array( 'type' => 'boolean' ),
+		'fail'  => array( 'type' => 'boolean' ),
+		'files' => array( 'type' => 'json' ),
 	),
 	'handler'    => 'action__notify',
 	'access'     => array( 'role' => 'anyone' ),
@@ -34,7 +35,7 @@ $functions                   = file_get_contents( dirname( __DIR__ ) . '/fixture
 
 function action__notify($ctx, \SpacePress\JsObject $input)
 {
-    $queued = \SpacePress\Mail::send(new \SpacePress\JsObject(['to' => $input->p['to'], 'subject' => 'Hello', 'text' => 'plain', 'html' => '<p>rich</p>']));
+    $queued = \SpacePress\Mail::send(new \SpacePress\JsObject(['to' => $input->p['to'], 'subject' => 'Hello', 'text' => 'plain', 'html' => '<p>rich</p>', 'attachments' => $input->p['files'] ?? null]));
     if (($input->p['fail'] ?? false) === true) {
         throw new \SpacePress\HttpError(409, 'rolled_back', 'after queueing');
     }
@@ -205,10 +206,10 @@ eq(
 				'text'    => 'x',
 			),
 			array(
-				'to'          => 'a@example.test',
-				'subject'     => 'S',
-				'text'        => 'x',
-				'attachments' => array(),
+				'to'      => 'a@example.test',
+				'subject' => 'S',
+				'text'    => 'x',
+				'path'    => '/note.txt',
 			),
 		)
 	),
@@ -224,9 +225,51 @@ eq(
 		'/headers/Bcc Header Bcc is not a header a message may set.',
 		'/headers/X-Ok Header X-Ok must be a single-line string.',
 		'/to A message may have at most 50 recipients.',
-		'/attachments Unknown message field attachments.',
+		'/path Unknown message field path.',
 	)
 );
+$message = array(
+	'to'      => 'a@example.test',
+	'subject' => 'Receipt',
+	'text'    => 'Attached',
+);
+$file    = array(
+	'filename'      => 'receipt.pdf',
+	'contentType'   => 'application/pdf',
+	'contentBase64' => base64_encode( "\0\xff\xfePDF" ),
+);
+$note    = array(
+	'filename'      => 'Résumé (1).txt',
+	'contentType'   => 'text/plain',
+	'contentBase64' => 'SGk=',
+);
+foreach ( array( null, array(), \SpacePress\JsUndefined::Value ) as $absent ) {
+	check( 'no attachments keeps the old host payload', ! isset( Mail::payload( $message + array( 'attachments' => $absent ) )['attachments'] ) );
+}
+$reject_files = static function ( string $label, mixed $files, string $suffix = '' ) use ( $message ): void {
+	problem( $label, static fn () => Mail::send( $message + array( 'attachments' => $files ) ), 422, 'invalid_input', '/attachments' . $suffix );
+};
+$reject_files( 'a list is required', $file );
+$reject_files( 'at most ten attachments', array_fill( 0, 11, $file ) );
+$reject_files( 'no paths', array( 'file.txt' ), '/0' );
+$reject_files( 'unknown attachment fields', array( $file + array( 'path' => '/etc/hosts' ) ), '/0' );
+foreach ( array(
+	'filename'      => array( null, '', '..', '../file', 'a/b', 'a\\b', "a\0b", "a\r\nBcc: other", 'a"b', 'a.', str_repeat( 'x', 256 ) ),
+	'contentType'   => array( null, 'text', 'text/*', 'text/plain; charset=UTF-8', "text/plain\n", "a/b\r\nX: y" ),
+	'contentBase64' => array( null, 123, '', 'data:text/plain;base64,SGk=', 'AA_=', "SGk=\n", 'SGk', 'SGm=', '!!!!' ),
+) as $key => $invalid ) {
+	foreach ( $invalid as $bad ) {
+		$reject_files( "invalid $key", array( $file, array( $key => $bad ) + $note ), '/1/' . $key );
+	}
+}
+$mib   = 1024 * 1024;
+$large = static fn ( int $size ) => array( 'contentBase64' => base64_encode( str_repeat( "\xff", $size ) ) ) + $file;
+$reject_files( 'one byte over the decoded limit, even with the same encoded length', array( $large( $mib + 1 ) ), '/0/contentBase64' );
+$reject_files( 'oversized encoded input', array( $large( $mib + 3 ) ), '/0/contentBase64' );
+$pair = array( $large( $mib ), array( 'filename' => 'second.pdf' ) + $large( $mib ) );
+$reject_files( 'over the decoded total across files', array( ...$pair, array( 'contentBase64' => 'AA==' ) + $note ) );
+eq( 'validation never queues a job', $jobs(), array() );
+
 eq(
 	'wp_mail arguments: encoded display names, html with a text alternative, custom headers last',
 	Mail::wpMailArguments(
@@ -288,8 +331,9 @@ add_filter(
 	'/actions/notify',
 	json_encode(
 		array(
-			'to'   => 'rolled@example.test',
-			'fail' => true,
+			'to'    => 'rolled@example.test',
+			'files' => array( $file ),
+			'fail'  => true,
 		)
 	)
 );
@@ -364,6 +408,76 @@ eq(
 );
 global $phpmailer;
 eq( 'the shared mailer is left as it was found', $phpmailer->AltBody, '' );
+
+// WordPress builds real MIME with in-memory parts. A plugin's nested mail must not see them.
+$nested = static function ( $atts ) {
+	if ( 'Receipt' === $atts['subject'] ) {
+		wp_mail( 'nested@example.test', 'Nested', 'Unrelated' );
+	}
+	return $atts;
+};
+$parts = array();
+add_filter( 'wp_mail', $nested );
+add_action(
+	'phpmailer_init',
+	static function ( $mailer ) use ( &$parts ): void {
+		$parts[] = array_map( static fn ( $a ) => array( $a[0], $a[1], $a[4], $a[5] ), $mailer->getAttachments() );
+	},
+	PHP_INT_MAX
+);
+Mail::deliver( array( 'message' => Mail::payload( $message + array( 'attachments' => array( $file, $note ) ) ) ), array() );
+remove_filter( 'wp_mail', $nested );
+$mime = $phpmailer->getSentMIMEMessage();
+check( 'the text-only body and binary file form a MIME message', str_contains( $mime, 'multipart/mixed' ) && str_contains( $mime, 'Content-Type: application/pdf' ) && str_contains( $mime, $file['contentBase64'] ) );
+Mail::deliver( $plain( 'after@example.test' ), array() );
+eq(
+	'only the intended message has the two string attachments, in order',
+	$parts,
+	array( array(), array( array( "\0\xff\xfePDF", 'receipt.pdf', 'application/pdf', true ), array( 'Hi', 'Résumé (1).txt', 'text/plain', true ) ), array() )
+);
+
+// A send during phpmailer_init happens after WordPress has populated the
+// outer mailer's recipients. Test callbacks both before and after configuration.
+foreach ( array( 5, 15 ) as $priority ) {
+	$inside_init = static function ( $mailer ): void {
+		if ( 'S' === $mailer->Subject ) {
+			wp_mail( 'nested@example.test', 'Nested', 'Unrelated' );
+		}
+	};
+	$bodies = array();
+	$parts  = array();
+	add_action( 'phpmailer_init', $inside_init, $priority );
+	$outer = $rich( 'outer@example.test' );
+	$outer['message']['attachments'] = array( $file );
+	Mail::deliver( $outer, array() );
+	remove_action( 'phpmailer_init', $inside_init, $priority );
+	$mime = $GLOBALS['phpmailer']->getSentMIMEMessage();
+	check(
+		"the shared mailer contains the outer message after nested delivery at priority $priority",
+		str_contains( $mime, 'outer@example.test' ) && ! str_contains( $mime, 'nested@example.test' ) && str_contains( $mime, $file['contentBase64'] )
+	);
+	eq(
+		"nested initialization at priority $priority keeps recipients and alternative text separate",
+		$bodies,
+		array(
+			array( 'to' => 'nested@example.test', 'alt' => '' ),
+			array( 'to' => 'outer@example.test', 'alt' => 'private text for outer@example.test' ),
+		)
+	);
+	eq(
+		"only the outer recipient receives the attachment at priority $priority",
+		$parts,
+		array( array(), array( array( "\0\xff\xfePDF", 'receipt.pdf', 'application/pdf', true ) ) )
+	);
+}
+
+// The deployment plugin also registers a fallback transport for older builds.
+require_once dirname( __DIR__, 2 ) . '/runtime/spacepress-plugin/src/Mount.php';
+add_filter( 'sp_mail_transport', array( \SpacePressPlugin\Mount::class, 'mail' ), PHP_INT_MAX, 2 );
+$wp->handle( 'POST', '/actions/notify', json_encode( array( 'to' => 'plugin@example.test', 'files' => array( $file ) ) ) );
+$drain();
+eq( 'plugin delivery keeps the alternative and attachment', array( $phpmailer->AltBody, end( $parts ) ), array( 'plain', array( array( "\0\xff\xfePDF", 'receipt.pdf', 'application/pdf', true ) ) ) );
+remove_all_filters( 'sp_mail_transport' );
 remove_all_actions( 'phpmailer_init' );
 add_filter(
 	'pre_wp_mail',
@@ -403,7 +517,7 @@ add_filter(
 	10,
 	2
 );
-[, , $raw] = $wp->handle( 'POST', '/actions/notify', json_encode( array( 'to' => 'host@example.test' ) ) );
+[, , $raw] = $wp->handle( 'POST', '/actions/notify', json_encode( array( 'to' => 'host@example.test', 'files' => array( $file, $note ) ) ) );
 $sent      = array();
 $drain();
 $row = array_values( array_filter( $jobs(), static fn ( $j ) => $j['id'] === json_decode( $raw, true )['data'] ) )[0];
@@ -416,6 +530,11 @@ $accept = true;
 $wp->sql( "UPDATE {prefix}sp__jobs SET `runAt` = '2000-01-01T00:00:00.000Z' WHERE `id` = ?", array( $row['id'] ) );
 \SpacePress\Jobs\Runner::run( $row['id'] );
 eq( 'the retry reaches the host transport and completes', array( count( $offered ), $wp->sql( 'SELECT `state` FROM {prefix}sp__jobs WHERE `id` = ?', array( $row['id'] ) )[0]['state'] ), array( 2, 'done' ) );
+
+eq( 'both attempts receive identical base64 descriptors', array_column( $offered, 'attachments' ), array( array( $file, $note ), array( $file, $note ) ) );
+Mail::send( $message + array( 'attachments' => $pair ) );
+$drain();
+check( 'the full decoded limit survives job serialization and delivery', ( $offered[2]['attachments'] ?? null ) === $pair );
 
 // ---- the host transport is optional: a transport that takes nothing leaves the message to wp_mail
 remove_all_filters( 'sp_mail_transport' );
