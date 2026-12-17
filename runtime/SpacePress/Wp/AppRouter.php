@@ -11,6 +11,7 @@ use SpacePress\JsArray;
 use SpacePress\JsObject;
 use SpacePress\JsUndefined;
 use SpacePress\Render\Halt;
+use SpacePress\Render\ImageRenderer;
 use SpacePress\Render\Images;
 use SpacePress\Render\Navigation;
 use SpacePress\Render\Reads;
@@ -822,7 +823,6 @@ final class AppRouter {
 		$params = $match['params'];
 		$base   = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
 		$page   = self::address( $source );
-		$head   = null;
 		Images::serve(
 			$base . $path,
 			$base . $page,
@@ -850,7 +850,8 @@ final class AppRouter {
 				}
 				return true;
 			},
-			function () use ( $route, $page, $params, $viewer, &$head ): ?array {
+			function () use ( $route, $page, $params, $source, $viewer ): ?array {
+				$head = $this->page_head( $route, $params, $source, $viewer );
 				if ( null === $head ) {
 					return null;
 				}
@@ -869,10 +870,6 @@ final class AppRouter {
 				$fn   = '\\SpacePressApp\\' . $name;
 				$html = Seam::asViewer( $viewer, static fn (): string => Html::component( $fn( ... ), $props )->html() );
 				return ImageAssets::spec( $this->plugin, $html );
-			},
-			function () use ( $route, $params, $source, $viewer, &$head ): bool {
-				$head = $this->page_head( $route, $params, $source, $viewer );
-				return null !== $head;
 			}
 		);
 	}
@@ -1139,7 +1136,7 @@ final class AppRouter {
 			$layouts = $this->layouts( $route );
 			$app     = $this->plugin->app(); // the compiled page functions live in the app's functions.php
 			$props   = self::page_props( $params, $viewer );
-			if ( 200 === $status && null === $native && isset( $route['image'] ) && Images::available() && array() === $guards
+			if ( 200 === $status && null === $native && isset( $route['image'] ) && ImageRenderer::available() && array() === $guards
 				&& 'request-private' !== ( $plan['class'] ?? null ) && ! \SpacePress\Commerce\Module::privatePath( $this->plugin, (string) $this->path() ) ) {
 				$page['imagePath'] = Images::path( (string) $this->path() );
 			}
@@ -1697,13 +1694,11 @@ final class AppRouter {
 				return;
 			}
 		}
-		// Do not run providers while rendering the page, or advertise the native renderer's defaults for their output.
-		$custom                     = Images::customized();
 		$head['openGraph']          = array(
 			'image'       => home_url( $path ),
-			'imageType'   => $custom ? null : 'image/png',
-			'imageWidth'  => $custom ? null : 1200,
-			'imageHeight' => $custom ? null : 630,
+			'imageType'   => 'image/png',
+			'imageWidth'  => 1200,
+			'imageHeight' => 630,
 		) + ( $head['openGraph'] ?? array() );
 		$head['twitter']['image'] ??= $head['openGraph']['image'];
 		$head['twitter']['card']  ??= 'summary_large_image';

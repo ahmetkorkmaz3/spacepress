@@ -802,23 +802,43 @@ export const metadata = async ({ params }: PageProps<"notes/[slug]">) => ({
 });
 ```
 
-Serve the image at that URL from a file or a route. Per-page fields apply to that
-page alone. The host can render the site card without requesting a page or
-reading the visitor's data.
+Serve the image at that URL from a file or a route. A custom build script can
+use a browser such as Chromium to capture artwork and save it under
+`public/cards/` before you build. The published site needs only the image.
 
-To draw your own card, add `opengraph-image.tsx` at the project root or in `sp/app/`. Its default
-export returns JSX made of `div`, `span`, `p`, `h1`–`h6` and `img` with `style={{ … }}` objects. Its
-first parameter is `meta` (`title`, `description`, `logo`) and its second is the style
-(`colors.<role>`, `radius`, `fonts.<slot>`). The build draws it once with
-[takumi](https://github.com/kane50613/takumi) and needs no JavaScript runtime, so anything it can't
-work out at build time (a call, a variable it doesn't know) is a build error.
+To draw one card for the site, put `opengraph-image.tsx` at the project root.
+The build draws it once with [Takumi](https://github.com/kane50613/takumi).
+Its default export takes `meta` (`title`, `description`, `logo`) and `style`
+(`colors.<role>`, `radius`, `fonts.<slot>`) as separate parameters. Use JSX
+with inline styles and values available at build time.
 
 ### Render a social card per page
 
-Place `opengraph-image.tsx` next to a page. The nearest enclosing template
-also covers child pages. To set a dynamic default for the whole site, use
-`sp/app/opengraph-image.dynamic.tsx`. The two existing site card locations
-above keep their build-time behavior.
+Place `opengraph-image.tsx` next to a page. Use `sp/app/opengraph-image.tsx`
+for a default that applies across the site. Child pages inherit the nearest
+template, and each card gets the matched page's metadata.
+
+```tsx
+// sp/app/opengraph-image.tsx
+import type { ImageProps } from "spacepress/app";
+
+export default function Card({ meta, style }: ImageProps) {
+  return (
+    <div style={{ width: "100%", height: "100%", padding: 80,
+                  backgroundColor: style.colors.background, color: style.colors.foreground }}>
+      <h1 style={{ fontSize: 76 }}>{meta.title}</h1>
+    </div>
+  );
+}
+```
+
+At the app root, import `ImageProps` from `spacepress/app` or `./$types` and
+use it as the parameter type to opt into per-page rendering. You can rename
+the import and destructure the parameter. Without that type, the root file
+keeps its original role as a build-time site card. The original
+`sp/app/opengraph-image.dynamic.tsx` filename still works for per-page cards.
+
+To customize the image and its address for a route, add a closer template.
 
 ```tsx
 // sp/app/notes/[slug]/opengraph-image.tsx
@@ -826,15 +846,8 @@ import type { ImageProps } from "spacepress/app";
 
 export const imagePath = "/cards/:slug/image";
 
-export default function Card({ meta, params, style }: ImageProps<"notes/[slug]">) {
-  return (
-    <div style={{ width: "100%", height: "100%", padding: 80,
-                  backgroundColor: style.colors.background, color: style.colors.foreground,
-                  display: "flex", flexDirection: "column" }}>
-      <span style={{ fontSize: 32 }}>{params.slug}</span>
-      <h1 style={{ fontSize: 76 }}>{meta.title}</h1>
-    </div>
-  );
+export default function Card({ meta, params }: ImageProps<"notes/[slug]">) {
+  return <div style={{ fontSize: 76 }}>{params.slug} · {meta.title}</div>;
 }
 ```
 
@@ -858,60 +871,17 @@ compiled template invalidate the card. Calls with untracked inputs such as
 `fetch` disable reuse. The image address stays stable. Clients can check the
 `ETag` on a later request. Other sites may retain images they have downloaded.
 
-Local development and local static export supply the native renderer. Run
-`spacepress export --site-url https://example.com` to write local social
-images alongside the HTML. On your own WordPress host, set `SP_IMAGE_BINARY`
-to the absolute path of a compatible SpacePress executable or supply a
-renderer with `sp_render_image`. Set `SP_IMAGE_CACHE_DIR` to a writable
-directory outside the web root if your host has no private storage. A host
-can use `sp_image_allowed` to deny access to either path.
+On a cache miss, SpacePress calls the native Takumi renderer. A cache hit
+serves the PNG without launching the renderer. Local development and static
+export supply the renderer. Run `spacepress export --site-url https://example.com`
+to write local social images alongside the HTML.
 
-### Provide your own image renderer
-
-A WordPress plugin can replace a managed image template for selected paths with
-`sp_image_provider`. The filter receives the previous provider, the page path and
-the image path. Both include the WordPress home subdirectory, if any. SpacePress
-checks public access to the page and the image before serving cached bytes.
-
-This example uses PHP's GD extension to draw the path on cards for notes.
-
-```php
-add_filter( 'sp_image_provider', static function ( $provider, $page ) {
-    if ( ! str_starts_with( $page, '/notes/' ) || ! extension_loaded( 'gd' ) ) {
-        return $provider;
-    }
-    return array(
-        'revision' => 'notes-v1',
-        'render'   => static function ( $page, $image ) {
-            $card = imagecreatetruecolor( 1200, 630 );
-            $ink  = imagecolorallocate( $card, 255, 255, 255 );
-            imagestring( $card, 5, 80, 300, $page, $ink );
-            ob_start();
-            imagepng( $card );
-            return ob_get_clean();
-        },
-    );
-}, 10, 2 );
-```
-
-Keep the filter cheap. SpacePress checks it on every request and calls `render`
-only when it needs fresh bytes. Change `revision` when the renderer or its
-external inputs change. For time-sensitive data, supply a positive `ttl` in
-seconds. SpacePress caps reuse at a day. Omitting both settings or setting
-`ttl` to zero renders on every request. A provider must produce the same public
-card for every visitor.
-
-For a prebuilt image already in memory, return `array( 'bytes' => $cover )`
-instead of a `render` callback. SpacePress hashes the bytes, so replacing them
-changes the cache key even without a revision. It never interprets the bytes as
-a file name or fetches a URL. Use a revision and a lazy callback when loading
-the image is expensive.
-
-Both provider forms and the `sp_render_image` filter accept a PNG, JPEG or WebP
-up to 4 MiB. SpacePress determines the response type from the bytes and exports
-the original image with the matching file extension. With either filter installed,
-page metadata omits the native renderer's size and format hints. For complete
-control over delivery and caching, point `ogImage` at your own route instead.
+On your own WordPress host, set `SP_IMAGE_BINARY` to the absolute path of the
+SpacePress CLI or the standalone `spacepress-image` executable. To build just
+the renderer, run `cargo build --locked --release --no-default-features --features og --bin spacepress-image`.
+Set `SP_IMAGE_CACHE_DIR` to a writable directory outside the web root if your
+host has no private storage. A host can use `sp_image_allowed` to deny access
+to either path.
 
 ### `style`
 

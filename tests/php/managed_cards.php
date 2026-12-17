@@ -13,11 +13,10 @@ $wp = wpSite(
 		'muPlugins' => array(
 			'host' => <<<'PLUGIN'
 <?php
-define( 'SP_IMAGE_BINARY', getenv( 'SP_TEST_RENDERER' ) );
-add_filter( 'sp_private_dir', static fn () => dirname( WP_CONTENT_DIR ) . '/private' );
-if ( isset( $_SERVER['HTTP_X_OFFLINE'] ) ) {
-	add_filter( 'sp_render_image', '__return_false' );
+if ( ! isset( $_SERVER['HTTP_X_OFFLINE'] ) ) {
+	define( 'SP_IMAGE_BINARY', getenv( 'SP_TEST_RENDERER' ) );
 }
+add_filter( 'sp_private_dir', static fn () => dirname( WP_CONTENT_DIR ) . '/private' );
 PLUGIN,
 		),
 	)
@@ -37,8 +36,10 @@ $image = '/__sp/og/notes/hello/image';
 $head = $fetch( '/notes/hello/' )[1];
 check( 'inherited card URL includes the home subdirectory', str_contains( $head, $wp->url() . $image ) );
 check( 'native renderer has known image type', str_contains( $head, 'property="og:image:type" content="image/png"' ) );
-$filtered = $fetch( '/notes/filtered/', true )[1];
-check( 'unknown renderer metadata keeps only the address', str_contains( $filtered, $wp->url() . '/__sp/og/notes/filtered/image' ) && ! str_contains( $filtered, 'property="og:image:' ) );
+check( 'the native card advertises its dimensions', str_contains( $head, 'property="og:image:width" content="1200"' ) && str_contains( $head, 'property="og:image:height" content="630"' ) );
+[$offline_status, $offline_head] = $fetch( '/notes/offline/', true );
+eq( 'sites without a renderer still serve the page', $offline_status, 200 );
+check( 'offline pages omit the dynamic card URL', ! str_contains( $offline_head, '/__sp/og/' ) );
 $custom = '/cards/custom/image';
 check( 'custom image URL in metadata', str_contains( $fetch( '/news/custom/' )[1], $wp->url() . $custom ) );
 check( 'custom image wins over a public file', str_starts_with( $fetch( $custom )[1], "\x89PNG\r\n\x1a\n" ) );

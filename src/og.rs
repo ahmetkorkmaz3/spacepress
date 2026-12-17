@@ -6,10 +6,10 @@
 //! "style": "…", "children": [...] }`), so a host renders its own cards with the same renderer and
 //! fonts. Inter (SIL OFL 1.1, `src/og-fonts/`) is bundled; it is the only font the cards use.
 
+mod cache;
 mod dynamic;
-mod serve;
+pub use cache::{PngCache, PngResponse, valid_png};
 pub use dynamic::render_image;
-pub use serve::{PngCache, PngResponse, image_extension};
 
 use crate::meta::{Image, Resolved as Meta};
 use crate::style::Resolved as Style;
@@ -482,6 +482,15 @@ fn member_path(expression: &oxc_ast::ast::Expression<'_>) -> Option<Vec<String>>
     }
 }
 
+fn site_card_source(dir: &str, read: impl Fn(&str) -> Option<String>) -> Option<(String, String)> {
+    let [project, app] = crate::meta::card_sources(dir);
+    if let Some(source) = read(&project) {
+        return Some((project, source));
+    }
+    let source = read(&app)?;
+    (!crate::app::uses_image_props(&source)).then_some((app, source))
+}
+
 /// Validates `opengraph-image.tsx` (and reads it through `read` so source capture records it)
 /// and any drawable logo bytes without decoding fonts or rasterizing a PNG.
 pub(crate) fn validate_card(
@@ -490,16 +499,14 @@ pub(crate) fn validate_card(
     dir: &str,
     read: impl Fn(&str) -> Option<String>,
 ) -> Result<()> {
-    for rel in crate::meta::card_sources(dir) {
-        if let Some(source) = read(&rel) {
-            let tree = opengraph_tree(&source, meta, style).map_err(|e| e.replacen("opengraph-image.tsx", &rel, 1))?;
-            let _: Node = serde_json::from_value(tree).map_err(|e| format!("this isn't a takumi node tree: {e}"))?;
-            if let Some((file, bytes)) = drawable_logo(meta) {
-                ImageSource::from_bytes(bytes)
-                    .map_err(|e| format!("the card's image `asset:{file}` doesn't decode: {e}"))?;
-            }
-            return Ok(());
+    if let Some((rel, source)) = site_card_source(dir, read) {
+        let tree = opengraph_tree(&source, meta, style).map_err(|e| e.replacen("opengraph-image.tsx", &rel, 1))?;
+        let _: Node = serde_json::from_value(tree).map_err(|e| format!("this isn't a takumi node tree: {e}"))?;
+        if let Some((file, bytes)) = drawable_logo(meta) {
+            ImageSource::from_bytes(bytes)
+                .map_err(|e| format!("the card's image `asset:{file}` doesn't decode: {e}"))?;
         }
+        return Ok(());
     }
     if meta.og_image.is_some() || meta.title.is_none() {
         return Ok(());
@@ -514,14 +521,12 @@ pub(crate) fn validate_card(
 /// with its meta and style, else the default card when `meta` has a title and no Open Graph image.
 /// `read` returns a project file's source by its project-relative path.
 pub fn card(meta: &Meta, style: &Style, dir: &str, read: impl Fn(&str) -> Option<String>) -> Result<Option<Vec<u8>>> {
-    for rel in crate::meta::card_sources(dir) {
-        if let Some(source) = read(&rel) {
-            let tree = opengraph_tree(&source, meta, style).map_err(|e| e.replacen("opengraph-image.tsx", &rel, 1))?;
-            let images = drawable_logo(meta)
-                .map(|(file, bytes)| vec![(format!("asset:{file}"), bytes.to_vec())])
-                .unwrap_or_default();
-            return render_og_node_tree(&tree, WIDTH, HEIGHT, images).map(Some);
-        }
+    if let Some((rel, source)) = site_card_source(dir, read) {
+        let tree = opengraph_tree(&source, meta, style).map_err(|e| e.replacen("opengraph-image.tsx", &rel, 1))?;
+        let images = drawable_logo(meta)
+            .map(|(file, bytes)| vec![(format!("asset:{file}"), bytes.to_vec())])
+            .unwrap_or_default();
+        return render_og_node_tree(&tree, WIDTH, HEIGHT, images).map(Some);
     }
     if meta.og_image.is_some() || meta.title.is_none() {
         return Ok(None);
