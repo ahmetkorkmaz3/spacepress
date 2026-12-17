@@ -9524,7 +9524,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         match self.resolve(n, callee.span)? {
             Resolved::Global("Date") => {
                 let ms = self.date_milliseconds(args, span)?;
-                Ok(Out::atom(format!("new \\SpacePress\\JsDate({ms})"), Ty::Date))
+                Ok(Out::new(format!("new \\SpacePress\\JsDate({ms})"), Ty::Date))
             }
             Resolved::Global(g) if ERROR_CONSTRUCTORS.contains(&g) => self.error_constructor(g, args),
             Resolved::Global(g @ ("Boolean" | "String" | "Number")) => {
@@ -16527,6 +16527,9 @@ export default defineConfig({ name: "documentation-queue" });"#,
             prefix.contains(r"\substr(\SpacePress\Js::iso(\SpacePress\Js::date($ms)),0,10)"),
             "{prefix}"
         );
+        // Before PHP 8.4, method calls on a new object require parentheses around the constructor.
+        let days = body("days_in_month");
+        assert!(days.contains(r"return(new\SpacePress\JsDate("), "{days}");
         assert!(body("keep_date").contains(r"new\SpacePress\JsDate("));
         assert!(body("ordinary_iso").contains("dynamicCallMethod"));
         assert!(body("fields").contains("->p['name']??\\SpacePress\\Js::dataGet("));
