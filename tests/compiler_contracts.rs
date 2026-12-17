@@ -2624,12 +2624,14 @@ export default function Card({ meta }: ImageProps) { return <div>{meta.title}</d
         })
     );
 
-    write_app(
-        &root,
-        r#"import type { ImageProps } from "spacepress/app";
-export default (props: ImageProps) => <div>{props.meta.title}</div>;"#,
-    )
-    .unwrap();
+    for module in ["spacepress/app", "./$types"] {
+        let aliased = format!(
+            r#"import type {{ ImageProps as Props }} from "{module}";
+export default (props: Props) => <div>{{props.meta.title}}</div>;"#
+        );
+        write_app(&root, &aliased).unwrap();
+        assert_eq!(images()["/notes/:slug"], "app/opengraph-image.tsx");
+    }
     write_app(&legacy, card).unwrap();
     let (out, report) = checked(app);
     assert!(!out.status.success());
@@ -2639,7 +2641,8 @@ export default (props: ImageProps) => <div>{props.meta.title}</div>;"#,
         "{report}"
     );
 
-    write_app(&root, "export default () => <div>Site</div>;").unwrap();
+    // A literal site card could ignore a destructured metadata argument before per-page cards existed.
+    write_app(&root, "export default ({ title }) => <div>Site</div>;").unwrap();
     assert_eq!(images()["/"], "app/opengraph-image.dynamic.tsx");
     let manifest: Value =
         serde_json::from_slice(&std::fs::read(app.join("sp/dist/wp-content/spacepress-manifest.json")).unwrap())

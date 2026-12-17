@@ -832,9 +832,10 @@ export default function Card({ meta, style }: ImageProps) {
 }
 ```
 
-At the app root, destructure the props as above or type the parameter as
-`ImageProps`. Existing site cards with `(meta, style)`, `(meta)` or no
-parameters keep their build-time behavior. The original
+At the app root, import `ImageProps` from `spacepress/app` or `./$types` and
+use it as the parameter type to opt into per-page rendering. You can rename
+the import and destructure the parameter. Without that type, the root file
+keeps its original role as a build-time site card. The original
 `sp/app/opengraph-image.dynamic.tsx` filename still works for per-page cards.
 
 To customize the image and its address for a route, add a closer template.
