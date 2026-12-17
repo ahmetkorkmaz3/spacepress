@@ -262,7 +262,8 @@ final class EditorSave {
 					continue;
 				}
 			}
-			$norm = \SpacePress\Schema::normalize( $def, $value, $col, HttpError::seg( $col ) );
+			$check_val = 'attestation' === $def['type'] ? \SpacePress\Attestation::stripStored( $value ) : $value;
+			$norm      = \SpacePress\Schema::normalize( $def, $check_val, $col, HttpError::seg( $col ) );
 			\SpacePress\Schema::checkRules( $def, $norm, $col, HttpError::seg( $col ), $ctx, $spec['columns'] );
 		}
 	}
@@ -281,7 +282,8 @@ final class EditorSave {
 			if ( null === $def || isset( $core[ $col ] ) || ( $def['system'] ?? false ) ) {
 				continue;
 			}
-			$norm = \SpacePress\Schema::normalize( $def, $value, $col, HttpError::seg( $col ) );
+			$check_val = 'attestation' === $def['type'] ? \SpacePress\Attestation::stripStored( $value ) : $value;
+			$norm      = \SpacePress\Schema::normalize( $def, $check_val, $col, HttpError::seg( $col ) );
 			\SpacePress\Schema::checkRules( $def, $norm, $col, HttpError::seg( $col ), $ctx, $spec['columns'] );
 		}
 	}
@@ -486,6 +488,27 @@ final class EditorSave {
 		return array() !== self::$stack;
 	}
 
+	/**
+	 * True when the active EditorSave frame for `$collection` / `$post_id` is creating a new post
+	 * (`before === null`), so meta auth callbacks evaluate `create` rather than `update` field rules.
+	 */
+	public static function isCreating( string $collection, int $post_id ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match EditorSave camelCase public API.
+		for ( $i = count( self::$stack ) - 1; $i >= 0; $i-- ) {
+			$frame = self::$stack[ $i ];
+			if ( $frame['collection'] !== $collection ) {
+				continue;
+			}
+			if ( null === $frame['before'] && ( null === $frame['postId'] || $frame['postId'] === $post_id ) ) {
+				return true;
+			}
+			if ( $frame['postId'] === $post_id ) {
+				return false;
+			}
+		}
+
+		return false;
+	}
+
 	public static function endRestore( mixed $postId ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP method name. Preserve the existing PHP variable name.
 		$top = self::top();
 		if ( null !== $top && 'restore' === $top['owner'] && $top['postId'] === (int) $postId ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -679,7 +702,7 @@ final class EditorSave {
 				);
 				self::check_columns( $collection, $cols, null, $top['supplied'], $viewer );
 				self::check_fields( $collection, $cols, $after, $viewer );
-				$plugin->db()->validateWriteReferences( $collection, $after, $viewer );
+				$plugin->db()->validateWriteReferences( $collection, self::strip_stored_attestations( $spec, $after ), $viewer );
 				if ( $signedIn ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 					$data = $after;
 					FieldAccess::checkWrite( 'create', $collection, $data, null, $viewer, $cols );
@@ -695,7 +718,7 @@ final class EditorSave {
 			// draft, a quick edit, any wp_update_post including CLI/cron/webhooks) follow SpacePress's rules.
 			self::check_columns( $collection, $written, $before, $top['supplied'], $viewer );
 			self::check_fields( $collection, $written, $after, $viewer );
-			$plugin->db()->validateWriteReferences( $collection, $patch, $viewer );
+			$plugin->db()->validateWriteReferences( $collection, self::strip_stored_attestations( $spec, $patch ), $viewer );
 			if ( $signedIn ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$supplied = 'restore' === $top['owner'] ? $patch : self::group_patch( $spec['columns'], $patch, $before, $top['declared'] ?? array() );
 				$data     = $patch;
@@ -708,6 +731,17 @@ final class EditorSave {
 		} catch ( HttpError $e ) {
 			throw new Refused( $e );
 		}
+	}
+
+	/** Strip stored-only `digest`/`revision` from persisted attestation columns before re-validating references. */
+	private static function strip_stored_attestations( array $spec, array $values ): array {
+		foreach ( $values as $col => $value ) {
+			if ( 'attestation' === ( $spec['columns'][ $col ]['type'] ?? null ) ) {
+				$values[ $col ] = \SpacePress\Attestation::stripStored( $value );
+			}
+		}
+
+		return $values;
 	}
 
 	/** Keep stored group siblings outside the save's input; changed or explicitly sent keys are checked. */

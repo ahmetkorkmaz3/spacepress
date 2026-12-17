@@ -533,6 +533,8 @@ final class Register {
 				$columns     = $schema->collection( $collection )['columns'];
 				$op['shape'] = match ( $op['op'] ) {
 					'stage-block' => array( 'path' => array( 'type' => 'repeater' ) ),
+					'read-markdown', 'attest' => array(),
+					'stage-markdown' => array( 'fields' => $columns ),
 					'create' => $columns,
 					'update', 'stage' => array(
 						'id'    => null,
@@ -651,6 +653,45 @@ final class Register {
 				'defer'       => true,
 				'call'        => static fn ( array $in ): array => array( 'GET', $item()( $in ), Invoke::listQuery( array_diff_key( $in, array( 'id' => 1 ) ) ), null ),
 			) + ( array() === $guard ? array() : array( 'guard' => true ) );
+			if ( \SpacePress\Wp\LiveMarkdown::enabled( $spec ) ) {
+				$ops[] = $base + array(
+					'name'        => "$app/$k-read-markdown",
+					'op'          => 'read-markdown',
+					'label'       => "Read $name as Markdown",
+					'description' => "Read one $name row of the $app_label app as lossless Markdown+JSX, with visible fields and YAML frontmatter. Pass id or slug, and staged: true to read the staged version.",
+					'input'       => JsonSchema::input(
+						array(
+							'id'     => $pk,
+							'staged' => array( 'type' => 'boolean' ),
+						) + ( is_string( $spec['slug'] ?? null ) ? array( 'slug' => array( 'type' => 'string' ) ) : array() ) + $locale
+					),
+					'output'      => array(
+						'type'       => 'object',
+						'required'   => array( 'id', 'format', 'lossless', 'fields', 'content', 'document' ),
+						'properties' => array(
+							'id'                      => JsonSchema::nullable( $pk ),
+							'slug'                    => array( 'type' => array( 'string', 'null' ) ),
+							'title'                   => array( 'type' => array( 'string', 'null' ) ),
+							\SpacePress\Wp\Rev::FIELD => array( 'type' => array( 'string', 'null' ) ),
+							'format'                  => array(
+								'type' => 'string',
+								'enum' => array( 'markdown' ),
+							),
+							'lossless'                => array( 'type' => 'boolean' ),
+							'fields'                  => array( 'type' => 'object' ),
+							'content'                 => array( 'type' => array( 'string', 'null' ) ),
+							'document'                => array( 'type' => 'string' ),
+						),
+					),
+					'annotations' => array(
+						'readonly'   => true,
+						'idempotent' => true,
+					),
+					'rule'        => array( $rules['read'], 'read', "read $name" ),
+					'defer'       => true,
+					'run'         => static fn ( array $in ): array => \SpacePress\Wp\LiveMarkdown::read_ability( $name, $in, Invoke::viewer() ),
+				);
+			}
 		}
 		if ( $api['create'] ?? true ) {
 			$ops[] = $base + array(
@@ -668,7 +709,7 @@ final class Register {
 			) + ( array() === $guard ? array() : array( 'guard' => true ) );
 		}
 		if ( $api['update'] ?? true ) {
-			$ops[] = $base + array(
+			$ops[]         = $base + array(
 				'name'        => "$app/$k-update",
 				'op'          => 'update',
 				'label'       => "Update in $name",
@@ -688,6 +729,37 @@ final class Register {
 				'data'        => static fn ( array $in ): array => Invoke::object( $in['patch'] ?? null ) ?? throw new \InvalidArgumentException( 'patch' ),
 				'call'        => static fn ( array $in ): array => array( 'PATCH', $item()( $in ), array(), Invoke::object( $in['patch'] ?? false ) ?? throw HttpError::invalidInput( 'patch must be an object', '/patch' ) ),
 			) + ( array() === $guard ? array() : array( 'guard' => true ) );
+			$attest_fields = array();
+			foreach ( $spec['columns'] as $col_name => $col_def ) {
+				if ( 'attestation' === ( $col_def['type'] ?? null ) && ! ( $col_def['hidden'] ?? false ) ) {
+					$attest_fields[] = (string) $col_name;
+				}
+			}
+			if ( array() !== $attest_fields ) {
+				$ops[] = $base + array(
+					'name'        => "$app/$k-attest",
+					'op'          => 'attest',
+					'label'       => "Attest $name",
+					'description' => "Stamp an editorial attestation field on one $name row of the $app_label app at its current revision.",
+					'input'       => JsonSchema::input(
+						array(
+							'id'    => $pk,
+							'field' => array(
+								'type' => 'string',
+								'enum' => $attest_fields,
+							),
+							'by'    => array( 'type' => array( 'integer', 'null' ) ),
+							'at'    => array( 'type' => array( 'string', 'null' ) ),
+						) + $guard,
+						array( 'id', 'field' )
+					),
+					'output'      => $row,
+					'annotations' => array(),
+					'rule'        => array( $rules['update'], 'update', "attest $name rows" ),
+					'defer'       => true,
+					'run'         => static fn ( array $in ): array => \SpacePress\Attestation::ability( $name, $in, Invoke::viewer() ),
+				) + ( array() === $guard ? array() : array( 'guard' => true ) );
+			}
 		}
 		if ( $api['delete'] ?? true ) {
 			$ops[] = $base + array(
@@ -755,7 +827,7 @@ final class Register {
 			array_push( $ops, ...self::staged( $app, $app_label, $name, $base, $rules['update'], $row, $pk, $spec ) );
 		}
 		// Content sync (§5.3) rides its `/sync` routes: these exist exactly when the sync feature does.
-		if ( ( $spec['sync'] ?? null ) !== null && Extensions::routeHandler( 'sync' ) !== null ) {
+		if ( ( $spec['sync'] ?? null ) !== null && empty( $spec['seedOnly'] ) && Extensions::routeHandler( 'sync' ) !== null ) {
 			// Apply is a create or an update depending on `expect`; only the sync route can tell, so it decides.
 			$sync  = static fn ( string $op, string $label, string $description, array $input, array $annotations, \Closure $call, bool $defer = false ): array => $base + array(
 				'name'        => "$app/$k-sync-$op",
@@ -928,6 +1000,36 @@ final class Register {
 				$version,
 				array(),
 				static fn ( int|string $id, array $in, \SpacePress\Viewer $viewer ): array => \SpacePress\Wp\Staged::stage_block( $name, $id, $in, $viewer )
+			);
+		}
+		if ( \SpacePress\Wp\LiveMarkdown::enabled( $spec ) ) {
+			$markdown_version                           = $version;
+			$markdown_version['properties']['format']   = array(
+				'type' => 'string',
+				'enum' => array( 'markdown' ),
+			);
+			$markdown_version['properties']['lossless'] = array( 'type' => 'boolean' );
+			$markdown_version['properties']['document'] = array( 'type' => 'string' );
+			$markdown_version['required'][]             = 'format';
+			$markdown_version['required'][]             = 'lossless';
+			$markdown_version['required'][]             = 'document';
+			$blocks[]                                   = $op(
+				'stage-markdown',
+				'stage-markdown',
+				"Stage a Markdown change to $name",
+				"Stage a Markdown+JSX change to one $name row of the $app_label app for review. Send the _rev of the version you read and updated Markdown+JSX content (with optional title, fields, or full YAML frontmatter document). Live content stays unchanged until promoted.",
+				JsonSchema::input(
+					array(
+						'id'       => $pk,
+						'content'  => array( 'type' => 'string' ),
+						'document' => array( 'type' => 'string' ),
+						'fields'   => JsonSchema::patch( $spec ),
+					) + ( is_string( $spec['title'] ?? null ) ? array( 'title' => array( 'type' => 'string' ) ) : array() ) + $guard,
+					array( 'id', \SpacePress\Wp\Rev::FIELD )
+				),
+				$markdown_version,
+				array(),
+				static fn ( int|string $id, array $in, \SpacePress\Viewer $viewer ): array => \SpacePress\Wp\LiveMarkdown::stage_ability( $name, $id, $in, $viewer )
 			);
 		}
 
@@ -1275,7 +1377,8 @@ final class Register {
 
 	private static function has_media( array $spec ): bool {
 		foreach ( $spec['columns'] as $col ) {
-			if ( in_array( $col['type'], array( 'media', 'mediaList' ), true ) ) {
+			if ( in_array( $col['type'], array( 'media', 'mediaList' ), true )
+				|| ( 'attestation' === $col['type'] && is_string( $col['attestation']['by'] ?? null ) ) ) {
 				return true;
 			}
 		}

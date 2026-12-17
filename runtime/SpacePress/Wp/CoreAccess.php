@@ -538,6 +538,11 @@ final class CoreAccess {
 		return self::viewer_for( get_current_user_id() );
 	}
 
+	/** Resolve the SpacePress Viewer for an explicit WordPress user ID (null when suspended/auth-failed). */
+	public static function viewerFor( int $userId ): ?Viewer { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid, WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Match CoreAccess camelCase public API.
+		return self::viewer_for( $userId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	}
+
 	private static function viewer_for( int $userId ): ?Viewer { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		if ( IdentityBridge::available() && ( \SpacePress\Identity\Plugin::authenticationError() !== null || \SpacePress\Identity\Bearer::failure() !== null ) ) {
 			return null;
@@ -581,13 +586,14 @@ final class CoreAccess {
 		if ( is_array( $data['meta'] ?? null ) && ! Coediting::readable( $collection, (int) ( $data['id'] ?? 0 ) ) ) {
 			unset( $data['meta'][ Coediting::DOCUMENT ] );
 		}
-		if ( is_array( $data['meta'] ?? null ) && null !== $stored ) {
+		$hydrated = null === $stored ? null : \SpacePress\Attestation::hydrateRow( $spec, $stored );
+		if ( is_array( $data['meta'] ?? null ) && null !== $hydrated ) {
 			// SpacePress values, judged on the same row: a revision's `meta` is its own snapshot, not the
 			// raw postmeta core's revisions controller would read.
 			$fields       = array_keys( PostMeta::fields( $spec ) );
-			$data['meta'] = PostMeta::values( $collection, $stored, $fields ) + array_fill_keys( $fields, null ) + $data['meta'];
+			$data['meta'] = PostMeta::values( $collection, $hydrated, $fields ) + array_fill_keys( $fields, null ) + $data['meta'];
 		}
-		$visible = null === $viewer || null === $stored ? null : ( self::visible_fields( $stored, $collection, $viewer ) );
+		$visible = null === $viewer || null === $hydrated ? null : self::visible_fields( $hydrated, $collection, $viewer );
 		$dropped = false;
 		foreach ( $spec['columns'] as $col => $def ) {
 			$col = (string) $col;
@@ -597,7 +603,7 @@ final class CoreAccess {
 			$hidden = null === $visible
 				? null === $viewer || FieldAccess::mayHide( $def, $viewer )
 				// A structured value with a hidden sub-field is dropped whole: core shows SCF's own shape.
-				: array_key_exists( $col, $stored ) && ( ! array_key_exists( $col, $visible ) || $visible[ $col ] !== $stored[ $col ] );
+				: array_key_exists( $col, $hydrated ) && ( ! array_key_exists( $col, $visible ) || $visible[ $col ] !== $hydrated[ $col ] );
 			if ( ! $hidden ) {
 				continue;
 			}
@@ -614,6 +620,9 @@ final class CoreAccess {
 			};
 			if ( is_array( $data['meta'] ?? null ) ) {
 				unset( $data['meta'][ $col ] );
+				if ( $col === ( $spec['content'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+					unset( $data['meta']['footnotes'] );
+				}
 			}
 		}
 		$response->set_data( $data );
@@ -651,7 +660,10 @@ final class CoreAccess {
 			$snapshot = null;
 		}
 
-		return self::strip( $response, $collection, $snapshot, self::viewer() );
+		return \SpacePress\Attestation::withFootnotesPostId(
+			(int) $post->ID,
+			static fn () => self::strip( $response, $collection, $snapshot, self::viewer() )
+		);
 	}
 
 	/**
@@ -795,7 +807,10 @@ final class CoreAccess {
 		} elseif ( $post_id > 0 ) {
 			$stored = Plugin::instance()?->db()->editorRow( $collection, $post_id );
 		}
-		$visible           = null === $stored ? null : self::visible_fields( $stored, $collection, $viewer );
+		$hydrated          = null === $stored ? null : ( $is_revision
+			? \SpacePress\Attestation::withFootnotesPostId( $post_id, static fn () => \SpacePress\Attestation::hydrateRow( $spec, $stored ) )
+			: \SpacePress\Attestation::hydrateRow( $spec, $stored ) );
+		$visible           = null === $hydrated ? null : self::visible_fields( $hydrated, $collection, $viewer );
 		$hidden_taxonomies = array();
 		$hidden_meta       = array();
 		foreach ( $spec['columns'] as $col => $def ) {
@@ -805,7 +820,7 @@ final class CoreAccess {
 			}
 			$hidden = null === $visible
 				? FieldAccess::mayHide( $def, $viewer )
-				: array_key_exists( $col, $stored ) && ( ! array_key_exists( $col, $visible ) || $visible[ $col ] !== $stored[ $col ] );
+				: array_key_exists( $col, $hydrated ) && ( ! array_key_exists( $col, $visible ) || $visible[ $col ] !== $hydrated[ $col ] );
 			if ( ! $hidden ) {
 				continue;
 			}
@@ -821,6 +836,9 @@ final class CoreAccess {
 				$spec['slug'] ?? null => self::unset( $prepared, array( 'post_name', 'link', 'guid' ) ),
 				default => $hidden_meta[] = strtolower( remove_accents( $spec['wp']['metaPrefix'] . $col ) ),
 			};
+			if ( $col === ( $spec['content'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
+				$hidden_meta[] = 'footnotes';
+			}
 		}
 		if ( array() !== $hidden_taxonomies && is_array( $prepared['terms'] ?? null ) ) {
 			$prepared['terms'] = array_values(
@@ -1012,6 +1030,11 @@ final class CoreAccess {
 					: Plugin::instance()?->db()->revisionRow( $collection, $parent_id, $side->ID );
 			} catch ( HttpError ) {
 			}
+			if ( null !== $row ) {
+				$row = $side->ID === $parent_id
+					? \SpacePress\Attestation::hydrateRow( $spec, $row )
+					: \SpacePress\Attestation::withFootnotesPostId( (int) $side->ID, static fn () => \SpacePress\Attestation::hydrateRow( $spec, $row ) );
+			}
 			foreach ( $spec['columns'] as $col => $def ) {
 				$col = (string) $col;
 				if ( $col === $spec['primaryKey'] || $col === ( $spec['title'] ?? null ) || ( $def['system'] ?? false ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
@@ -1028,7 +1051,7 @@ final class CoreAccess {
 		foreach ( array_keys( $hidden ) as $col ) {
 			$ids[] = $spec['wp']['metaPrefix'] . $col;
 			if ( $col === ( $spec['content'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-				array_push( $ids, 'post_content', 'post_excerpt' );
+				array_push( $ids, 'post_content', 'post_excerpt', 'footnotes' );
 			}
 			if ( $col === ( $spec['slug'] ?? null ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
 				$ids[] = 'post_name';
@@ -1055,14 +1078,17 @@ final class CoreAccess {
 
 	/** WordPress fields always belong to the plugin, even inside a secondary Db operation. */
 	private static function visible_fields( array $row, string $collection, Viewer $viewer ): array {
-		return Plugin::instance()->db()->current( static fn () => FieldAccess::strip( array( $row ), $collection, $viewer )[0] ?? array() );
+		$hydrated = \SpacePress\Attestation::hydrateRow( self::schema()->collection( $collection ), $row );
+
+		return Plugin::instance()->db()->current( static fn () => FieldAccess::strip( array( $hydrated ), $collection, $viewer )[0] ?? array() );
 	}
 
 	/** Is $col of $row readable in full (a structured value with a hidden sub-field is not)? */
 	private static function fully_visible( string $collection, string $col, array $row, Viewer $viewer ): bool {
-		$visible = self::visible_fields( $row, $collection, $viewer );
+		$hydrated = \SpacePress\Attestation::hydrateRow( self::schema()->collection( $collection ), $row );
+		$visible  = self::visible_fields( $hydrated, $collection, $viewer );
 
-		return ! array_key_exists( $col, $row ) || ( array_key_exists( $col, $visible ) && $visible[ $col ] === $row[ $col ] );
+		return ! array_key_exists( $col, $hydrated ) || ( array_key_exists( $col, $visible ) && $visible[ $col ] === $hydrated[ $col ] );
 	}
 
 	/** @param mixed $type the meta type (post, user, ...) */
@@ -1072,6 +1098,9 @@ final class CoreAccess {
 		}
 		// Compared as the database matches keys: its collation ignores letter case and accents.
 		$key = strtolower( remove_accents( $key ) );
+		if ( 'footnotes' === $key ) {
+			return true;
+		}
 		foreach ( self::post_backed() as $spec ) {
 			if ( str_starts_with( $key, $spec['wp']['metaPrefix'] ) || str_starts_with( $key, '_' . $spec['wp']['metaPrefix'] ) ) {
 				return true;
@@ -1161,12 +1190,13 @@ final class CoreAccess {
 			// A new post holds nothing to hide; a trashed one is judged by the rules alone.
 			return ! FieldAccess::mayHide( $def, $viewer ) ? $field : false;
 		}
-		$visible = self::visible_fields( $stored, $collection, $viewer );
+		$hydrated = \SpacePress\Attestation::hydrateRow( $spec, $stored );
+		$visible  = self::visible_fields( $hydrated, $collection, $viewer );
 		// A structured field renders inputs for every sub-field, empty ones included: any sub-field
 		// that may be hidden from this viewer hides the whole field.
 		$nested = in_array( $def['type'], self::STRUCTURED, true ) && FieldAccess::mayHide( array( 'access' => array() ) + $def, $viewer );
 
-		return ! $nested && array_key_exists( $col, $visible ) && $visible[ $col ] === $stored[ $col ] ? $field : false;
+		return ! $nested && array_key_exists( $col, $visible ) && $visible[ $col ] === $hydrated[ $col ] ? $field : false;
 	}
 
 	// ================================================================ writes
@@ -1236,6 +1266,9 @@ final class CoreAccess {
 			foreach ( $acf as $name => $value ) {
 				$name = (string) ( $map[ $name ] ?? $name );
 				foreach ( $spec['columns'] as $col => $def ) {
+					if ( 'attestation' === ( $def['type'] ?? null ) ) {
+						continue;
+					}
 					$key = $spec['wp']['fieldKeyPrefix'] . $col;
 					if ( $name === $key || $name === $spec['wp']['metaPrefix'] . $col ) {
 						if ( $singleSelector && array_key_exists( $col, $data ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
