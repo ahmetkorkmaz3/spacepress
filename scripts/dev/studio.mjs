@@ -1141,8 +1141,8 @@ async function main() {
     await rm(diagnosticPath, { force: true });
     try {
       // While Vite serves the browser entries, the compiler leaves their built bundle alone.
-      // Retry only the compiler call: the history check above ran once for this build, and a denied
-      // attempt can already have written this build's own migration before it asked for the lock.
+      // Retry only the compiler call. A build denied the lock writes no migration, so the history
+      // check above stays valid for each attempt.
       await retryWhileBuildLocked(
         () => execute(first, args, { timeout, log: true, env: frontend?.serving ? { ...studioEnv, SP_DEV_SERVES_FRONTEND: '1' } : studioEnv }),
         { stopped: () => stopping },
