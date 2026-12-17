@@ -10502,7 +10502,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         };
         let array_of = |t: &Ty, item: &dyn Fn(&Ty) -> bool| match t {
             Ty::Array(x) | Ty::NonEmptyArray(x) => x.all(item),
-            Ty::ArrayLiteral(xs) | Ty::Tuple(xs) => xs.iter().all(item),
+            Ty::ArrayLiteral(xs) | Ty::Tuple(xs) => xs.iter().all(|x| x.all(item)),
             _ => false,
         };
         let list = |t: &Ty| address(t) || array_of(t, &address);
@@ -10523,7 +10523,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         "text" | "html" => optional(t, &|t| t.is_str()),
                         "from" | "replyTo" => optional(t, &address),
                         "cc" | "bcc" => optional(t, &list),
-                        "attachments" => optional(t, &|t| array_of(t, &attachment)),
+                        "attachments" => optional(t, &|t| {
+                            matches!(t, Ty::Array(x) if **x == Ty::Never) || array_of(t, &attachment)
+                        }),
                         "headers" => optional(t, &|t| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_))),
                         _ => false,
                     })

@@ -211,7 +211,26 @@ final class Mail {
 			return (bool) wp_mail( $to, $subject, $body, $headers );
 		}
 		// A plugin can send its own message from a wp_mail hook. Only configure this call.
-		$depth     = count( $GLOBALS['wp_current_filter'] ) + 1;
+		$depth = count( $GLOBALS['wp_current_filter'] ) + 1;
+
+		// Once wp_mail() binds its global by reference, another send from e.g. phpmailer_init
+		// would clear the outer recipients. Rebind the global for nested calls only, keeping
+		// the configured transport and leaving the outer call's reference untouched.
+		$mailers   = array();
+		$isolate   = static function ( $args ) use ( $depth, &$mailers ) {
+			$hooks = $GLOBALS['wp_current_filter'];
+			if ( count( $hooks ) <= $depth || $mailers || ! isset( $GLOBALS['phpmailer'] ) ) {
+				return $args;
+			}
+			// WordPress runs these two filters before binding the global.
+			if ( in_array( $hooks[ $depth - 1 ], array( 'wp_mail', 'pre_wp_mail' ), true ) ) {
+				return $args;
+			}
+			$mailers['outer']     =& $GLOBALS['phpmailer'];
+			$mailers['nested']    = clone $mailers['outer'];
+			$GLOBALS['phpmailer'] =& $mailers['nested'];
+			return $args;
+		};
 		$configure = static function ( $mailer ) use ( $alt, $attachments, $depth ): void {
 			if ( count( $GLOBALS['wp_current_filter'] ) !== $depth ) {
 				return;
@@ -226,11 +245,16 @@ final class Mail {
 				}
 			}
 		};
+		add_filter( 'wp_mail', $isolate, PHP_INT_MIN );
 		add_action( 'phpmailer_init', $configure );
 		try {
 			return (bool) wp_mail( $to, $subject, $body, $headers );
 		} finally {
 			remove_action( 'phpmailer_init', $configure );
+			remove_filter( 'wp_mail', $isolate, PHP_INT_MIN );
+			if ( $mailers ) {
+				$GLOBALS['phpmailer'] =& $mailers['outer'];
+			}
 		}
 	}
 

@@ -436,6 +436,41 @@ eq(
 	array( array(), array( array( "\0\xff\xfePDF", 'receipt.pdf', 'application/pdf', true ), array( 'Hi', 'Résumé (1).txt', 'text/plain', true ) ), array() )
 );
 
+// A send during phpmailer_init happens after WordPress has populated the
+// outer mailer's recipients. Test callbacks both before and after configuration.
+foreach ( array( 5, 15 ) as $priority ) {
+	$inside_init = static function ( $mailer ): void {
+		if ( 'S' === $mailer->Subject ) {
+			wp_mail( 'nested@example.test', 'Nested', 'Unrelated' );
+		}
+	};
+	$bodies = array();
+	$parts  = array();
+	add_action( 'phpmailer_init', $inside_init, $priority );
+	$outer = $rich( 'outer@example.test' );
+	$outer['message']['attachments'] = array( $file );
+	Mail::deliver( $outer, array() );
+	remove_action( 'phpmailer_init', $inside_init, $priority );
+	$mime = $GLOBALS['phpmailer']->getSentMIMEMessage();
+	check(
+		"the shared mailer contains the outer message after nested delivery at priority $priority",
+		str_contains( $mime, 'outer@example.test' ) && ! str_contains( $mime, 'nested@example.test' ) && str_contains( $mime, $file['contentBase64'] )
+	);
+	eq(
+		"nested initialization at priority $priority keeps recipients and alternative text separate",
+		$bodies,
+		array(
+			array( 'to' => 'nested@example.test', 'alt' => '' ),
+			array( 'to' => 'outer@example.test', 'alt' => 'private text for outer@example.test' ),
+		)
+	);
+	eq(
+		"only the outer recipient receives the attachment at priority $priority",
+		$parts,
+		array( array(), array( array( "\0\xff\xfePDF", 'receipt.pdf', 'application/pdf', true ) ) )
+	);
+}
+
 // The deployment plugin also registers a fallback transport for older builds.
 require_once dirname( __DIR__, 2 ) . '/runtime/spacepress-plugin/src/Mount.php';
 add_filter( 'sp_mail_transport', array( \SpacePressPlugin\Mount::class, 'mail' ), PHP_INT_MAX, 2 );
