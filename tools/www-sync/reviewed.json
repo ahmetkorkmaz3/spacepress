@@ -128,8 +128,8 @@
   "content/docs/reference/host-contract.md": {
     "uid": "zr_9d24b40254b01bf6ed82",
     "before": "sha256:ec36c1eaf92a58cec990b4fbc3e207e606ec47a452ff208846942f58537c1543",
-    "after": "sha256:fc84412ce7959e5158d8aa2dee6a66ccd0393e06bab142d29f73c684ac100e6a",
-    "source": "sha256:028ab193391dcf97e02a575265d97a9dfdd3ba3b628d7578bcb383c7886bfc50"
+    "after": "sha256:60335f2b6bbf3ded83007cb56a09a5cca3d23749b0ce3a3edf639bd8699c8eaf",
+    "source": "sha256:12bc8c86c089c2939a393b180a5b0af7f3c4c0e9361df4122f549acdd1b4b28d"
   },
   "content/docs/reference/index.md": {
     "uid": "zr_97e3f4a3a8fc2466e9dc",
