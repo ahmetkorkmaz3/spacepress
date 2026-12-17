@@ -69,7 +69,7 @@ pub const HOOKS: &[(&str, &str, &str)] = &[
     (
         "sp_mail_transport",
         "filter",
-        "optional: delivers `mail.send` messages itself by returning `true`, refuses one for a retry with `false` or a throw, or returns `null` to leave it to WordPress's `wp_mail()` (before this, `null` was a refusal and managed builds refused mail without a transport)",
+        "Receives the current result and a normalized `mail.send` message. Optional `attachments` contain `{ filename, contentType, contentBase64 }` with standard padded base64. Return `true` after sending the entire message including attachments, `false` or throw to retry, or return `null` to let WordPress send it through `wp_mail()`.",
     ),
     (
         "sp_purge_urls",

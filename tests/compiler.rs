@@ -796,7 +796,12 @@ fn destructured_defaults_may_read_earlier_siblings_only() {
 }
 
 #[test]
-fn mail_send_needs_recipients_a_subject_and_a_body() {
+fn mail_send_checks_message_and_attachment_fields() {
+    rejects(
+        "reject-mail-attachment",
+        "attachments are a list of { filename, contentBase64, contentType }",
+        "spacepress.config.ts:3:",
+    );
     rejects(
         "reject-mail-message",
         "mail.send() needs { to, subject, text or html }",

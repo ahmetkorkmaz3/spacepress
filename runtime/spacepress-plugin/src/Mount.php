@@ -157,7 +157,8 @@ final class Mount {
 
 	/** `sp_mail_transport`: the app's mail leaves through WordPress's own `wp_mail`. */
 	public static function mail( mixed $accepted, mixed $payload ): mixed {
-		if ( null !== $accepted || ! is_array( $payload ) ) {
+		// Builds with attachments handle them in their own wp_mail fallback. This shim is for older builds.
+		if ( null !== $accepted || ! is_array( $payload ) || isset( $payload['attachments'] ) ) {
 			return $accepted;
 		}
 		$mail      = \SpacePress\Mail::wpMailArguments( $payload );

@@ -156,6 +156,7 @@ impl Compiler<'_, '_> {
                             | "RouteRequest"
                             | "RouteResponse"
                             | "MoneyFormat"
+                            | "MailAttachment"
                     )
                 }) {
                     let data = match args.as_slice() {
@@ -173,6 +174,9 @@ impl Compiler<'_, '_> {
                         "AccessCtx" => Some(types::access_ctx(data.unwrap_or_else(any_data))),
                         "ValidateCtx" if data.is_none() => Some(types::data_ctx(any_data())),
                         "MoneyFormat" if data.is_none() => Some(types::money_format()),
+                        "MailAttachment" if data.is_none() => {
+                            Some(types::obj_pub(&types::MAIL_ATTACHMENT_FIELDS.map(|key| (key, Ty::Str))))
+                        }
                         "RouteRequest" if data.is_none() => Some(types::route_request()),
                         "RouteResponse" if data.is_none() => Some(types::route_response()),
                         _ => None,
