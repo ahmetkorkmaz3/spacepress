@@ -216,6 +216,7 @@ impl BindingIndex {
 
 #[derive(Default)]
 pub(super) struct Effects {
+    pub(super) used_broad_typed_effects: bool,
     bindings: BindingIndex,
     reassigned: IndexSet<Span>,
     captured: IndexSet<Span>,
@@ -296,7 +297,12 @@ impl Effects {
         self.captured.contains(&binding)
     }
 
-    pub fn analyze(roots: &[Root], schema: &Schema, program: &crate::loader::Program) -> Self {
+    pub fn analyze(
+        roots: &[Root],
+        schema: &Schema,
+        program: &crate::loader::Program,
+        precision: EffectPrecision,
+    ) -> Self {
         let javascript_modules = program
             .modules
             .iter()
@@ -304,6 +310,7 @@ impl Effects {
             .map(|module| module.id)
             .collect();
         let mut graph = Graph {
+            precision,
             javascript_modules,
             ..Graph::default()
         };
@@ -925,7 +932,13 @@ const WIDEN_ABOVE: usize = 64;
 
 /// Alias expansion can grow a group by thousands of places before the end-of-pass check.
 /// Widen bindings during that expansion. Typed bindings retain their declared types.
-const RUNAWAY_ABOVE: usize = 128;
+const RUNAWAY_ABOVE: usize = 1024;
+
+/// A large connected component multiplies each path by the number of
+/// bindings it can reach. Limit that product without affecting unrelated
+/// objects in the same program, even when they share an event.
+const LARGE_COMPONENT_ABOVE: usize = 128;
+const LARGE_GROUP_ABOVE: usize = 128;
 
 /// Events only keep aliases visible to their owner. Call writes already
 /// include the complete set of globally escaped places visible to that owner.
@@ -946,7 +959,7 @@ struct AliasGroup {
 }
 
 impl AliasGroup {
-    fn add(&mut self, step: &Step) -> bool {
+    fn add(&mut self, step: &Step) {
         self.size += 1;
         // A projected summary and the precise path it replaces are the
         // same terminal. Preserve it when a single field has many aliases.
@@ -959,7 +972,6 @@ impl AliasGroup {
         } else {
             self.first = Some(step.clone());
         }
-        self.size > RUNAWAY_ABOVE
     }
 }
 
@@ -1034,6 +1046,7 @@ struct Solved {
     /// Scratch visited set reused across owner-filtered `expand_aliases` calls.
     scratch_visited: IdSet,
     aliases: IndexMap<Span, Vec<(Place, Place)>>,
+    large_aliases: IndexSet<Span>,
     /// Places of `function_numeric` / `function_writes` already bridged for self-recursive or captured-owner edges.
     bridged_read: [IndexMap<(usize, Span), usize>; 2],
     /// Places of each numbered set already closed under aliases, by `EffectSet` and key.
@@ -1049,6 +1062,33 @@ struct Solved {
     sources: IndexMap<Span, Vec<Id>>,
     /// Group sizes in numeric, writes, incoming and incoming_writes.
     plain_groups: [Groups; 4],
+}
+
+impl Solved {
+    /// Alias edges are symmetric and fixed after linking reachable calls.
+    fn index_large_aliases(&mut self) {
+        let mut visited = IndexSet::new();
+        let mut component = Vec::new();
+        for &root in self.aliases.keys() {
+            if !visited.insert(root) {
+                continue;
+            }
+            component.clear();
+            component.push(root);
+            let mut cursor = 0;
+            while cursor < component.len() {
+                for (_, target) in &self.aliases[&component[cursor]] {
+                    if visited.insert(target.binding) {
+                        component.push(target.binding);
+                    }
+                }
+                cursor += 1;
+            }
+            if component.len() > LARGE_COMPONENT_ABOVE {
+                self.large_aliases.extend(component.iter().copied());
+            }
+        }
+    }
 }
 
 /// The size of each group in one set, counted up to position `read`.
@@ -1173,6 +1213,7 @@ impl ClassOrigin {
 
 #[derive(Clone, Default)]
 struct Graph {
+    precision: EffectPrecision,
     javascript_modules: IndexSet<usize>,
     javascript_functions: IndexSet<Span>,
     scalar_functions: IndexSet<Span>,
@@ -2691,15 +2732,21 @@ impl Graph {
     ) {
         let p = &self.places[alias as usize];
         let binding = p.binding;
-        if p.path.len() <= 1
-            || self.widened.contains_key(&binding)
-            || !groups.entry(binding).or_default().add(p.path.last().unwrap())
-        {
+        if p.path.len() <= 1 || self.widened.contains_key(&binding) {
+            return;
+        }
+        let group = groups.entry(binding).or_default();
+        group.add(p.path.last().unwrap());
+        if group.size <= LARGE_GROUP_ABOVE {
+            return;
+        }
+        let broad = solved.large_aliases.contains(&binding);
+        if !broad && group.size <= RUNAWAY_ABOVE {
             return;
         }
         let widening = if self.javascript_owned(binding) {
             Widening::Dynamic
-        } else if groups[&binding].mixed {
+        } else if broad && group.mixed {
             Widening::TypedSubtree
         } else {
             Widening::Typed
@@ -2728,7 +2775,7 @@ impl Graph {
         solved: &mut Solved,
         runaway: &mut IndexMap<Span, Widening>,
     ) -> (bool, bool) {
-        let mut groups: IndexMap<Span, AliasGroup> = IndexMap::new();
+        let mut groups = IndexMap::new();
         let mut touched_external = false;
         let mut saw_hidden = false;
         if let Some(OwnerWalk {
@@ -2813,12 +2860,15 @@ impl Graph {
 
     // Keep identities at their copied places. Resolve prototype and constructor paths when
     // read, so a class and its prototype can refer to each other without generating paths.
-    fn link_class_origins(&mut self) {
+    fn link_class_origins(&mut self, cursors: &mut Vec<(usize, usize)>) {
         if self.class_origins.is_empty() {
             return;
         }
+        // Copies and origin sets only grow. Each direction of an edge can
+        // resume where it stopped, including edges that become reachable late.
+        cursors.resize(self.copies.len(), (0, 0));
         let mut copied = Vec::new();
-        for edge @ (src, dest, owner) in &self.copies {
+        for (edge @ (src, dest, owner), (forward, reverse)) in self.copies.iter().zip(cursors) {
             if !self.reachable.contains(owner) {
                 continue;
             }
@@ -2830,7 +2880,10 @@ impl Graph {
                 && dest.path.is_empty()
                 && self.class_bases.get(&dest.binding) == Some(&src.binding);
             let shallow = copy_kind == Some(ClassCopyKind::Shallow);
-            for (path, origin) in self.class_origins.get(&src.binding).into_iter().flatten() {
+            let origins = self.class_origins.get(&src.binding);
+            let start = *forward;
+            *forward = origins.map_or(0, IndexSet::len);
+            for (path, origin) in origins.into_iter().flat_map(|set| unread(set, start, *forward)) {
                 if let Some(suffix) = projected_suffix(path, &src.path) {
                     // Inheritance copies members, with each subclass retaining its own identity.
                     if suffix.is_empty() && (inherits || shallow) {
@@ -2852,7 +2905,10 @@ impl Graph {
             // A shared object sees writes to its properties through an alias. A shallow copy
             // shares its nested objects, while its own properties are independent.
             let shared_depth = if shallow { 2 } else { 1 };
-            for (path, origin) in self.class_origins.get(&dest.binding).into_iter().flatten() {
+            let origins = self.class_origins.get(&dest.binding);
+            let start = *reverse;
+            *reverse = origins.map_or(0, IndexSet::len);
+            for (path, origin) in origins.into_iter().flat_map(|set| unread(set, start, *reverse)) {
                 if let Some(suffix) = projected_suffix(path, &dest.path)
                     && suffix.len() >= shared_depth
                 {
@@ -3161,9 +3217,10 @@ impl Graph {
         // Finish discovering edges before closing any effects under aliases.
         // Interleaving these stages reopens every event for each new edge.
         let mut linked_edges = IndexSet::new();
+        let mut origin_cursors = Vec::new();
         loop {
             let before = self.sizes();
-            self.link_class_origins();
+            self.link_class_origins(&mut origin_cursors);
             let mut linked = Vec::new();
             for (index, function) in self.call_edges() {
                 if !linked_edges.insert((index, function)) {
@@ -3348,6 +3405,9 @@ impl Graph {
                     .or_default()
                     .push((b.clone(), a.clone()));
             }
+        }
+        if self.precision == EffectPrecision::Fast {
+            solved.index_large_aliases();
         }
         loop {
             let before = self.sizes();
@@ -3776,6 +3836,10 @@ impl Graph {
                 break;
             }
         }
+        let used_broad_typed_effects = self
+            .widened
+            .iter()
+            .any(|(binding, w)| !matches!(w, Widening::Dynamic) && solved.large_aliases.contains(binding));
         drop(solved);
         let mut seen = IdSet::default();
         let mut union = |start: &[Id], events: &mut dyn Iterator<Item = &Span>| -> Vec<Id> {
@@ -3877,6 +3941,7 @@ impl Graph {
         }
         let numbered = |sets: IndexMap<Span, IdSet>| sets.into_iter().map(|(key, set)| (key, set.order)).collect();
         let mut effects = Effects {
+            used_broad_typed_effects,
             bindings: BindingIndex::new(&self.places),
             binding_writes,
             reassigned: self
@@ -4051,7 +4116,7 @@ mod tests {
         let binding = span(1);
         let source = span(2);
         let unrelated = span(3);
-        for mixed in [false, true] {
+        for (large, mixed, subtree) in [(false, true, false), (true, false, false), (true, true, true)] {
             let mut graph = Graph {
                 max_depth: 8,
                 ..Graph::default()
@@ -4066,6 +4131,9 @@ mod tests {
             let exact = graph.alias_targets(id, &mut solved);
             let cached = graph.alias_targets(other, &mut solved);
             let mut groups = IndexMap::new();
+            if large {
+                solved.large_aliases.insert(binding);
+            }
             let mut runaway = IndexMap::new();
             for index in 0..=RUNAWAY_ABOVE {
                 let step = match index {
@@ -4076,11 +4144,14 @@ mod tests {
                 let alias = Place::new(binding).at(field(&index.to_string())).at(step);
                 let alias = intern(&mut graph.places, alias);
                 graph.widen_alias_group(alias, &mut groups, &mut solved, &mut runaway);
+                if index == LARGE_GROUP_ABOVE {
+                    assert_eq!(!runaway.is_empty(), large);
+                }
             }
             assert_eq!(runaway.len(), 1);
             let refreshed = graph.alias_targets(id, &mut solved);
             assert_ne!(exact, refreshed);
-            let terminal = Step::TypedDescendants((!mixed).then(|| "count".into()));
+            let terminal = Step::TypedDescendants((!subtree).then(|| "count".into()));
             assert_eq!(graph.places[refreshed[0] as usize].path, [field("box"), terminal]);
             assert!(Rc::ptr_eq(&cached, &graph.alias_targets(other, &mut solved)));
             let dynamic = Place::new(binding).at(field("box")).at(Step::DynamicValue);

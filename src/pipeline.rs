@@ -321,16 +321,24 @@ pub(crate) fn build_with_options(
     let previous_value;
     let mut personal_actions = Vec::new();
     let (functions, source_files, slots, settled) = {
-        let mut c = compile::Compiler::new(&ext.schema, &mut ev, &ext, program);
-        c.abilities = catalog.clone();
-        if let Err(d) = c.resolve_json_types() {
-            diagnostics.push(d.phase(diag::Code::Compile));
-        }
-        let slots = match c.compile_roots(&roots) {
-            Ok(slots) => slots,
-            Err(compile_errors) => {
-                diagnostics.extend(compile_errors);
-                return Err(diagnostics);
+        let mut precision = compile::EffectPrecision::Fast;
+        let (mut c, slots) = loop {
+            let mut c = compile::Compiler::new(&ext.schema, &mut ev, &ext, program);
+            c.abilities = catalog.clone();
+            if let Err(d) = c.resolve_json_types() {
+                diagnostics.push(d.phase(diag::Code::Compile));
+            }
+            match c.compile_roots_with_precision(&roots, precision) {
+                Ok(slots) => break (c, slots),
+                // Early widening can lose an untouched field's literal type. Retry once
+                // with a fresh compiler so failed helpers and emitted PHP cannot leak.
+                Err(_) if diagnostics.is_empty() && c.used_broad_typed_effects() => {
+                    precision = compile::EffectPrecision::Precise;
+                }
+                Err(compile_errors) => {
+                    diagnostics.extend(compile_errors);
+                    return Err(diagnostics);
+                }
             }
         };
         if !diagnostics.is_empty() {

@@ -564,6 +564,13 @@ struct FnCtx {
 /// Plugin, declaring module and local name. Class identities in the alias body belong to a plugin.
 type AliasKey = (usize, usize, String);
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum EffectPrecision {
+    #[default]
+    Fast,
+    Precise,
+}
+
 pub struct Compiler<'a, 'p> {
     classes: HashMap<usize, classes::CompiledClass>,
     /// Class ids by (owning plugin, class value).
@@ -1290,8 +1297,20 @@ impl<'a, 'p> Compiler<'a, 'p> {
     /// Compiles every root (hooks, actions, defaults) and returns slot → PHP function name.
     /// Collects diagnostics across all roots and pending helpers instead of stopping at the first.
     pub fn compile_roots(&mut self, roots: &[Root]) -> std::result::Result<Vec<(Slot, String)>, Vec<Diag>> {
+        self.compile_roots_with_precision(roots, EffectPrecision::Precise)
+    }
+
+    pub(crate) fn used_broad_typed_effects(&self) -> bool {
+        self.effects.used_broad_typed_effects
+    }
+
+    pub(crate) fn compile_roots_with_precision(
+        &mut self,
+        roots: &[Root],
+        precision: EffectPrecision,
+    ) -> std::result::Result<Vec<(Slot, String)>, Vec<Diag>> {
         // Solve all roots together before emitting shared helper signatures.
-        self.effects = effects::Effects::analyze(roots, self.schema, self.ev_program());
+        self.effects = effects::Effects::analyze(roots, self.schema, self.ev_program(), precision);
         self.route_columns = projection::analyze_roots(roots, self.ev_program());
         let mut out = Vec::new();
         let mut errors = Vec::new();

@@ -168,3 +168,55 @@ fn a_parameter_write_preserves_siblings_and_widens_mutated_tuple_positions() {
     ]);
     assert_eq!(effects.parameter_type(binding, &ty), expected);
 }
+
+#[test]
+fn class_origins_follow_new_edges_and_late_writes_in_both_directions() {
+    let mut graph = Graph {
+        max_depth: 2,
+        ..Graph::default()
+    };
+    let mut cursors = Vec::new();
+    let (a, b, c, owner) = (span(1), span(2), span(3), span(4));
+    let class = ClassOrigin::Class(span(5));
+    let instance = ClassOrigin::Instance(span(5));
+    graph.copies.insert((Place::new(a), Place::new(b), owner));
+    graph.class_origins.entry(a).or_default().insert((vec![], class));
+    graph.link_class_origins(&mut cursors);
+    assert!(!graph.class_origins.contains_key(&b));
+
+    graph.reachable.insert(owner);
+    graph.link_class_origins(&mut cursors);
+    assert!(graph.class_origins[&b].contains(&(vec![], class)));
+
+    graph.copies.insert((Place::new(b), Place::new(c), owner));
+    graph
+        .class_origins
+        .entry(b)
+        .or_default()
+        .insert((vec![field("item")], instance));
+    graph.link_class_origins(&mut cursors);
+    assert!(graph.class_origins[&c].contains(&(vec![], class)));
+    for binding in [a, c] {
+        assert!(graph.class_origins[&binding].contains(&(vec![field("item")], instance)));
+    }
+}
+
+#[test]
+fn disconnected_aliases_keep_independent_widening_limits() {
+    let mut solved = Solved::default();
+    for (base, count) in [(0, LARGE_COMPONENT_ABOVE), (1000, LARGE_COMPONENT_ABOVE + 1)] {
+        for index in 1..count as u32 {
+            let from = Place::new(span(base + index - 1));
+            let to = Place::new(span(base + index));
+            solved
+                .aliases
+                .entry(from.binding)
+                .or_default()
+                .push((from.clone(), to.clone()));
+            solved.aliases.entry(to.binding).or_default().push((to, from));
+        }
+    }
+    solved.index_large_aliases();
+    assert_eq!(solved.large_aliases.len(), LARGE_COMPONENT_ABOVE + 1);
+    assert!(solved.large_aliases.iter().all(|binding| binding.start >= 1000));
+}
