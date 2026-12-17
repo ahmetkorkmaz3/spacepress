@@ -132,8 +132,8 @@ export default function Card({ meta, params }: ImageProps<"posts/[slug]">) {
   assert.equal(status.isOnline, true);
   const base = status.siteUrl.replace(/\/$/, '');
   await t.test('a route card renders in Studio and warm requests work without the renderer', async () => {
-    await writeFile(join(site, 'wp-content/mu-plugins/test-renderer.php'), `<?php
-if (isset($_SERVER['HTTP_X_TEST_OFFLINE'])) add_filter('sp_render_image', '__return_false');
+    await writeFile(join(site, 'wp-content/mu-plugins/00-test-renderer.php'), `<?php
+if (isset($_SERVER['HTTP_X_TEST_OFFLINE'])) define('SP_IMAGE_BINARY', __DIR__ . '/missing-renderer');
 if (isset($_SERVER['HTTP_X_TEST_PRIVATE'])) add_filter('sp_image_allowed', '__return_false');`);
     const url = `${base}/__sp/og/posts/hello/image`;
     const html = await (await fetch(`${base}/posts/hello/`)).text();

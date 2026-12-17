@@ -36,6 +36,20 @@ if (page.cursor !== null) {
 }
 ```
 
+## Migrating Open Graph images
+
+The client no longer includes `images.ts`. For a managed PNG, put an
+`opengraph-image.tsx` template beside the page or in a parent route. For
+custom artwork, have your build write the file into `public/` and set
+`metadata.ogImage` to its public URL. You can also use your own image route.
+
+If you imported `serveImage` or `ImageCache` in a standalone Fetch server,
+your route now owns access checks, caching and response headers. Check access
+to both the page and the image before serving cached bytes or a 304 and again
+after asynchronous rendering. Default to `Cache-Control: private, no-store`.
+For public images, scope cache entries to the site, path and revision, expire
+stale entries and derive the ETag from the image bytes.
+
 ## Signing in
 
 The client keeps the session it gets and sends it as `Authorization: Bearer` on
@@ -121,34 +135,3 @@ REST nonce, `wp_create_nonce('wp_rest')`) uses the visitor's WordPress cookie on
 
 This folder is MIT (see its LICENSE). Imports end in `.ts`. Bundlers and Node accept that; `tsc` needs
 `"allowImportingTsExtensions": true` (or `rewriteRelativeImportExtensions`).
-
-## Social images in a Fetch server or build tool
-
-For a SpacePress page, use an opengraph-image.tsx template. SpacePress runs it
-through Takumi and tracks its data dependencies. For another server, import
-the standalone image helpers from the generated client. Create a cache once
-per site and keep it outside the request handler.
-
-```ts
-import { ImageCache, serveImage, type ImageSource } from "./sp/_generated/client/images.ts";
-
-const cache = new ImageCache();
-
-export function card(request: Request, lookup: (path: string) => Promise<ImageSource | null>) {
-  return serveImage(request, lookup, { cache });
-}
-```
-
-Return null for paths your application handles elsewhere. A matching source
-provides a canonical path, a contentType of image/png, image/jpeg or image/webp
-and either bytes or a lazy render(path) callback. The callback can invoke
-SpacePress render-image with a Takumi node or compiled markup, or call your own
-renderer. Each image can be up to 8 MiB. Use allowed(path) to check that the
-page and image are public. Denial returns 404, including on conditional hits.
-
-Only share renders that are identical for every allowed visitor. Include all
-inputs and variants in revision. A positive ttl in seconds can also enable
-reuse for time-sensitive data. Omit both to render every time. HTTP responses
-default to private, no-store. Pass cacheControl only for images suitable for
-downstream caching. To publish a file, call exportImage(source, write, cache).
-The writer receives the verified path and encoded bytes.

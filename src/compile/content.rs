@@ -106,11 +106,63 @@ impl Compiler<'_, '_> {
         ))
     }
 
+    /// Row shape matching a collection whether or not `with:` populated relation/media/file/attestation fields.
+    /// Constrains populated shapes to their container kind (array of objects for list refs/media,
+    /// object-or-null for single refs/media/files, attestation object with populated `by` for
+    /// collection-referenced attestations) so primitives or unrelated column types never match.
+    pub(super) fn row_accepting_with_relations(&self, table: &str) -> Ty {
+        let mut row = types::row(self.schema, table);
+        let c = &self.schema.collections[table];
+        if let Ty::Obj(ref mut fields) = row {
+            for (name, col) in &c.columns {
+                let Some(entry) = fields.get_mut(name) else {
+                    continue;
+                };
+                let raw = entry.0.clone();
+                let widened = match col.ty {
+                    ColType::RefList | ColType::MediaList => {
+                        let list = Ty::Array(Box::new(Ty::Obj(IndexMap::new())));
+                        if col.not_null {
+                            Ty::union([raw, list])
+                        } else {
+                            Ty::union([raw, list, Ty::Null])
+                        }
+                    }
+                    ColType::Media | ColType::File => Ty::union([raw, Ty::Obj(IndexMap::new()), Ty::Null]),
+                    ColType::Attestation => {
+                        if col.attestation.as_ref().and_then(|a| a.by.as_ref()).is_some() {
+                            let mut att = IndexMap::new();
+                            att.insert(
+                                "by".to_string(),
+                                (Ty::union([Ty::Obj(IndexMap::new()), Ty::Null]), false),
+                            );
+                            att.insert("at".to_string(), (Ty::Str, false));
+                            att.insert("revision".to_string(), (Ty::union([Ty::Num, Ty::Null]), false));
+                            att.insert("current".to_string(), (Ty::Bool, false));
+                            let populated = Ty::Obj(att);
+                            if col.not_null {
+                                Ty::union([raw, populated])
+                            } else {
+                                Ty::union([raw, populated, Ty::Null])
+                            }
+                        } else {
+                            continue;
+                        }
+                    }
+                    _ if col.references.is_some() => Ty::union([raw, Ty::Obj(IndexMap::new()), Ty::Null]),
+                    _ => continue,
+                };
+                entry.0 = widened;
+            }
+        }
+        row
+    }
+
     /// The current item's id, from a number or a row (`item`, `item.id`).
     fn content_current(&mut self, e: &Expr, table: &str, name: &str) -> Result<String> {
         let v = self.expr(e)?;
         let v = self.finish_value(v, e.span)?;
-        let row = types::row(self.schema, table);
+        let row = self.row_accepting_with_relations(table);
         let nullable = Ty::union([Ty::Num, Ty::Null, Ty::Undefined]);
         if assignable(&v.ty, &nullable) {
             return Ok(v.php);
@@ -135,7 +187,7 @@ impl Compiler<'_, '_> {
             .values()
             .filter(|c| c.content.is_some())
             .find_map(|c| {
-                let row = types::row(self.schema, &c.table);
+                let row = self.row_accepting_with_relations(&c.table);
                 (assignable(&v.ty, &row) || assignable(&v.ty, &row.nullable())).then(|| {
                     let pk = c
                         .columns
