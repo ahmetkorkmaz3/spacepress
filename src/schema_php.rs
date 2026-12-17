@@ -144,6 +144,13 @@ fn column(c: &Column, ctx: Ctx, indent: usize) -> String {
         let _ = write!(s, "{pad}]");
         parts.push(format!("'layouts' => {s}"));
     }
+    if let Some(att) = &c.attestation
+        && top
+    {
+        let by = att.by.as_deref().map(php_str).unwrap_or_else(|| "null".into());
+        let tracks = att.tracks.iter().map(|t| php_str(t)).collect::<Vec<_>>().join(", ");
+        parts.push(format!("'attestation' => ['by' => {by}, 'tracks' => [{tracks}]]"));
+    }
     if c.localized {
         parts.push("'localized' => true".into());
     }
@@ -248,6 +255,27 @@ fn retention_php(r: &crate::schema::Retention) -> String {
     format!("['deletedSeconds' => {deleted}, 'revisions' => {revisions}]")
 }
 
+/// Like `php_json`, except empty JSON objects serialize as `(object) []` so `wp_json_encode()`
+/// preserves `{}` instead of turning empty template attribute objects into JSON `[]`.
+fn php_template_json(v: &serde_json::Value) -> String {
+    use serde_json::Value as J;
+    match v {
+        J::Array(items) => format!(
+            "[{}]",
+            items.iter().map(php_template_json).collect::<Vec<_>>().join(", ")
+        ),
+        J::Object(map) if map.is_empty() => "(object) []".into(),
+        J::Object(map) => format!(
+            "[{}]",
+            map.iter()
+                .map(|(k, v)| format!("{} => {}", php_str(k), php_template_json(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        other => php_json(other),
+    }
+}
+
 fn collection(out: &mut String, c: &Collection) {
     let pk = c.primary_key().map(|p| p.name.as_str()).unwrap_or("id");
     let _ = writeln!(out, "        {} => [", php_str(&c.table));
@@ -300,6 +328,19 @@ fn collection(out: &mut String, c: &Collection) {
         "            'sync' => {},",
         c.sync.as_ref().map(php_json).unwrap_or_else(|| "null".into())
     );
+    if c.seed_only {
+        out.push_str("            'seedOnly' => true,\n");
+    }
+    if let Some(template) = &c.template {
+        let _ = writeln!(
+            out,
+            "            'template' => {},",
+            php_template_json(&serde_json::Value::Array(template.clone()))
+        );
+    }
+    if let Some(lock) = c.template_lock {
+        let _ = writeln!(out, "            'templateLock' => {},", lock.php());
+    }
     let _ = writeln!(out, "            'auth' => {},", c.auth);
     let _ = writeln!(out, "            'agents' => {},", c.agents);
     let _ = writeln!(out, "            'localized' => {},", c.localized);
@@ -1208,7 +1249,8 @@ pub fn gen_ts(schema: &Schema) -> String {
         } else {
             col.ty.builder_name()
         };
-        // Preserve the nested write type when a group member has a default or can be omitted.
+        // Preserve the nested write type when a group member has a default or can be omitted,
+        // or when an attestation column has a distinct write shape / target collection.
         let write = if col.ty.is_structured() {
             let input = crate::client::registry_value(col, true);
             if input == value {
@@ -1216,6 +1258,21 @@ pub fn gen_ts(schema: &Schema) -> String {
             } else {
                 format!(", {input}")
             }
+        } else if let Some(att) = &col.attestation {
+            let by_id = att
+                .by
+                .as_deref()
+                .and_then(|t| schema.collections.get(t))
+                .map(|target| format!("Id<{}>", php_str(&target.key)))
+                .unwrap_or_else(|| "number".into());
+            let input = format!("{{ by?: {by_id} | null; at?: string | Date }}");
+            let target = att
+                .by
+                .as_deref()
+                .and_then(|t| schema.collections.get(t))
+                .map(|target| php_str(&target.key))
+                .unwrap_or_else(|| "null".into());
+            format!(", {input}, {target}")
         } else {
             String::new()
         };
@@ -1262,6 +1319,14 @@ pub fn gen_ts(schema: &Schema) -> String {
                 && col.ty == crate::schema::ColType::RefList
             {
                 format!("Id<{}>[]", php_str(&target.key))
+            } else if let Some(att) = &col.attestation {
+                let by_id = att
+                    .by
+                    .as_deref()
+                    .and_then(|t| schema.collections.get(t))
+                    .map(|target| format!("Id<{}>", php_str(&target.key)))
+                    .unwrap_or_else(|| "number".into());
+                format!("{{ by: {by_id} | null; at: string; revision: number | null; current: boolean }}")
             } else {
                 crate::client::registry_value(col, false)
             };

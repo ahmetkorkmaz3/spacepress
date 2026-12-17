@@ -29,6 +29,7 @@ pub enum ColType {
     Group,
     Repeater,
     Blocks,
+    Attestation,
 }
 
 impl ColType {
@@ -53,6 +54,7 @@ impl ColType {
             ColType::Group => "group",
             ColType::Repeater => "repeater",
             ColType::Blocks => "blocks",
+            ColType::Attestation => "attestation",
         }
     }
 
@@ -74,7 +76,7 @@ impl ColType {
     pub fn is_json_kind(self) -> bool {
         matches!(
             self,
-            ColType::Json | ColType::Group | ColType::Repeater | ColType::Blocks
+            ColType::Json | ColType::Group | ColType::Repeater | ColType::Blocks | ColType::Attestation
         )
     }
 
@@ -174,6 +176,15 @@ pub struct FieldUi {
     pub width: Option<u8>,
 }
 
+/// Configuration for an `f.attestation({ by?, tracks })` column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attestation {
+    /// Target collection's storage name when `by` references a collection; `None` means WP user id.
+    pub by: Option<String>,
+    /// Non-empty list of column names on the same collection whose canonical digest is tracked.
+    pub tracks: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Column {
     pub name: String,
@@ -196,6 +207,8 @@ pub struct Column {
     pub fields: Option<IndexMap<String, Column>>,
     /// Layouts of a blocks column: layout name → sub-fields.
     pub layouts: Option<IndexMap<String, IndexMap<String, Column>>>,
+    /// `f.attestation({ by?, tracks })` configuration.
+    pub attestation: Option<Attestation>,
     /// Added by the compiler (drafts `status` / `publishedAt`).
     pub system: bool,
     pub localized: bool,
@@ -252,6 +265,7 @@ impl Column {
             rules: Rules::default(),
             fields: None,
             layouts: None,
+            attestation: None,
             system: false,
             localized: false,
             access: IndexMap::new(),
@@ -489,6 +503,27 @@ pub struct Feed {
     pub size: Option<u32>,
 }
 
+/// WordPress starter block template lock mode (`register_post_type`'s `template_lock`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TemplateLock {
+    All,
+    Insert,
+    ContentOnly,
+    /// Explicit `templateLock: false`.
+    None,
+}
+
+impl TemplateLock {
+    pub fn php(self) -> &'static str {
+        match self {
+            TemplateLock::All => "'all'",
+            TemplateLock::Insert => "'insert'",
+            TemplateLock::ContentOnly => "'contentOnly'",
+            TemplateLock::None => "false",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Collection {
     /// Logical registry key in the config (`shoppingList`).
@@ -534,6 +569,12 @@ pub struct Collection {
     pub api: Api,
     pub uid: bool,
     pub sync: Option<Json>,
+    /// Declared via `seed:` rather than `sync:`: ships the compiled seed manifest without requiring top-level `seed: true`.
+    pub seed_only: bool,
+    /// WordPress starter block template (`register_post_type`'s `'template'`), normalized to `[blockName, attrs?, innerBlocks?]` tuples.
+    pub template: Option<Vec<Json>>,
+    /// WordPress starter block template lock (`register_post_type`'s `'template_lock'`).
+    pub template_lock: Option<TemplateLock>,
     pub auth: bool,
     pub agents: bool,
     pub localized: bool,
@@ -844,10 +885,10 @@ pub struct RuntimeSchema {
 }
 
 impl Schema {
-    /// The app plugin carries the project's synced files as its seed: `seed: true`, or a store,
-    /// whose products are seeded from their files.
+    /// The app plugin carries the project's synced or seeded files as its seed: `seed: true`, a store
+    /// (whose products are seeded from their files), or any kind declaring `seed: "..."`.
     pub fn ships_seed(&self) -> bool {
-        self.seed || self.store.is_some()
+        self.seed || self.store.is_some() || self.collections.values().any(|c| c.seed_only)
     }
 
     /// Whether this app declares or uses WordPress's native `posts` collection (`extend("posts")`
@@ -998,6 +1039,9 @@ impl Schema {
                     },
                     uid: false,
                     sync: None,
+                    seed_only: false,
+                    template: None,
+                    template_lock: None,
                     auth: true,
                     agents: true,
                     localized: false,
@@ -1155,6 +1199,9 @@ impl Schema {
                 },
                 uid: false,
                 sync: None,
+                seed_only: false,
+                template: None,
+                template_lock: None,
                 auth: false,
                 agents: true,
                 localized: false,
