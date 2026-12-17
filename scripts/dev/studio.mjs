@@ -958,6 +958,15 @@ async function exportSite(content, seed) {
   }
 }
 
+// Node schedules an overflowing timer after one millisecond.
+export function buildTimeout(value) {
+  if (value === undefined) return 300_000;
+  if (!/^[0-9]+$/.test(value) || Number(value) < 1 || Number(value) > 2_147_483_647) {
+    throw new Error('SP_DEV_BUILD_TIMEOUT_MS must be an integer between 1 and 2147483647.');
+  }
+  return Number(value);
+}
+
 async function main() {
   if (Number(process.versions.node.split('.')[0]) < 22) throw new Error('spacepress dev requires Node.js 22 or newer.');
   if (process.argv[2] === 'export') return exportSite(resolve(process.argv[3]), process.argv[4] ? resolve(process.argv[4]) : null);
@@ -1063,6 +1072,7 @@ async function main() {
     return;
   }
   if (mode !== 'start') throw new Error(`Unknown dev command: ${mode}`);
+  const timeout = buildTimeout(process.env.SP_DEV_BUILD_TIMEOUT_MS);
   const content = resolve(output);
   if (inside(content, managed.state) || inside(managed.state, content)) throw new Error('--out must not overlap .sp/dev.');
   // Nothing to put in the background when the command returns by itself.
@@ -1116,7 +1126,7 @@ async function main() {
     await rm(diagnosticPath, { force: true });
     try {
       // While Vite serves the browser entries, the compiler leaves their built bundle alone.
-      await execute(first, args, { timeout: 300000, log: true, env: frontend?.serving ? { ...studioEnv, SP_DEV_SERVES_FRONTEND: '1' } : studioEnv });
+      await execute(first, args, { timeout, log: true, env: frontend?.serving ? { ...studioEnv, SP_DEV_SERVES_FRONTEND: '1' } : studioEnv });
     } catch (error) {
       error.diagnostics = (await json(diagnosticPath).catch(() => null))?.diagnostics;
       throw error;
