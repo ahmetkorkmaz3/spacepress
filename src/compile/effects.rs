@@ -891,6 +891,48 @@ struct Solved {
     /// `incoming_writes`.
     groups: IndexMap<(usize, Span), Groups>,
     plain_groups: [Groups; 4],
+    /// By place number, what alias expansion reads of each place it reaches, so a visit costs no
+    /// hash lookups. Places, bindings, owners and captures are fixed while solving.
+    reached: Vec<Reached>,
+    /// The bindings of `reached` places, numbered.
+    binding_numbers: IndexSet<Span>,
+    /// By binding number: whether the binding is in `Graph::widened`.
+    binding_widened: Vec<bool>,
+    /// By binding number: the binding's group size in the current `expand_aliases` call.
+    group_sizes: Vec<usize>,
+    /// The binding numbers `group_sizes` counts in the current call, to reset after it.
+    group_touched: Vec<u32>,
+}
+
+/// What `expand_aliases` reads of a place it reaches. See `Solved::reached`.
+#[derive(Clone, Copy)]
+struct Reached {
+    /// The place's binding number in `Solved::binding_numbers`.
+    binding: u32,
+    /// The place's path length, up to 2: alias groups count places two or more steps deep.
+    depth: u8,
+    visible: Visible,
+}
+
+/// Which owners can query a place (`Graph::visible_to_owner`).
+#[derive(Clone, Copy)]
+enum Visible {
+    /// An internal `Step::Result` return-slot bridge.
+    Nowhere,
+    /// A captured, module-level or ownerless binding.
+    Everywhere,
+    /// A binding local to this function.
+    Only(Span),
+}
+
+impl Visible {
+    fn to(self, owner: Span) -> bool {
+        match self {
+            Visible::Nowhere => false,
+            Visible::Everywhere => true,
+            Visible::Only(local) => local == owner,
+        }
+    }
 }
 
 /// The size of each group in one set, counted up to position `read`.
@@ -2536,7 +2578,6 @@ impl Graph {
         solved: &mut Solved,
         runaway: &mut IndexMap<Span, Widening>,
     ) -> (bool, bool) {
-        let mut groups: IndexMap<Span, usize> = IndexMap::default();
         let mut touched_external = false;
         let mut saw_hidden = false;
         if let Some(owner) = owner_filter {
@@ -2550,10 +2591,11 @@ impl Graph {
                         continue;
                     }
                     pending.push(alias);
-                    let p = &self.places[alias as usize];
-                    if self.visible_to_owner(alias, owner) {
+                    let reached = self.reached(alias, solved);
+                    if reached.visible.to(owner) {
                         set.insert(alias);
-                    } else if check_hidden_escapes && !p.path.is_empty() {
+                    } else if check_hidden_escapes && reached.depth > 0 {
+                        let p = &self.places[alias as usize];
                         let is_escaped = solved.escaped_by_binding.get(&p.binding).is_some_and(|escapes| {
                             escapes
                                 .iter()
@@ -2565,21 +2607,7 @@ impl Graph {
                             saw_hidden = true;
                         }
                     }
-                    if p.path.len() > 1 && !self.widened.contains_key(&p.binding) {
-                        let size = groups.entry(p.binding).or_default();
-                        *size += 1;
-                        if *size > RUNAWAY_ABOVE {
-                            let binding = p.binding;
-                            let widening = if self.javascript_owned(binding) {
-                                Widening::Dynamic
-                            } else {
-                                Widening::Typed
-                            };
-                            self.widened.insert(binding, widening);
-                            runaway.insert(binding, widening);
-                            solved.alias_targets.clear();
-                        }
-                    }
+                    self.count_group(reached, solved, runaway);
                 }
             }
             for &id in &visited.order {
@@ -2587,34 +2615,78 @@ impl Graph {
             }
             visited.order.clear();
             solved.scratch_visited = visited;
-            return (touched_external, saw_hidden);
-        }
-        while let Some(place) = pending.pop() {
-            for &alias in self.alias_targets(place, solved).iter() {
-                if !set.insert(alias) {
-                    continue;
-                }
-                pending.push(alias);
-                let p = &self.places[alias as usize];
-                if p.path.len() > 1 && !self.widened.contains_key(&p.binding) {
-                    let size = groups.entry(p.binding).or_default();
-                    *size += 1;
-                    if *size > RUNAWAY_ABOVE {
-                        let binding = p.binding;
-                        let widening = if self.javascript_owned(binding) {
-                            Widening::Dynamic
-                        } else {
-                            Widening::Typed
-                        };
-                        self.widened.insert(binding, widening);
-                        runaway.insert(binding, widening);
-                        // Targets computed before the binding was widened are still exact places.
-                        solved.alias_targets.clear();
+        } else {
+            while let Some(place) = pending.pop() {
+                for &alias in self.alias_targets(place, solved).iter() {
+                    if !set.insert(alias) {
+                        continue;
                     }
+                    pending.push(alias);
+                    let reached = self.reached(alias, solved);
+                    self.count_group(reached, solved, runaway);
                 }
             }
         }
+        for binding in solved.group_touched.drain(..) {
+            solved.group_sizes[binding as usize] = 0;
+        }
         (touched_external, saw_hidden)
+    }
+
+    /// What `expand_aliases` reads of place `id`, numbering the places added since the last call.
+    fn reached(&self, id: Id, solved: &mut Solved) -> Reached {
+        let index = id as usize;
+        while solved.reached.len() <= index {
+            let place = &self.places[solved.reached.len()];
+            let (binding, new) = solved.binding_numbers.insert_full(place.binding);
+            if new {
+                solved.binding_widened.push(self.widened.contains_key(&place.binding));
+                solved.group_sizes.push(0);
+            }
+            // The same test as `visible_to_owner`.
+            let visible = if matches!(place.path.first(), Some(Step::Result)) {
+                Visible::Nowhere
+            } else if self.captured.contains(&place.binding) {
+                Visible::Everywhere
+            } else {
+                self.bindings
+                    .get(&place.binding)
+                    .map_or(Visible::Everywhere, |&owner| Visible::Only(owner))
+            };
+            solved.reached.push(Reached {
+                binding: binding as u32,
+                depth: place.path.len().min(2) as u8,
+                visible,
+            });
+        }
+        solved.reached[index]
+    }
+
+    /// Counts a place alias expansion reached in its binding's group, and widens the binding when
+    /// the group runs away (`RUNAWAY_ABOVE`).
+    fn count_group(&mut self, reached: Reached, solved: &mut Solved, runaway: &mut IndexMap<Span, Widening>) {
+        let number = reached.binding as usize;
+        if reached.depth < 2 || solved.binding_widened[number] {
+            return;
+        }
+        let size = &mut solved.group_sizes[number];
+        if *size == 0 {
+            solved.group_touched.push(reached.binding);
+        }
+        *size += 1;
+        if *size > RUNAWAY_ABOVE {
+            let binding = solved.binding_numbers[number];
+            let widening = if self.javascript_owned(binding) {
+                Widening::Dynamic
+            } else {
+                Widening::Typed
+            };
+            self.widened.insert(binding, widening);
+            solved.binding_widened[number] = true;
+            runaway.insert(binding, widening);
+            // Targets computed before the binding was widened are still exact places.
+            solved.alias_targets.clear();
+        }
     }
 
     /// A binding owned by imported JavaScript, or the span of such a function.
