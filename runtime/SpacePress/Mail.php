@@ -11,7 +11,7 @@ use SpacePress\Jobs\Jobs;
  * WordPress after commit. A rollback sends nothing; a failed hand-off is retried by the job runner.
  *
  * The message has `from`, `to`, `subject`, `text`/`html`, `cc`, `bcc`,
- * `replyTo`, `headers`. It is normalized and checked here, before queueing, so a bad address fails
+ * `replyTo`, `headers`, `attachments`. It is normalized and checked here, before queueing, so a bad address fails
  * the request instead of a background attempt.
  *
  * Delivery first offers the message to the optional `sp_mail_transport` filter, so a host can send
@@ -29,6 +29,9 @@ final class Mail {
 	private const RETRIES          = 5;
 	private const MAX_BODY         = 262144;
 	private const MAX_RECIPIENTS   = 50;
+	private const MAX_FILES        = 10;
+	private const MAX_FILE_BYTES   = 1024 * 1024;
+	private const MAX_TOTAL_BYTES  = 2 * self::MAX_FILE_BYTES;
 	private const RESERVED_HEADERS = array( 'from', 'to', 'cc', 'bcc', 'reply-to', 'content-type', 'message-id', 'subject', 'mime-version', 'content-transfer-encoding' );
 
 	public static function spec(): array {
@@ -72,7 +75,7 @@ final class Mail {
 		// JavaScript's undefined is a field left out, here and inside an address.
 		$message = self::without_undefined( $message );
 		foreach ( array_keys( $message ) as $key ) {
-			if ( ! in_array( $key, array( 'from', 'to', 'subject', 'text', 'html', 'cc', 'bcc', 'replyTo', 'headers' ), true ) ) {
+			if ( ! in_array( $key, array( 'from', 'to', 'subject', 'text', 'html', 'cc', 'bcc', 'replyTo', 'headers', 'attachments' ), true ) ) {
 				throw HttpError::invalidInput( "Unknown message field $key.", '/' . $key );
 			}
 		}
@@ -131,7 +134,54 @@ final class Mail {
 			$payload['headers'] = $headers;
 		}
 
+		if ( isset( $message['attachments'] ) && array() !== $message['attachments'] ) {
+			self::validate_attachments( $message['attachments'] );
+			$payload['attachments'] = $message['attachments'];
+		}
+
 		return $payload;
+	}
+
+	/** Keep the queued JSON and host payload in base64. Only WordPress needs raw bytes. */
+	private static function validate_attachments( mixed $files ): void {
+		if ( ! is_array( $files ) || ! array_is_list( $files ) || count( $files ) > self::MAX_FILES ) {
+			throw HttpError::invalidInput( 'Expected a list of at most ' . self::MAX_FILES . ' attachments.', '/attachments' );
+		}
+		$total = 0;
+		foreach ( $files as $index => $file ) {
+			$pointer = '/attachments/' . $index;
+			if ( ! is_array( $file ) || array_diff( array_keys( $file ), array( 'filename', 'contentType', 'contentBase64' ) ) ) {
+				throw HttpError::invalidInput( 'Expected { filename, contentType, contentBase64 }.', $pointer );
+			}
+			$name = $file['filename'] ?? null;
+			if ( ! is_string( $name ) || strlen( $name ) > 255 || 1 !== preg_match( '/\A[\p{L}\p{N}_][\p{L}\p{N}\p{M} ._()+-]*(?<![ .])\z/u', $name ) ) {
+				throw HttpError::invalidInput( 'Expected a safe filename of at most 255 bytes without a path.', $pointer . '/filename' );
+			}
+			$type = $file['contentType'] ?? null;
+			// RFC 6838 restricted names, with no parameters or wildcards.
+			if ( ! is_string( $type ) || 1 !== preg_match( '~\A[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\z~i', $type ) ) {
+				throw HttpError::invalidInput( 'Expected a MIME type without parameters.', $pointer . '/contentType' );
+			}
+			$content = $file['contentBase64'] ?? null;
+			if ( ! is_string( $content ) || '' === $content ) {
+				throw HttpError::invalidInput( 'Expected non-empty base64 content.', $pointer . '/contentBase64' );
+			}
+			// Bound the allocation before decoding. A round trip also rejects whitespace and noncanonical padding.
+			if ( strlen( $content ) > 4 * intdiv( self::MAX_FILE_BYTES + 2, 3 ) ) {
+				throw HttpError::invalidInput( 'Attachment exceeds 1 MiB.', $pointer . '/contentBase64' );
+			}
+			$bytes = base64_decode( $content, true );
+			if ( false === $bytes || base64_encode( $bytes ) !== $content ) {
+				throw HttpError::invalidInput( 'Expected canonical base64 content.', $pointer . '/contentBase64' );
+			}
+			if ( strlen( $bytes ) > self::MAX_FILE_BYTES ) {
+				throw HttpError::invalidInput( 'Attachment exceeds 1 MiB.', $pointer . '/contentBase64' );
+			}
+			$total += strlen( $bytes );
+			if ( $total > self::MAX_TOTAL_BYTES ) {
+				throw HttpError::invalidInput( 'Attachments exceed 2 MiB in total.', '/attachments' );
+			}
+		}
 	}
 
 	/** The job handler: one hand-off; a refusal throws so the runner backs off and retries. */
@@ -151,25 +201,60 @@ final class Mail {
 			throw new \RuntimeException( 'The site mail transport did not accept the message' );
 		}
 		$mail = self::wpMailArguments( $payload );
-		if ( ! self::sendWordPress( $mail['to'], $mail['subject'], $mail['message'], $mail['headers'], $mail['alt'] ) ) {
+		if ( ! self::sendWordPress( $mail['to'], $mail['subject'], $mail['message'], $mail['headers'], $mail['alt'], $payload['attachments'] ?? array() ) ) {
 			throw new \RuntimeException( 'Mail transport did not accept the message' );
 		}
 	}
 
-	public static function sendWordPress( array|string $to, string $subject, string $body, array $headers, ?string $alt ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( null === $alt ) {
+	public static function sendWordPress( array|string $to, string $subject, string $body, array $headers, ?string $alt, array $attachments = array() ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
+		if ( null === $alt && array() === $attachments ) {
 			return (bool) wp_mail( $to, $subject, $body, $headers );
 		}
-		$configure = static function ( $mailer ) use ( $alt ): void {
-			if ( is_object( $mailer ) ) {
+		// A plugin can send its own message from a wp_mail hook. Only configure this call.
+		$depth = count( $GLOBALS['wp_current_filter'] ) + 1;
+
+		// Once wp_mail() binds its global by reference, another send from e.g. phpmailer_init
+		// would clear the outer recipients. Rebind the global for nested calls only, keeping
+		// the configured transport and leaving the outer call's reference untouched.
+		$mailers   = array();
+		$isolate   = static function ( $args ) use ( $depth, &$mailers ) {
+			$hooks = $GLOBALS['wp_current_filter'];
+			if ( count( $hooks ) <= $depth || $mailers || ! isset( $GLOBALS['phpmailer'] ) ) {
+				return $args;
+			}
+			// WordPress runs these two filters before binding the global.
+			if ( in_array( $hooks[ $depth - 1 ], array( 'wp_mail', 'pre_wp_mail' ), true ) ) {
+				return $args;
+			}
+			$mailers['outer']     =& $GLOBALS['phpmailer'];
+			$mailers['nested']    = clone $mailers['outer'];
+			$GLOBALS['phpmailer'] =& $mailers['nested'];
+			return $args;
+		};
+		$configure = static function ( $mailer ) use ( $alt, $attachments, $depth ): void {
+			if ( count( $GLOBALS['wp_current_filter'] ) !== $depth ) {
+				return;
+			}
+			if ( null !== $alt ) {
 				$mailer->AltBody = $alt; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			}
+			foreach ( $attachments as $file ) {
+				$bytes = base64_decode( $file['contentBase64'], true );
+				if ( false === $bytes || ! $mailer->addStringAttachment( $bytes, $file['filename'], 'base64', $file['contentType'] ) ) {
+					throw new \RuntimeException( 'Could not attach the queued mail content' );
+				}
+			}
 		};
+		add_filter( 'wp_mail', $isolate, PHP_INT_MIN );
 		add_action( 'phpmailer_init', $configure );
 		try {
 			return (bool) wp_mail( $to, $subject, $body, $headers );
 		} finally {
 			remove_action( 'phpmailer_init', $configure );
+			remove_filter( 'wp_mail', $isolate, PHP_INT_MIN );
+			if ( $mailers ) {
+				$GLOBALS['phpmailer'] =& $mailers['outer'];
+			}
 		}
 	}
 

@@ -53,6 +53,9 @@ fn collections(schema: &Value, project: &Path, only: &Option<Vec<String>>) -> Re
     let mut synced: IndexMap<String, Collection> = IndexMap::new();
     for (name, spec) in all {
         let Some(sync) = spec["sync"].as_object() else { continue };
+        if spec["seedOnly"] == true {
+            continue;
+        }
         if only.as_ref().is_some_and(|o| !o.contains(name)) {
             continue;
         }
@@ -75,6 +78,7 @@ fn collections(schema: &Value, project: &Path, only: &Option<Vec<String>>) -> Re
                     && def.get("onUpdate").is_none()
                     && def["hidden"] != true
                     && def["readOnly"] != true
+                    && def["type"] != "attestation"
                     && (def["derived"] != true || (*c == "translations" && spec["localized"] == true))
             })
             .map(|(c, _)| c.clone())

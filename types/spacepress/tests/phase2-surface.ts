@@ -87,5 +87,34 @@ const field: import("spacepress").FieldRule = ctx => {
   expectType<Equal<typeof ctx, FieldAccessCtx>>();
   return ctx.op === "read" && ctx.data.visible === true;
 };
+const reviewedArticles = collection({
+  title: f.text(),
+  body: f.richText().optional(),
+  summary: f.text().optional().access({ update: "editor", propose: "contributor" }),
+  factChecked: f.attestation({ by: authors, tracks: ["title", "body"] })
+    .optional()
+    .validate(v => {
+      expectType<Equal<typeof v, { by?: number | null; at?: string | null }>>();
+      // @ts-expect-error validate receives the attestation write shape, not the read shape
+      void v.current;
+      // @ts-expect-error validate receives the attestation write shape, not revision
+      void v.revision;
+      return !v.at || v.at.startsWith("2026") ? true : "must be in 2026";
+    })
+    .access({ update: "editor", propose: false }),
+  legalApproved: f.attestation({ tracks: ["title"] }).optional(),
+}, { title: "title", content: "body", contributors: true });
+collection({
+  title: f.text(),
+  // @ts-expect-error attestation columns cannot be reused across collections
+  factChecked: reviewedArticles.factChecked,
+});
+type ReviewedRow = typeof reviewedArticles.$inferSelect;
+type ReviewedInsert = typeof reviewedArticles.$inferInsert;
+expectType<Equal<ReviewedRow["factChecked"], import("spacepress").AttestationValue<number> | null>>();
+expectType<Equal<ReviewedRow["legalApproved"], import("spacepress").AttestationValue<number> | null>>();
+const reviewedInsert: ReviewedInsert = { title: "Hello", factChecked: { by: 1 }, legalApproved: { at: "2026-01-01T00:00:00.000Z" } };
+const loadedAttestation: import("spacepress").QueryRow<{ authors: typeof authors; articles: typeof reviewedArticles }, {}, "articles", undefined, { factChecked: true }> = null!;
+expectType<Equal<typeof loadedAttestation.factChecked, import("spacepress").AttestationValue<typeof authors.$inferSelect> | null>>();
 const jobContext = (ctx: JobCtx) => ctx.jobId + ctx.attempt;
-void [surface, field, jobContext];
+void [surface, field, jobContext, reviewedInsert, loadedAttestation];

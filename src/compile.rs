@@ -1771,10 +1771,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     Owner::Job(name) => &self.schema.jobs[name].input,
                     Owner::FileBucket(_) => unreachable!("file buckets have no validator fields"),
                 };
-                vec![
-                    types::col_base(col, &types::json_ty, false),
-                    types::data_ctx(types::action_input(fields, &types::json_ty)),
-                ]
+                let value_ty = if col.ty == ColType::Attestation {
+                    types::attestation_validate_ty()
+                } else {
+                    types::col_base(col, &types::json_ty, false)
+                };
+                vec![value_ty, types::data_ctx(types::action_input(fields, &types::json_ty))]
             }
             Slot::Default { .. } | Slot::OnUpdate { .. } => vec![],
         }
@@ -9548,7 +9550,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         match self.resolve(n, callee.span)? {
             Resolved::Global("Date") => {
                 let ms = self.date_milliseconds(args, span)?;
-                Ok(Out::atom(format!("new \\SpacePress\\JsDate({ms})"), Ty::Date))
+                Ok(Out::new(format!("new \\SpacePress\\JsDate({ms})"), Ty::Date))
             }
             Resolved::Global(g) if ERROR_CONSTRUCTORS.contains(&g) => self.error_constructor(g, args),
             Resolved::Global(g @ ("Boolean" | "String" | "Number")) => {
@@ -10502,20 +10504,21 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 || matches!(t, Ty::Obj(f) | Ty::ObjLiteral(f) if f.keys().all(|k| k == "email" || k == "name")
                     && f.get("email").is_some_and(|(t, o)| !o && t.is_str() && !t.is_nullable()))
         };
-        let list = |t: &Ty| {
-            address(t)
-                || matches!(t, Ty::Array(x) | Ty::NonEmptyArray(x) if address(x))
-                || matches!(t, Ty::ArrayLiteral(xs) | Ty::Tuple(xs) if xs.iter().all(address))
+        let array_of = |t: &Ty, item: &dyn Fn(&Ty) -> bool| match t {
+            Ty::Array(x) | Ty::NonEmptyArray(x) => x.all(item),
+            Ty::ArrayLiteral(xs) | Ty::Tuple(xs) => xs.iter().all(|x| x.all(item)),
+            _ => false,
+        };
+        let list = |t: &Ty| address(t) || array_of(t, &address);
+        let attachment = |t: &Ty| {
+            let fields = types::MAIL_ATTACHMENT_FIELDS;
+            matches!(t, Ty::Obj(f) | Ty::ObjLiteral(f) if f.len() == fields.len()
+                && fields.iter().all(|key| f.get(*key).is_some_and(|(t, optional)| !optional && t.is_str())))
         };
         let optional = |t: &Ty, ok: &dyn Fn(&Ty) -> bool| t.all(|t| matches!(t, Ty::Null | Ty::Undefined) || ok(t));
         let ok = match &v.ty {
             Ty::Obj(f) | Ty::ObjLiteral(f) => {
-                f.keys().all(|k| {
-                    [
-                        "from", "to", "subject", "text", "html", "cc", "bcc", "replyTo", "headers",
-                    ]
-                    .contains(&k.as_str())
-                }) && f.get("to").is_some_and(|(t, o)| !o && list(t))
+                f.get("to").is_some_and(|(t, o)| !o && list(t))
                     && f.get("subject")
                         .is_some_and(|(t, o)| !o && t.is_str() && !t.is_nullable())
                     && (f.contains_key("text") || f.contains_key("html"))
@@ -10524,6 +10527,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         "text" | "html" => optional(t, &|t| t.is_str()),
                         "from" | "replyTo" => optional(t, &address),
                         "cc" | "bcc" => optional(t, &list),
+                        "attachments" => optional(t, &|t| {
+                            matches!(t, Ty::Array(x) if **x == Ty::Never) || array_of(t, &attachment)
+                        }),
                         "headers" => optional(t, &|t| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_))),
                         _ => false,
                     })
@@ -10537,7 +10543,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     "mail.send() needs {{ to, subject, text or html }}, not {}",
                     v.ty.describe()
                 ),
-                "addresses are strings or { email, name? }; to/cc/bcc may be lists",
+                "addresses are strings or { email, name? }; to/cc/bcc may be lists; attachments are a list of { filename, contentBase64, contentType } with string values",
             );
         }
         self.uses("mail", "send", span);
@@ -13953,10 +13959,25 @@ impl<'a, 'p> Compiler<'a, 'p> {
             if let Some(loaded) = self.schema.collections[table]
                 .columns
                 .get(rel)
-                .and_then(|col| source.loaded_column(col))
+                .and_then(|col| source.loaded_column(self.schema, col))
             {
                 if !matches!(v.kind, ExprKind::Bool(true)) {
-                    return err(v.span, format!("`with.{rel}` loads the media or file row; use `true`"));
+                    return err(v.span, format!("`with.{rel}` loads the related row; use `true`"));
+                }
+                if let Some(target_table) = self.schema.collections[table]
+                    .columns
+                    .get(rel)
+                    .and_then(|col| col.attestation.as_ref())
+                    .and_then(|att| att.by.as_deref())
+                    .map(str::to_string)
+                {
+                    let target_key = self.schema.collections[&target_table].key.clone();
+                    self.uses("read", target_key, v.span);
+                    self.route_dep(RouteDependency::Relation {
+                        collection: table.to_string(),
+                        field: rel.clone(),
+                        target: target_table,
+                    });
                 }
                 parts.push(format!("{} => true", php_str(rel)));
                 rels.push((format!("\u{0}{rel}"), loaded));
@@ -16536,6 +16557,9 @@ export default defineConfig({ name: "documentation-queue" });"#,
             prefix.contains(r"\substr(\SpacePress\Js::iso(\SpacePress\Js::date($ms)),0,10)"),
             "{prefix}"
         );
+        // Before PHP 8.4, method calls on a new object require parentheses around the constructor.
+        let days = body("days_in_month");
+        assert!(days.contains(r"return(new\SpacePress\JsDate("), "{days}");
         assert!(body("keep_date").contains(r"new\SpacePress\JsDate("));
         assert!(body("ordinary_iso").contains("dynamicCallMethod"));
         assert!(body("fields").contains("->p['name']??\\SpacePress\\Js::dataGet("));
