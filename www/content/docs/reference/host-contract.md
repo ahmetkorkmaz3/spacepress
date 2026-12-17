@@ -105,7 +105,7 @@ and withdrawing the asset pool, so the prebuild skips its own asset copy.
 
 | Hook | Kind | What |
 |---|---|---|
-| `sp_mail_transport` | filter | optional: delivers `mail.send` messages itself by returning `true`, refuses one for a retry with `false` or a throw, or returns `null` to leave it to WordPress's `wp_mail()` (before this, `null` was a refusal and managed builds refused mail without a transport) |
+| `sp_mail_transport` | filter | Receives the current result and a normalized `mail.send` message. Optional `attachments` contain `{ filename, contentType, contentBase64 }` with standard padded base64. Return `true` after sending the entire message including attachments, `false` or throw to retry, or return `null` to let WordPress send it through `wp_mail()`. |
 | `sp_purge_urls` | action | the root-relative URLs a committed content write changed, for a host's page cache, each with the query string a page was cached under (only parameters the page declares as `search`; a request with any other parameter is answered `private, no-store` and never named here); `/*` after a new build goes live |
 | `sp_private_probe_url` | filter | the URL the private-files probe fetches, when the public URL is not reachable from the server |
 | `sp_private_dir` | filter | optional: the directory private files (`files()` buckets with local uploads) are kept in, outside anything the web server serves. Returning one replaces `wp-content/uploads/spacepress-private`, its `.htaccess` and the probe: the host vouches that the directory is never served directly. Set it before a site stores any private file; files already under the default directory are not moved |

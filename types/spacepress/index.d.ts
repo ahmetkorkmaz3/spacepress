@@ -1841,6 +1841,14 @@ export type RouteResponse =
   | { download: RouteDownload; status?: never; headers?: never; body?: never };
 
 export type MailAddress = string | { email: string; name?: string | null };
+export interface MailAttachment {
+  /** A filename without a path, up to 255 UTF-8 bytes. */
+  filename: string;
+  /** Standard padded base64 without a data URL prefix or line breaks. */
+  contentBase64: string;
+  /** A MIME type without parameters, e.g. application/pdf. */
+  contentType: string;
+}
 /**
  * An optional field may be left out, `undefined` or `null`; all three send without it. An optional
  * column reads as `string | null`, so `replyTo: settings.replyTo` needs no conversion.
@@ -1859,6 +1867,8 @@ export interface MailMessage {
   cc?: MailAddress | MailAddress[] | null;
   bcc?: MailAddress | MailAddress[] | null;
   replyTo?: MailAddress | null;
+  /** Up to 10 files, 1 MiB each and 2 MiB total after decoding. */
+  attachments?: MailAttachment[] | null;
   headers?: Record<string, string> | null;
 }
 

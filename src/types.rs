@@ -926,6 +926,8 @@ fn obj(fields: &[(&str, Ty)]) -> Ty {
     )
 }
 
+pub const MAIL_ATTACHMENT_FIELDS: [&str; 3] = ["filename", "contentBase64", "contentType"];
+
 pub fn money_format() -> Ty {
     obj(&[
         ("scale", Ty::Num),
