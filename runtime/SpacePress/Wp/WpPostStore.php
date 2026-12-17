@@ -512,7 +512,7 @@ final class WpPostStore implements Store {
 					'real' === $type => new ColumnRef( 'NULL', $m( $col ), "CAST($v AS DECIMAL(30,10))", 'scalar' ),
 					'timestamp' === $type => new ColumnRef( 'NULL', $m( $col ), $v, 'scalar' ),
 					'date' === $type => new ColumnRef( 'NULL', $m( $col ), $v, 'scalar' ),
-					'json' === $type => new ColumnRef( 'NULL', $m( $col ), $v, 'json' ),
+					'json' === $type, 'attestation' === $type => new ColumnRef( 'NULL', $m( $col ), $v, 'json' ),
 					'select' === $type, 'mediaList' === $type => new ColumnRef( 'NULL', $m( $col ), '{j}.meta_value', 'serialized-list' ),
 					in_array( $type, array( 'group', 'repeater', 'blocks' ), true ) => new ColumnRef( 'NULL', $m( $col ), "NULLIF(NULLIF({j}.meta_value, ''), '0')", 'json' ),
 					default => new ColumnRef( 'NULL', $m( $col ), $v, 'scalar' ),
@@ -606,7 +606,7 @@ final class WpPostStore implements Store {
 				'real' === $type => new ColumnRef( $v, $m( $col ), "CAST($v AS DECIMAL(30,10))", 'scalar' ),
 				'timestamp' === $type => new ColumnRef( "CONCAT(REPLACE($v, ' ', 'T'), '.000Z')", $m( $col ), $v, 'scalar' ),
 				'date' === $type => new ColumnRef( $this->dialect->isoDate( $v ), $m( $col ), $v, 'scalar' ),
-				'json' === $type => new ColumnRef( $v, $m( $col ), '', 'json' ),
+				'json' === $type, 'attestation' === $type => new ColumnRef( $v, $m( $col ), '', 'json' ),
 				'select' === $type, 'mediaList' === $type => new ColumnRef( $v, $m( $col ), '{j}.meta_value', 'serialized-list' ),
 				'refList' === $type => new ColumnRef( 'NULL', '', '', 'serialized-list' ), // read from the join table
 				in_array( $type, array( 'group', 'repeater', 'blocks' ), true ) => new ColumnRef( 'NULL', $m( $col ), "NULLIF(NULLIF({j}.meta_value, ''), '0')", 'json' ),
@@ -1136,7 +1136,20 @@ final class WpPostStore implements Store {
 				if ( ! $this->isMeta( $spec, $col ) ) {
 					continue;
 				}
-				$def      = $spec['columns'][ $col ];
+				$def = $spec['columns'][ $col ];
+				if ( 'attestation' === ( $def['type'] ?? null ) ) {
+					$meta_key = $spec['wp']['metaPrefix'] . $col;
+					$this->db->core(
+						function () use ( $id, $meta_key, $stored ): void {
+							if ( null === $stored ) {
+								$this->delete_post_metadata( $id, $meta_key );
+							} else {
+								$this->write_post_metadata( $id, $meta_key, (string) $stored );
+							}
+						}
+					);
+					continue;
+				}
 				$fieldKey = $spec['wp']['fieldKeyPrefix'] . $col; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$scf      = Scf::toScf( $def, $stored, $fieldKey ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 				$this->db->core( static fn () => update_field( $fieldKey, null === $scf ? null : wp_slash( $scf ), $id ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -1405,8 +1418,56 @@ final class WpPostStore implements Store {
 	public function snapshotRevision( string $collection, int $revisionId, int $postId ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		$this->db->touchPost( $revisionId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		acf_copy_metadata( $postId, $revisionId ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-		$parent = array_intersect_key( $this->rows_where( $collection, 'r.ID = ?', array( $postId ) )[0] ?? array(), $this->snapshot_keys( $this->schema->collection( $collection ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+		$spec = $this->schema->collection( $collection );
+		foreach ( $spec['columns'] as $col => $def ) {
+			if ( 'attestation' !== ( $def['type'] ?? null ) ) {
+				continue;
+			}
+			$meta_key = $spec['wp']['metaPrefix'] . $col;
+			if ( metadata_exists( 'post', $postId, $meta_key ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				$val = get_metadata( 'post', $postId, $meta_key, true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				$this->write_post_metadata( $revisionId, $meta_key, is_string( $val ) ? $val : (string) $val ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			}
+		}
+		if ( metadata_exists( 'post', $postId, 'footnotes' ) && ! metadata_exists( 'post', $revisionId, 'footnotes' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			$footnotes = get_metadata( 'post', $postId, 'footnotes', true ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			if ( is_string( $footnotes ) && '' !== $footnotes ) {
+				$this->write_post_metadata( $revisionId, 'footnotes', $footnotes ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+			}
+		}
+		$parent = array_intersect_key( $this->rows_where( $collection, 'r.ID = ?', array( $postId ) )[0] ?? array(), $this->snapshot_keys( $spec ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 		update_metadata( 'post', $revisionId, '_sp_system', wp_slash( Js::jsonStringify( $parent ) ) ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+	}
+
+	/** Persist post metadata and throw if WordPress failed to write (allowing unchanged-value no-ops). */
+	private function write_post_metadata( int $post_id, string $meta_key, string $value ): void {
+		$res = update_metadata( 'post', $post_id, $meta_key, wp_slash( $value ) );
+		if ( false === $res ) {
+			$exists  = metadata_exists( 'post', $post_id, $meta_key );
+			$current = $exists ? get_metadata( 'post', $post_id, $meta_key, true ) : null;
+			if ( ! $exists || ! is_string( $current ) || $current !== $value ) {
+				throw new \RuntimeException( "Failed to persist metadata '$meta_key' for post $post_id" );
+			}
+		}
+	}
+
+	/** Delete post metadata and throw if WordPress failed to remove an existing key. */
+	private function delete_post_metadata( int $post_id, string $meta_key ): void {
+		$res = delete_metadata( 'post', $post_id, $meta_key );
+		if ( false === $res && metadata_exists( 'post', $post_id, $meta_key ) ) {
+			throw new \RuntimeException( "Failed to delete metadata '$meta_key' for post $post_id" );
+		}
+	}
+
+	/** Update meta columns on an already-recorded revision post (e.g. anchored attestation revision ID & digest). */
+	public function updateRevisionFields( string $collection, int $revision_id, array $values ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match Store camelCase public API.
+		if ( array() === $values ) {
+			return;
+		}
+		$spec = $this->schema->collection( $collection );
+		$this->db->touchPost( $revision_id );
+		$this->write_meta( $spec, $revision_id, $values );
+		clean_post_cache( $revision_id );
 	}
 
 	// ================================================================ staged versions ({@see Staged})
