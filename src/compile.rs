@@ -538,7 +538,7 @@ struct FnCtx {
     exhaustive_switches: HashSet<Span>,
     loop_bindings: HashSet<Span>,
     /// Bindings already written in this function, including through a helper or alias.
-    written: HashSet<Span>,
+    written: Vec<bool>,
     /// The closure whose captured environment resolves free names.
     env: Rc<Scope>,
     module: usize,
@@ -563,6 +563,13 @@ struct FnCtx {
 
 /// Plugin, declaring module and local name. Class identities in the alias body belong to a plugin.
 type AliasKey = (usize, usize, String);
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum EffectPrecision {
+    #[default]
+    Fast,
+    Precise,
+}
 
 pub struct Compiler<'a, 'p> {
     classes: HashMap<usize, classes::CompiledClass>,
@@ -1290,8 +1297,20 @@ impl<'a, 'p> Compiler<'a, 'p> {
     /// Compiles every root (hooks, actions, defaults) and returns slot → PHP function name.
     /// Collects diagnostics across all roots and pending helpers instead of stopping at the first.
     pub fn compile_roots(&mut self, roots: &[Root]) -> std::result::Result<Vec<(Slot, String)>, Vec<Diag>> {
+        self.compile_roots_with_precision(roots, EffectPrecision::Precise)
+    }
+
+    pub(crate) fn used_broad_typed_effects(&self) -> bool {
+        self.effects.used_broad_typed_effects
+    }
+
+    pub(crate) fn compile_roots_with_precision(
+        &mut self,
+        roots: &[Root],
+        precision: EffectPrecision,
+    ) -> std::result::Result<Vec<(Slot, String)>, Vec<Diag>> {
         // Solve all roots together before emitting shared helper signatures.
-        self.effects = effects::Effects::analyze(roots, self.schema, self.ev_program());
+        self.effects = effects::Effects::analyze(roots, self.schema, self.ev_program(), precision);
         self.route_columns = projection::analyze_roots(roots, self.ev_program());
         let mut out = Vec::new();
         let mut errors = Vec::new();
@@ -1820,7 +1839,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             diverging: HashSet::new(),
             exhaustive_switches: HashSet::new(),
             loop_bindings: HashSet::new(),
-            written: HashSet::new(),
+            written: Vec::new(),
             env: closure.env.clone(),
             module: f.module,
             php_names: HashSet::new(),
@@ -3404,18 +3423,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     fn invalidate_loop(&mut self, span: Span) {
-        for local in self
-            .fx
-            .as_mut()
-            .expect("fn")
-            .scopes
-            .iter_mut()
-            .flat_map(|scope| scope.values_mut())
-        {
-            local.ty = self
-                .effects
-                .invalidate_loop(span, local.binding, &local.view, &local.ty, &local.constraint);
-        }
+        self.effects
+            .invalidate_loop(span, &mut self.fx.as_mut().expect("fn").scopes);
     }
 
     /// PHP's level for `break` / `continue` (optionally to a label): the number of enclosing
@@ -4180,7 +4189,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             return false;
         };
         let fx = self.fx.as_ref().expect("fn");
-        !fx.written.contains(&local.binding)
+        !self.effects.was_written(&fx.written, local.binding)
             && !fx.loop_bindings.contains(&local.binding)
             && !self.effects.captured(local.binding)
             && !self.effects.has_incoming_writes(local.binding)
@@ -5137,28 +5146,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
     }
 
     fn apply_effects(&mut self, span: Span) {
-        // With no writes or numeric widening, both transforms would just
-        // clone every local type in every enclosing scope.
         if !self.effects.has_local_effects(span) {
             return;
         }
-        self.effects
-            .record_writes(span, &mut self.fx.as_mut().expect("fn").written);
-        // A closure's body is compiled now, but its captured writes occur at
-        // its call sites. Do not apply them to the enclosing function here.
-        for local in self
-            .fx
-            .as_mut()
-            .expect("fn")
-            .scopes
-            .iter_mut()
-            .flat_map(|scope| scope.values_mut())
-        {
-            local.ty = self
-                .effects
-                .invalidate(span, local.binding, &local.view, &local.ty, &local.constraint);
-            local.ty = self.effects.write_type(span, local.binding, &local.view, &local.ty);
-        }
+        // A closure's captured writes occur at its call sites, so only change the current function.
+        let fx = self.fx.as_mut().expect("fn");
+        self.effects.apply_local_effects(span, &mut fx.scopes, &mut fx.written);
     }
 
     fn need_num(&self, v: &Out, span: Span, what: &str) -> Result<()> {
@@ -6749,7 +6742,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             diverging: HashSet::new(),
             exhaustive_switches: HashSet::new(),
             loop_bindings: HashSet::new(),
-            written: HashSet::new(),
+            written: Vec::new(),
             env: outer.env.clone(),
             module,
             php_names: outer.php_names.clone(),

@@ -5445,6 +5445,82 @@ echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject(), $input))
     assert_eq!(result, json!({ "label": "shared", "count": 3 }));
 }
 
+#[test]
+fn shared_typed_writes_keep_unrelated_literal_fields_narrow() {
+    let project = tempfile::tempdir().unwrap();
+    let config = project.path().join("spacepress.config.ts");
+    let source = r#"import { defineConfig, mutation } from "spacepress";
+function callBump(item: { count: number; num: number; arr: number[] }) { bump(item); }
+function bump(item: { count: number; num: number; arr: number[] }) {
+  item.count += 2;
+  item.num += 2;
+  item.arr[0] += 2;
+}
+export const update = mutation({ access: "admin" }, async () => {
+  const tag: 0 = 0;
+  const leaf = { label: "shared", count: 1, num: 2, tag, arr: [0, 1], inner: { count: tag } };
+  const layer0 = { a: leaf, b: leaf, c: leaf, d: leaf, e: leaf };
+  const layer1 = { a: layer0, b: layer0, c: layer0, d: layer0, e: layer0 };
+  const layer2 = { a: layer1, b: layer1, c: layer1, d: layer1, e: layer1 };
+  for (let i = 0; i < 1; i++) {
+    callBump(layer2.a.a.a);
+    const stable: 0 = layer2.e.e.e.tag;
+    const nested: 0 = leaf.inner.count;
+  }
+  return layer2.e.e.e;
+});
+export default defineConfig({ name: "shared-writes" });
+"#;
+    write_app(&config, source).unwrap();
+    let node = Command::new("node")
+        .arg(root().join("tests/differential/run-node.mjs"))
+        .arg(&config)
+        .output()
+        .unwrap();
+    assert!(node.status.success(), "{}", String::from_utf8_lossy(&node.stderr));
+    let expected: Value = serde_json::from_slice(&node.stdout).unwrap();
+    let content = build_wp(project.path());
+    let actual = php(
+        r#"
+require $argv[1];
+$schema = require $argv[2] . '/schema.php';
+require $argv[2] . '/functions.php';
+$handler = '\\SpacePressApp\\' . $schema['actions']['update']['handler'];
+echo \SpacePress\Js::jsonStringify($handler(new \SpacePress\JsObject()));
+"#,
+        &[
+            &content.join("plugins/spacepress-runtime/sp/bootstrap.php"),
+            &content.join("plugins/spacepress-app-shared-writes/sp/app"),
+        ],
+    );
+    assert_eq!(actual, expected["cases"]["update"]["data"]);
+
+    // With no annotation to trigger a diagnostic, the inferred API must also stay narrow.
+    let inferred = source
+        .replace("    const stable: 0 = layer2.e.e.e.tag;\n", "")
+        .replace("    const nested: 0 = leaf.inner.count;\n", "")
+        .replace(
+            "return layer2.e.e.e;",
+            "return { tag: layer2.e.e.e.tag, nested: leaf.inner.count };",
+        );
+    write_app(&config, inferred).unwrap();
+    let out = first().arg("generate").arg(project.path()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let types = std::fs::read_to_string(project.path().join("sp/_generated/client/types.ts")).unwrap();
+    assert!(
+        types.contains("export type UpdateOutput = { tag: 0; nested: 0 };"),
+        "{types}"
+    );
+
+    // A real error after the formerly false positive must still be reported once.
+    write_app(&config, source.replace("const nested: 0", "const nested: 1")).unwrap();
+    let (out, report) = checked(project.path());
+    assert_eq!(out.status.code(), Some(1));
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0]["message"], "0 isn't assignable to 1");
+}
+
 /// Chained calls passing bare identifiers to a shared helper used to merge every caller's
 /// arguments into one undirected alias clique and mark every call as an unknown call, growing
 /// effect facts quadratically (`total_calls * bare_ident_args`) and exhausting wasm32's 4 GiB

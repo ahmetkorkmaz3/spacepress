@@ -1957,6 +1957,7 @@ pub fn document(schema: &Schema) -> Value {
             "name": { "type": "string" },
             "runtime": { "type": "object", "description": "The SpacePress runtime series and the WordPress, PHP, database and plugin versions under it." },
             "site": { "type": "object", "description": "The site's id, for `spacepress sync`." },
+            "liveMarkdown": { "type": "boolean", "description": "Whether the site supports live Markdown sync." },
             "locales": { "type": ["object", "null"] }, "media": { "type": "object" }, "files": { "type": "object" }, "auth": { "type": "object" },
             "kinds": { "type": "object", "description": "Each kind by name: the WordPress route behind it, its fields, relations and access rules." },
             "globals": { "type": "object" }, "actions": { "type": "object" },
