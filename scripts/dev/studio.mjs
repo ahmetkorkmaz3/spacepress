@@ -959,6 +959,19 @@ async function exportSite(content, seed) {
 }
 
 // Node schedules an overflowing timer after one millisecond.
+// A `spacepress build` run by hand writes to the same output and holds the project's build lock
+// meanwhile. A rebuild that finds the lock held waits for it, up to `limit` ms, instead of failing.
+export async function retryWhileBuildLocked(run, { wait = 250, limit = 60000, stopped = () => false } = {}) {
+  const deadline = Date.now() + limit;
+  for (;;) {
+    try { return await run(); }
+    catch (error) {
+      if (!/cannot acquire build lock/.test(error.message) || stopped() || Date.now() + wait > deadline) throw error;
+      await new Promise((resolveWait) => setTimeout(resolveWait, wait));
+    }
+  }
+}
+
 export function buildTimeout(value) {
   if (value === undefined) return 300_000;
   if (!/^[0-9]+$/.test(value) || Number(value) < 1 || Number(value) > 2_147_483_647) {
@@ -1371,7 +1384,7 @@ async function main() {
           digest = next;
           console.log('\nSources changed; rebuilding…');
           try {
-            const revision = await build(allowDestructive);
+            const revision = await retryWhileBuildLocked(() => build(allowDestructive), { stopped: () => stopping });
             // A rebuilt bundle names its launchers by content, so Vite's launcher map follows it,
             // whether or not the app plugin changed.
             await frontend?.refresh();
@@ -1386,7 +1399,11 @@ async function main() {
             buildError = null;
             await record();
             console.log('Updated.');
-          } catch (error) { await report(error); }
+          } catch (error) {
+            // The failed sources were never built: a save, even one that changes nothing, retries them.
+            digest = null;
+            await report(error);
+          }
         } while (dirty && !stopping);
       } catch (error) { console.error(error.message); }
       finally { running = false; if (stopping) finish(); }
