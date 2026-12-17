@@ -4,6 +4,10 @@
 
 use super::*;
 use indexmap::{IndexMap, IndexSet};
+use std::borrow::Cow;
+
+#[cfg(test)]
+mod index_tests;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Step {
@@ -133,8 +137,86 @@ fn intern(places: &mut IndexSet<Place>, place: Place) -> Id {
     places.insert_full(place).0 as Id
 }
 
+/// Many places start from the same binding. Number it once so that an event's
+/// place IDs can select locals without hashing a span or reading unrelated paths.
+/// Each slot holds all views of a binding, including aliases in other scopes.
+#[derive(Default)]
+struct BindingIndex {
+    by_span: HashMap<Span, Id>,
+    by_place: Vec<Id>,
+    slots: Vec<Vec<usize>>,
+}
+
+impl BindingIndex {
+    fn new(places: &IndexSet<Place>) -> Self {
+        let mut by_span = HashMap::new();
+        let mut by_place = Vec::with_capacity(places.len());
+        for place in places {
+            let next = by_span.len() as Id;
+            by_place.push(*by_span.entry(place.binding).or_insert(next));
+        }
+        let slots = vec![Vec::new(); by_span.len()];
+        Self {
+            by_span,
+            by_place,
+            slots,
+        }
+    }
+
+    /// Restore ordinary writes first, then widen numeric literals. Keep each
+    /// set in solver order even when several paths hit the same local.
+    fn apply(
+        &mut self,
+        places: &IndexSet<Place>,
+        scopes: &mut [HashMap<String, Local>],
+        writes: &[Id],
+        numeric: &[Id],
+        mut written: Option<&mut Vec<bool>>,
+    ) {
+        let mut locals = Vec::new();
+        for local in scopes.iter_mut().flat_map(|scope| scope.values_mut()) {
+            if !matches!(local.ty, Ty::Dynamic)
+                && let Some(&id) = self.by_span.get(&local.binding)
+            {
+                self.slots[id as usize].push(locals.len());
+                locals.push((id, local));
+            }
+        }
+        // A write can precede a declaration or touch a dynamic binding. Record
+        // it even if no current local needs its type restored.
+        if let Some(bits) = &mut written
+            && !writes.is_empty()
+        {
+            bits.resize(self.slots.len(), false);
+        }
+        for &id in writes {
+            let binding = self.by_place[id as usize] as usize;
+            if let Some(bits) = &mut written {
+                bits[binding] = true;
+            }
+            for &i in &self.slots[binding] {
+                let local = &mut locals[i].1;
+                invalidate_place(&mut local.ty, &local.view, &local.constraint, &places[id as usize]);
+            }
+        }
+        for &id in numeric {
+            let binding = self.by_place[id as usize] as usize;
+            for &i in &self.slots[binding] {
+                let local = &mut locals[i].1;
+                if let Some((path, above)) = below_view(&places[id as usize].path, &local.view) {
+                    local.ty = widen_view(&local.ty, path, &local.view, above);
+                }
+            }
+        }
+        for (binding, _) in locals {
+            self.slots[binding as usize].clear();
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Effects {
+    bindings: BindingIndex,
     reassigned: IndexSet<Span>,
     captured: IndexSet<Span>,
     captured_data: IndexMap<(u8, usize), Place>,
@@ -180,9 +262,26 @@ impl Effects {
         self.write_events.contains_key(&event) || self.events.contains_key(&event)
     }
 
-    pub fn record_writes(&self, event: Span, written: &mut HashSet<Span>) {
-        if let Some(paths) = self.places_in(&self.write_events, event) {
-            written.extend(paths.map(|p| p.binding));
+    pub fn was_written(&self, written: &[bool], binding: Span) -> bool {
+        self.bindings
+            .by_span
+            .get(&binding)
+            .is_some_and(|&id| written.get(id as usize) == Some(&true))
+    }
+
+    pub fn apply_local_effects(&mut self, event: Span, scopes: &mut [HashMap<String, Local>], written: &mut Vec<bool>) {
+        self.bindings.apply(
+            &self.places,
+            scopes,
+            self.write_events.get(&event).map_or(&[], Vec::as_slice),
+            self.events.get(&event).map_or(&[], Vec::as_slice),
+            Some(written),
+        );
+    }
+
+    pub fn invalidate_loop(&mut self, event: Span, scopes: &mut [HashMap<String, Local>]) {
+        if let Some(writes) = self.loop_writes.get(&event) {
+            self.bindings.apply(&self.places, scopes, writes, &[], None);
         }
     }
 
@@ -324,22 +423,6 @@ impl Effects {
         )
     }
 
-    /// A write invalidates refinements of that location and its descendants.
-    /// Sibling refinements and the authored assignment constraint remain intact.
-    pub fn invalidate(&self, event: Span, binding: Span, view: &[Step], ty: &Ty, constraint: &Ty) -> Ty {
-        self.places_in(&self.write_events, event).map_or_else(
-            || ty.clone(),
-            |paths| invalidate_paths(paths, binding, view, ty, constraint),
-        )
-    }
-
-    pub fn invalidate_loop(&self, event: Span, binding: Span, view: &[Step], ty: &Ty, constraint: &Ty) -> Ty {
-        self.places_in(&self.loop_writes, event).map_or_else(
-            || ty.clone(),
-            |paths| invalidate_paths(paths, binding, view, ty, constraint),
-        )
-    }
-
     pub fn changes_refinement(&self, expression: Span, binding: Span, view: &[Step]) -> bool {
         self.places_in(&self.expression_writes, expression)
             .is_some_and(|mut writes| {
@@ -351,13 +434,20 @@ impl Effects {
     }
 
     pub fn capture_type(&self, function: Span, binding: Span, view: &[Step], ty: &Ty, constraint: &Ty) -> Ty {
-        let ty = self.places_in(&self.capture_writes, function).map_or_else(
-            || ty.clone(),
-            |paths| invalidate_paths(paths, binding, view, ty, constraint),
-        );
+        let mut ty = ty.clone();
+        if let Some(&id) = self.bindings.by_span.get(&binding)
+            && let Some(writes) = self.capture_writes.get(&function)
+        {
+            for &place in writes {
+                if self.bindings.by_place[place as usize] == id {
+                    invalidate_place(&mut ty, view, constraint, &self.places[place as usize]);
+                }
+            }
+        }
         self.read_view_type(binding, view, &ty)
     }
 
+    #[cfg(test)]
     pub fn write_type(&self, event: Span, binding: Span, view: &[Step], ty: &Ty) -> Ty {
         self.places_in(&self.events, event).map_or_else(
             || ty.clone(),
@@ -388,6 +478,7 @@ fn below_view<'a>(path: &'a [Step], view: &[Step]) -> Option<(&'a [Step], bool)>
     (cut < view.len() && path[..cut] == view[..cut]).then(|| (&path[cut..], true))
 }
 
+#[cfg(test)]
 fn invalidate_paths<'a>(
     paths: impl Iterator<Item = &'a Place>,
     binding: Span,
@@ -395,24 +486,34 @@ fn invalidate_paths<'a>(
     ty: &Ty,
     constraint: &Ty,
 ) -> Ty {
-    paths.filter(|p| p.binding == binding).fold(ty.clone(), |ty, p| {
-        match projected_suffix(&p.path, view) {
-            // A summary above the view can replace the viewed value itself.
-            Some(path @ [Step::TypedDescendants(name), ..])
-                if summary_may_replace(name.as_deref(), view.get(p.path.len() - path.len()..)) =>
-            {
-                let restored = restore_constraint(&ty, constraint);
-                if name.is_none() {
-                    without_array_bounds(restored)
-                } else {
-                    restored
-                }
-            }
-            Some(path) => restore(&ty, constraint, path),
-            None if projected_suffix(view, &p.path).is_some() => restore_constraint(&ty, constraint),
-            None => ty,
+    let mut ty = ty.clone();
+    for p in paths.filter(|p| p.binding == binding) {
+        invalidate_place(&mut ty, view, constraint, p);
+    }
+    ty
+}
+
+/// A write invalidates refinements of its location and descendants, preserving
+/// sibling refinements and the authored assignment constraint.
+fn invalidate_place(ty: &mut Ty, view: &[Step], constraint: &Ty, p: &Place) {
+    if matches!(ty, Ty::Dynamic) {
+        return;
+    }
+    match projected_suffix(&p.path, view) {
+        Some(path @ [Step::TypedDescendants(name), ..])
+            if summary_may_replace(name.as_deref(), view.get(p.path.len() - path.len()..)) =>
+        {
+            let restored = restore_constraint(ty, constraint);
+            *ty = if name.is_none() {
+                without_array_bounds(restored)
+            } else {
+                restored
+            };
         }
-    })
+        Some(path) => restore_in_place(ty, constraint, path),
+        None if projected_suffix(view, &p.path).is_some() => *ty = restore_constraint(ty, constraint),
+        None => (),
+    }
 }
 
 fn summary_may_replace(name: Option<&str>, rest: Option<&[Step]>) -> bool {
@@ -504,6 +605,9 @@ fn descendant_constraint(ty: &Ty, constraint: &Ty) -> Ty {
 /// so the restored field holds whatever the write stored. None for any other write: one that can
 /// replace a field itself can leave a value only another member's field allows.
 fn member_constraint(ty: &Ty, constraint: &Ty, path: &[Step]) -> Option<Ty> {
+    if !matches!(constraint, Ty::Union(_) | Ty::Rec { .. }) {
+        return None;
+    }
     let [Step::Field(written), _, ..] = path else {
         return None;
     };
@@ -558,7 +662,29 @@ pub(super) fn narrowed_members(ty: &Ty, constraint: &Ty) -> Option<Ty> {
     (!matching.is_empty() && matching.len() < members.len()).then(|| Ty::union(matching.into_iter().cloned()))
 }
 
+// Parameter writes use the current view as their own constraint.
 fn restore(ty: &Ty, constraint: &Ty, path: &[Step]) -> Ty {
+    let mut ty = ty.clone();
+    restore_in_place(&mut ty, constraint, path);
+    ty
+}
+
+// Borrow the common object case. A union or recursive alias may require merging
+// several field types, which the regular field lookup handles.
+fn declared_field<'a>(constraint: &'a Ty, field: &str) -> Option<Cow<'a, Ty>> {
+    match constraint {
+        Ty::Obj(fields) | Ty::ObjLiteral(fields) => fields.get(field).map(|(ty, _)| Cow::Borrowed(ty)),
+        Ty::Map(ty) => Some(Cow::Borrowed(ty)),
+        _ => constraint.non_null().field(field).map(|(ty, _)| Cow::Owned(ty)),
+    }
+}
+
+// Descend in place. Copying an entire object for every write to one of its
+// fields would repeat work for all unrelated siblings on every path.
+fn restore_in_place(ty: &mut Ty, constraint: &Ty, path: &[Step]) {
+    if matches!(ty, Ty::Dynamic) {
+        return;
+    }
     let member;
     let constraint = match member_constraint(ty, constraint, path) {
         Some(m) => {
@@ -575,11 +701,12 @@ fn restore(ty: &Ty, constraint: &Ty, path: &[Step]) -> Ty {
         } else {
             constraint
         };
-    if let (Ty::Instance(id, fields), Ty::Instance(_, original)) = (ty, constraint) {
-        return Ty::Instance(id.clone(), Box::new(restore(fields, original, path)));
+    if let (Ty::Instance(_, fields), Ty::Instance(_, original)) = (&mut *ty, constraint) {
+        return restore_in_place(fields, original, path);
     }
     let Some((step, rest)) = path.split_first() else {
-        return restore_constraint(ty, constraint);
+        *ty = restore_constraint(ty, constraint);
+        return;
     };
     // A named summary can select a field at any depth. Keep it while descending containers.
     let rest = if matches!(step, Step::TypedDescendants(Some(_))) {
@@ -587,22 +714,29 @@ fn restore(ty: &Ty, constraint: &Ty, path: &[Step]) -> Ty {
     } else {
         rest
     };
-    match (ty, step) {
-        (_, Step::DynamicValue | Step::DynamicDescendants) => Ty::Dynamic,
-        (Ty::NonEmptyArray(t), Step::Resize | Step::Descendants) => Ty::Array(t.clone()),
-        (Ty::NonEmptyArray(t), Step::Index | Step::TypedDescendants(Some(_))) => {
-            let original = match constraint {
-                Ty::NonEmptyArray(c) | Ty::Array(c) => c.as_ref(),
-                _ => t.as_ref(),
-            };
-            Ty::NonEmptyArray(Box::new(restore(t, original, rest)))
+    if matches!(step, Step::Field(_) | Step::Index | Step::TypedDescendants(Some(_)))
+        && let Ty::ObjLiteral(fields) = ty
+    {
+        *ty = Ty::Obj(std::mem::take(fields));
+    }
+    match (&mut *ty, step) {
+        (_, Step::DynamicValue | Step::DynamicDescendants) => *ty = Ty::Dynamic,
+        (Ty::NonEmptyArray(t), Step::Resize | Step::Descendants) => *ty = Ty::Array(t.clone()),
+        (Ty::NonEmptyArray(t), Step::Index | Step::TypedDescendants(Some(_))) => match constraint {
+            Ty::NonEmptyArray(c) | Ty::Array(c) => restore_in_place(t, c, rest),
+            _ => **t = restore(t, t, rest),
+        },
+        (Ty::Union(ts), _) => {
+            for t in ts.iter_mut() {
+                restore_in_place(t, constraint, path);
+            }
+            *ty = Ty::union(std::mem::take(ts));
         }
-        (Ty::Union(ts), _) => Ty::union(ts.iter().map(|t| restore(t, constraint, path))),
-        (Ty::Obj(fields) | Ty::ObjLiteral(fields), Step::TypedDescendants(Some(name))) => {
+        (Ty::Obj(fields), Step::TypedDescendants(Some(name))) => {
             let (Ty::Obj(original) | Ty::ObjLiteral(original)) = constraint else {
-                return restore_constraint(ty, constraint);
+                *ty = restore_constraint(ty, constraint);
+                return;
             };
-            let mut fields = fields.clone();
             for (key, (declared, optional)) in original {
                 if key == name {
                     let restored = fields.get(key).map_or_else(
@@ -611,75 +745,63 @@ fn restore(ty: &Ty, constraint: &Ty, path: &[Step]) -> Ty {
                     );
                     fields.insert(key.clone(), (restored, *optional));
                 } else if let Some((current, _)) = fields.get_mut(key) {
-                    *current = restore(current, declared, path);
+                    restore_in_place(current, declared, path);
                 }
             }
-            Ty::Obj(fields)
         }
         (_, Step::Descendants | Step::TypedDescendants(None)) => {
             let constraint = descendant_constraint(ty, constraint);
             let restored = restore_constraint(ty, &constraint);
-            if matches!(step, Step::TypedDescendants(None)) {
+            *ty = if matches!(step, Step::TypedDescendants(None)) {
                 without_array_bounds(restored)
             } else {
                 restored
-            }
+            };
         }
-        (Ty::Obj(fields) | Ty::ObjLiteral(fields), Step::Field(field)) => {
-            let mut fields = fields.clone();
-            if let Some((ty, _)) = fields.get_mut(field)
-                && let Some((original, _)) = constraint.non_null().field(field)
+        (Ty::Obj(fields), Step::Field(field)) => {
+            if let Some((t, _)) = fields.get_mut(field)
+                && let Some(original) = declared_field(constraint, field)
             {
-                *ty = restore(ty, &original, rest);
+                restore_in_place(t, &original, rest);
             }
-            Ty::Obj(fields)
         }
-        (Ty::Obj(fields) | Ty::ObjLiteral(fields), Step::Index) => Ty::Obj(
-            fields
-                .iter()
-                .map(|(key, (ty, optional))| {
-                    let original = constraint
-                        .non_null()
-                        .field(key)
-                        .map(|(t, _)| t)
-                        .unwrap_or_else(|| ty.clone());
-                    (key.clone(), (restore(ty, &original, rest), *optional))
-                })
-                .collect(),
-        ),
-        (Ty::Array(t), Step::Index | Step::TypedDescendants(Some(_))) => match constraint.non_null() {
-            Ty::Array(original) | Ty::NonEmptyArray(original) => Ty::Array(Box::new(restore(t, &original, rest))),
-            _ => ty.clone(),
-        },
-        (Ty::Map(t), Step::TypedDescendants(Some(_))) => match constraint.non_null() {
-            Ty::Map(original) => {
-                let restored = restore_constraint(t, &original);
-                Ty::Map(Box::new(restore(&restored, &original, path)))
+        (Ty::Obj(fields), Step::Index) => {
+            for (key, (t, _)) in fields.iter_mut() {
+                if let Some(original) = declared_field(constraint, key) {
+                    restore_in_place(t, &original, rest);
+                } else {
+                    *t = restore(t, t, rest);
+                }
             }
-            _ => ty.clone(),
-        },
-        (Ty::Map(t), _) => match constraint.non_null() {
-            Ty::Map(original) => Ty::Map(Box::new(restore(t, &original, rest))),
-            _ => ty.clone(),
-        },
+        }
+        (Ty::Array(t), Step::Index | Step::TypedDescendants(Some(_))) => {
+            if let Ty::Array(original) | Ty::NonEmptyArray(original) = constraint.non_null() {
+                restore_in_place(t, &original, rest);
+            }
+        }
+        (Ty::Map(t), _) => {
+            if let Ty::Map(original) = constraint.non_null() {
+                if matches!(step, Step::TypedDescendants(Some(_))) {
+                    **t = restore_constraint(t, &original);
+                }
+                restore_in_place(t, &original, rest);
+            }
+        }
         (Ty::Tuple(ts) | Ty::ArrayLiteral(ts), Step::Index | Step::TypedDescendants(Some(_))) => {
-            let original = match constraint.non_null() {
-                Ty::Tuple(ts) | Ty::ArrayLiteral(ts) => ts,
-                _ => return ty.clone(),
+            let (Ty::Tuple(original) | Ty::ArrayLiteral(original)) = constraint.non_null() else {
+                return;
             };
             if rest.is_empty() {
-                // Mutators can reorder, replace, grow or shrink a tuple. Its
-                // read view becomes an array; authored constraints stay fixed.
-                return Ty::Array(Box::new(Ty::union(ts.iter().chain(&original).cloned())));
-            }
-            let values = ts.iter().zip(&original).map(|(t, c)| restore(t, c, rest)).collect();
-            if matches!(ty, Ty::Tuple(_)) {
-                Ty::Tuple(values)
+                // A mutator can reorder, replace, grow or shrink a tuple.
+                *ty = Ty::Array(Box::new(Ty::union(std::mem::take(ts).into_iter().chain(original))));
             } else {
-                Ty::ArrayLiteral(values)
+                ts.truncate(original.len());
+                for (t, c) in ts.iter_mut().zip(&original) {
+                    restore_in_place(t, c, rest);
+                }
             }
         }
-        _ => ty.clone(),
+        _ => (),
     }
 }
 
@@ -3755,6 +3877,7 @@ impl Graph {
         }
         let numbered = |sets: IndexMap<Span, IdSet>| sets.into_iter().map(|(key, set)| (key, set.order)).collect();
         let mut effects = Effects {
+            bindings: BindingIndex::new(&self.places),
             binding_writes,
             reassigned: self
                 .write_events
