@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, readdir, realpath, rename, rm, symlink, write
 import { tmpdir } from 'node:os';
 import { delimiter, join, sep } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { setupSite, updateStudioSqlite, studioJson, studioPassword, ownedState, publishPlugins, pluginPrints, sourceDigest, watchSources, lock, siteAddress, listenAddress, addressPhp, withAddressLine, settingsOffset, forward, wordpressVersion, requireWordPress, detachedReport, migrationHistory, DEV_PLUGIN } from './studio.mjs';
+import { buildTimeout, setupSite, updateStudioSqlite, studioJson, studioPassword, ownedState, publishPlugins, pluginPrints, sourceDigest, watchSources, lock, siteAddress, listenAddress, addressPhp, withAddressLine, settingsOffset, forward, wordpressVersion, requireWordPress, detachedReport, migrationHistory, DEV_PLUGIN } from './studio.mjs';
 import { liveUpdates } from './live.mjs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { viteAddress, launcherMap, FRONTEND_PLUGIN } from './frontend.mjs';
@@ -12,6 +12,15 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { EventEmitter, once } from 'node:events';
 import { createServer, request } from 'node:http';
 import { fileURLToPath } from 'node:url';
+
+test('dev builds use a bounded timer with a five-minute default', () => {
+  assert.equal(buildTimeout(undefined), 300_000);
+  assert.equal(buildTimeout('3600000'), 3_600_000);
+  assert.equal(buildTimeout('2147483647'), 2_147_483_647);
+  for (const value of ['', '0', '-1', '1.5', '12ms', 'Infinity', '2147483648']) {
+    assert.throws(() => buildTimeout(value), /SP_DEV_BUILD_TIMEOUT_MS/);
+  }
+});
 
 test('Studio JSON survives telemetry around formatted and compact responses', () => {
   const logs = "Would have bumped stat: studios=1\nWould have recorded Tracks event: studio_run {\n  mode: 'ci'\n}\n";
@@ -179,11 +188,15 @@ test('lifecycle commands use the site list for missing registrations and leave W
   const output = join(root, 'output');
   const running = join(root, 'online');
   await mkdir(join(output, 'plugins'), { recursive: true });
-  await writeFile(join(root, 'build'), ''); // Node stands in for the compiler.
+  // Node stands in for a compiler that takes longer than the configured limit.
+  await writeFile(join(root, 'build'), 'setTimeout(() => {}, 30000)');
   await writeFile(join(project, 'spacepress.config.ts'), '');
   await writeFile(join(output, 'spacepress-manifest.json'), '{"app":"test"}');
   await writeFile(join(output, 'spacepress-deployment.json'), '{}');
   await writeFile(join(output, 'plugins/spacepress-app-test.zip'), '');
+  const slow = run(['start', process.execPath, output, '8787', '--no-watch'], { SP_DEV_BUILD_TIMEOUT_MS: '100' });
+  assert.match(slow.stderr, /Timed out: build/);
+  await writeFile(join(root, 'build'), '');
   const start = (url, version) => run(['start', process.execPath, output, '8787', '--no-watch'], { SP_TEST_RUNNING: running, SP_TEST_URL: url, SP_TEST_WP: version });
   assert.match(start().stderr, /Invalid URL/);
   await assert.rejects(readFile(running), { code: 'ENOENT' });
