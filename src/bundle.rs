@@ -952,6 +952,9 @@ fn is_valid_timestamp(value: &serde_json::Value) -> bool {
             .is_some_and(|f| f.is_finite() && f.fract() == 0.0 && f >= MIN_MS as f64 && f <= MAX_MS as f64);
     }
     let Some(s) = value.as_str() else { return false };
+    if !s.is_ascii() {
+        return false;
+    }
     let bytes = s.as_bytes();
     if bytes.len() < 10 {
         return false;
@@ -1212,6 +1215,28 @@ fn validate_column_normalize(
             }
         }
         ColType::Json => {}
+        ColType::Attestation => {
+            let Value::Object(map) = value else {
+                return Some((format!("{name} must be an attestation object"), None));
+            };
+            for (k, v) in map {
+                match k.as_str() {
+                    "by" => {
+                        if !v.is_null() && safe_int_value(v).is_none() {
+                            return Some(("by must be an integer".into(), None));
+                        }
+                    }
+                    "at" => {
+                        if !v.is_null() && !is_valid_timestamp(v) {
+                            return Some(("at must be an ISO-8601 timestamp or epoch milliseconds".into(), None));
+                        }
+                    }
+                    other => {
+                        return Some((format!("Unknown field '{other}'"), None));
+                    }
+                }
+            }
+        }
         ColType::MediaList => {
             let Value::Array(items) = value else {
                 return Some((format!("{name} must be a list of media ids"), None));
@@ -1328,7 +1353,12 @@ fn validate_column_rules(column: &Column, value: &serde_json::Value, name: &str)
         ColType::Integer | ColType::Real | ColType::Media | ColType::File => {
             value.as_number().and_then(|n| n.as_f64()).map(|n| (n, ""))
         }
-        ColType::Boolean | ColType::Date | ColType::Timestamp | ColType::Json | ColType::Group => None,
+        ColType::Boolean
+        | ColType::Date
+        | ColType::Timestamp
+        | ColType::Json
+        | ColType::Group
+        | ColType::Attestation => None,
     };
     if let Some((size, unit)) = measured {
         let verb = if unit == "item" { "have" } else { "be" };
@@ -1401,7 +1431,8 @@ fn validate_column_rules(column: &Column, value: &serde_json::Value, name: &str)
         | ColType::File
         | ColType::MediaList
         | ColType::Select
-        | ColType::RefList => {}
+        | ColType::RefList
+        | ColType::Attestation => {}
     }
     None
 }
@@ -1444,6 +1475,7 @@ fn seed_field_problem(
             && !c.read_only
             && c.on_update.is_none()
             && !c.hidden
+            && c.ty != ColType::Attestation
             && (!c.derived || translations(c))
     };
     let hooked = [HookKind::BeforeCreate, HookKind::BeforeUpdate]
@@ -2671,6 +2703,7 @@ mod field_validation_conformance_tests {
             "group" => ColType::Group,
             "repeater" => ColType::Repeater,
             "blocks" => ColType::Blocks,
+            "attestation" => ColType::Attestation,
             other => panic!("unknown column type in fixture: {other}"),
         }
     }
@@ -3124,5 +3157,64 @@ export default defineConfig({ name: "hooks", seed: true });
         // Plain ASCII regexes still validate deterministically.
         assert_eq!(super::matches_js_pattern(r"^[a-z0-9-]+$", "", "ok-1"), Some(true));
         assert_eq!(super::matches_js_pattern(r"^[a-z0-9-]+$", "", "BAD!"), Some(false));
+    }
+
+    #[test]
+    fn is_valid_timestamp_rejects_malformed_unicode_without_panicking() {
+        for bad in [
+            "123456789é",
+            "2026-01-01é00:00:00Z",
+            "éééééééééé",
+            "2026-01-01T12:34:56é",
+        ] {
+            assert!(
+                !super::is_valid_timestamp(&serde_json::json!(bad)),
+                "expected false for {bad:?}"
+            );
+        }
+        let mut col = crate::schema::Column::new("review", crate::schema::ColType::Attestation);
+        col.attestation = Some(crate::schema::Attestation {
+            by: None,
+            tracks: vec!["title".into()],
+        });
+        let err = super::validate_column_normalize(&col, &serde_json::json!({ "at": "123456789é" }), "review");
+        assert!(
+            err.is_some(),
+            "malformed Unicode attestation timestamp should fail cleanly"
+        );
+    }
+
+    #[test]
+    fn seed_validation_excludes_attestation_columns() {
+        let schema = build_schema(
+            r#"
+import { collection, defineConfig, f } from "spacepress";
+
+export const guides = collection({
+  title: f.text(),
+  body: f.richText().optional(),
+  review: f.attestation({ tracks: ["title", "body"] }),
+}, { title: "title", content: "body", sync: "content/guides/*.md" });
+
+export default defineConfig({ name: "sync-att", seed: true });
+"#,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("content/guides")).unwrap();
+        // Omitting the runtime attestation column succeeds (even when non-optional).
+        std::fs::write(root.join("content/guides/clean.md"), "---\ntitle: Clean\n---\nBody.\n").unwrap();
+        super::seed_records(&crate::loader::Disk, root, &schema, true)
+            .expect("seed file without attestation column should pass validation");
+
+        // Including a dumped attestation object in frontmatter fails cleanly as an unknown/generated field.
+        std::fs::write(
+            root.join("content/guides/clean.md"),
+            "---\ntitle: Clean\nreview:\n  by: 1\n  at: '2026-01-01T00:00:00.000Z'\n  revision: 42\n  current: true\n---\nBody.\n",
+        )
+        .unwrap();
+        let err = super::seed_records(&crate::loader::Disk, root, &schema, true).unwrap_err();
+        let rendered = crate::diag::render(&err, root);
+        assert!(rendered.contains("Unknown or generated field 'review'"), "{rendered}");
     }
 }

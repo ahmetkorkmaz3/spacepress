@@ -1771,10 +1771,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     Owner::Job(name) => &self.schema.jobs[name].input,
                     Owner::FileBucket(_) => unreachable!("file buckets have no validator fields"),
                 };
-                vec![
-                    types::col_base(col, &types::json_ty, false),
-                    types::data_ctx(types::action_input(fields, &types::json_ty)),
-                ]
+                let value_ty = if col.ty == ColType::Attestation {
+                    types::attestation_validate_ty()
+                } else {
+                    types::col_base(col, &types::json_ty, false)
+                };
+                vec![value_ty, types::data_ctx(types::action_input(fields, &types::json_ty))]
             }
             Slot::Default { .. } | Slot::OnUpdate { .. } => vec![],
         }
@@ -13953,10 +13955,25 @@ impl<'a, 'p> Compiler<'a, 'p> {
             if let Some(loaded) = self.schema.collections[table]
                 .columns
                 .get(rel)
-                .and_then(|col| source.loaded_column(col))
+                .and_then(|col| source.loaded_column(self.schema, col))
             {
                 if !matches!(v.kind, ExprKind::Bool(true)) {
-                    return err(v.span, format!("`with.{rel}` loads the media or file row; use `true`"));
+                    return err(v.span, format!("`with.{rel}` loads the related row; use `true`"));
+                }
+                if let Some(target_table) = self.schema.collections[table]
+                    .columns
+                    .get(rel)
+                    .and_then(|col| col.attestation.as_ref())
+                    .and_then(|att| att.by.as_deref())
+                    .map(str::to_string)
+                {
+                    let target_key = self.schema.collections[&target_table].key.clone();
+                    self.uses("read", target_key, v.span);
+                    self.route_dep(RouteDependency::Relation {
+                        collection: table.to_string(),
+                        field: rel.clone(),
+                        target: target_table,
+                    });
                 }
                 parts.push(format!("{} => true", php_str(rel)));
                 rels.push((format!("\u{0}{rel}"), loaded));

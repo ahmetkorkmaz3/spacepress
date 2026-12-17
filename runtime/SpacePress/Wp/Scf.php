@@ -70,6 +70,9 @@ final class Scf {
 			}
 			$fields = array();
 			foreach ( PostMeta::fields( $spec ) as $col => $def ) {
+				if ( 'attestation' === ( $def['type'] ?? null ) ) {
+					continue;
+				}
 				$fields[] = array( 'sp_top' => true ) + self::field( $schema, $spec['wp']['fieldKeyPrefix'] . $col, $spec['wp']['metaPrefix'] . $col, $col, $def, $spec );
 			}
 			acf_add_local_field_group(

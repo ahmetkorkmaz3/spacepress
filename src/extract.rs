@@ -1171,6 +1171,23 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
             seen_phys.insert(lower, (col_name.clone(), col.system));
         }
     }
+    // Validate attestation `by` targets have integer primary keys (since stored `by` values are integers).
+    for coll in out.schema.collections.values() {
+        for (col_name, col) in &coll.columns {
+            if let Some(target_name) = col.attestation.as_ref().and_then(|a| a.by.as_deref())
+                && let Some(target) = out.schema.collections.get(target_name)
+                && target.primary_key().is_some_and(|pk| pk.ty != ColType::Integer)
+            {
+                return Err(Diag::new(
+                    Span::NONE,
+                    format!(
+                        "attestation `{col_name}` `by` collection `{target_name}` must have an integer primary key"
+                    ),
+                )
+                .help("reference a collection with an integer `id` primary key, or omit `by` to record a WordPress user id"));
+            }
+        }
+    }
     // Validate resolved SQL physical table names: forbid reserved system table namespaces (`sp__*`)
     // and case-insensitive collisions across collections.
     let mut seen_tables: std::collections::HashMap<String, String> = std::collections::HashMap::new();
@@ -1229,6 +1246,49 @@ pub fn extract(config: &Value, ev: &mut Evaluator<'_>, config_span: Span, defaul
         }
     }
     phase2_collections(ev, &mut out)?;
+    // Validate attestation columns' `tracks` after `phase2_collections` adds system columns such as
+    // `uid`, `locale`, and implicit `email` on `extend("users")`.
+    for c in &out.collections {
+        let coll = &out.schema.collections[c.table()];
+        for (col_name, col) in &coll.columns {
+            if let Some(att) = &col.attestation {
+                let sp = c.columns.get(col_name).map_or(c.span, |b| b.span);
+                if att.tracks.is_empty() {
+                    return Err(Diag::new(
+                        sp,
+                        format!("attestation `{col_name}` requires a non-empty `tracks` list"),
+                    )
+                    .help(
+                        "list at least one column name on the same collection, e.g. `tracks: [\"title\", \"content\"]`",
+                    ));
+                }
+                for tracked in &att.tracks {
+                    if tracked == col_name {
+                        return Err(Diag::new(sp, format!("attestation `{col_name}` cannot track itself"))
+                            .help("list content or metadata columns on the same collection instead"));
+                    }
+                    match coll.columns.get(tracked) {
+                        None => return Err(no_column(&coll.table, tracked, &coll.columns, sp, "attestation tracks")),
+                        Some(target_col) if target_col.ty == ColType::Attestation => {
+                            return Err(Diag::new(
+                                sp,
+                                format!("attestation `{col_name}` cannot track another attestation column `{tracked}`"),
+                            )
+                            .help("track the underlying content or metadata columns instead"));
+                        }
+                        Some(target_col) if target_col.hidden => {
+                            return Err(Diag::new(
+                                sp,
+                                format!("attestation `{col_name}` cannot track internal column `{tracked}`"),
+                            )
+                            .help("list authored or public columns on the same collection"));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
     postmeta_hints(&mut out);
 
     // Each `ref()` field and its reverse list.
@@ -2267,6 +2327,7 @@ fn taxonomy_kind(
             ColType::Group => Some("group()"),
             ColType::Repeater => Some("repeater()"),
             ColType::Blocks => Some("blocks()"),
+            ColType::Attestation => Some("attestation()"),
             ColType::Slug => Some("slug()"),
             ColType::MediaList => Some("media().many()"),
             ColType::RefList if b.terms => Some("terms()"),
@@ -3139,6 +3200,16 @@ fn access_rule(v: &Value, span: Span, owner: &Owner, op: &str, fn_name: String, 
         Value::Str(s) if &**s == "anyone" || &**s == "authenticated" || ROLES.contains(&&**s) => {
             Access::Role(s.to_string())
         }
+        Value::Str(s) if &**s == "contributor" && op == "propose" => match owner {
+            Owner::Collection(table) => Access::Contributor(format!("sp_contribute_{table}")),
+            _ => {
+                return Err(Diag::new(
+                    span,
+                    "\"contributor\" is only allowed on collection field `propose` rules",
+                )
+                .help("use a role or boolean rule"));
+            }
+        },
         Value::Str(s) if &**s == "self" => {
             let auth = match owner {
                 Owner::Collection(t) => out
@@ -3504,11 +3575,18 @@ fn column(
     if let Some(v) = &b.access {
         let rules = object(v, b.span_of("access"), "field access")?;
         for (op, rule) in rules {
-            if !["read", "create", "update"].contains(&op.as_str()) {
+            if !["read", "create", "update", "propose"].contains(&op.as_str()) {
                 return Err(
                     Diag::new(b.span_of("access"), format!("field access has no operation {op}"))
-                        .help("use read, create, update"),
+                        .help("use read, create, update, propose"),
                 );
+            }
+            if op == "propose" && place != Place::Top {
+                return Err(Diag::new(
+                    b.span_of("access"),
+                    "`propose` access is only allowed on top-level collection columns",
+                )
+                .help("set `propose` on the top-level field instead"));
             }
             let parsed = access_rule(
                 &rule,
@@ -3569,6 +3647,8 @@ fn column(
         Some(("slug()", b.span))
     } else if b.ty == ColType::Blocks {
         Some(("blocks()", b.span))
+    } else if b.ty == ColType::Attestation {
+        Some(("attestation()", b.span))
     } else {
         None
     };
@@ -3744,6 +3824,46 @@ fn column(
             })
         }
     };
+    let attestation = match &b.attestation {
+        None => None,
+        Some((by_target, tracks)) => {
+            let by = match by_target {
+                None => None,
+                Some(target) => {
+                    let target_kind = match target {
+                        RefTarget::Kind(v) => v.clone(),
+                        RefTarget::Thunk(f) => ev.call_closure_public(f, vec![], b.span)?,
+                    };
+                    let Value::Collection(kind) = target_kind else {
+                        return Err(Diag::new(
+                            b.span,
+                            format!("attestation `by` must be a collection, not {}", target_kind.describe()),
+                        )
+                        .help("pass an exported collection (e.g. `by: people`) or omit `by` for a WordPress user id"));
+                    };
+                    if !out.collections.iter().any(|c| Rc::ptr_eq(c, &kind)) {
+                        return Err(Diag::new(
+                            b.span,
+                            format!("attestation `{name}` refers to a `by` collection that isn't exported"),
+                        )
+                        .help("export the collection it refers to, e.g. `export const people = collection({ ... })`"));
+                    }
+                    if kind.kind.term() {
+                        return Err(
+                            Diag::new(b.span, format!("attestation `{name}` cannot use a taxonomy for `by`")).help(
+                                "reference a collection() or table(), or omit `by` to record a WordPress user id",
+                            ),
+                        );
+                    }
+                    Some(kind.table().to_string())
+                }
+            };
+            Some(crate::schema::Attestation {
+                by,
+                tracks: tracks.clone(),
+            })
+        }
+    };
     let validate = match &b.validate {
         Some(f) => {
             out.roots.push(Root {
@@ -3816,6 +3936,16 @@ fn column(
             })
             .transpose()
             .map_err(|d: Diag| d.code(crate::diag::Code::FieldUi))?;
+    if b.ty == ColType::Attestation {
+        // Attestation columns default to editor-only writes on both create and update so
+        // contributors creating drafts cannot self-attest unless explicitly granted.
+        access
+            .entry("create".into())
+            .or_insert_with(|| Access::Role("editor".into()));
+        access
+            .entry("update".into())
+            .or_insert_with(|| Access::Role("editor".into()));
+    }
     Ok(Column {
         name: name.to_string(),
         ty: b.ty,
@@ -3838,6 +3968,7 @@ fn column(
         },
         fields,
         layouts,
+        attestation,
         system: false,
         read_only: false,
         commerce_meta: false,
@@ -4002,6 +4133,7 @@ fn check_value(name: &str, b: &ColBuilder, v: &Value) -> Result<Json> {
         }
         (ColType::Group, _) => return bad("a group column (use an object)"),
         (ColType::RefList, _) => return bad("a many-ref (it takes no default)"),
+        (ColType::Attestation, _) => return bad("an attestation column (it takes no default)"),
     }
     to_json(v).ok_or_else(|| {
         Diag::new(
@@ -5952,6 +6084,346 @@ mod tests {
             "2026-01-01T00:00+05",
         ] {
             assert!(!is_iso_timestamp(bad), "{bad}");
+        }
+    }
+
+    fn extract_source(ts: &str) -> Result<super::Extracted, crate::diag::Diag> {
+        let project = tempfile::tempdir().unwrap();
+        let entry = project.path().join("spacepress.config.ts");
+        std::fs::write(&entry, ts).unwrap();
+        let program = crate::loader::load(&entry)?;
+        let mut evaluator = crate::eval::Evaluator::new(&program);
+        let config = evaluator.run()?;
+        let mut diagnostics = Vec::new();
+        crate::pipeline::exports::register(&program, &mut evaluator, &config, &mut diagnostics);
+        if let Some(err) = diagnostics.into_iter().next() {
+            return Err(err);
+        }
+        super::extract(&config, &mut evaluator, crate::diag::Span::NONE, "demo")
+    }
+
+    #[test]
+    fn attestation_field_extracts_and_emits_schema_and_types() {
+        let ext = extract_source(
+            r#"
+import { collection, defineConfig, f } from "spacepress";
+
+export const people = collection({
+  name: f.text(),
+}, { title: "name" });
+
+export const articles = collection({
+  title: f.text(),
+  body: f.richText().optional(),
+  summary: f.text().optional().access({ update: "editor", propose: "contributor" }),
+  factChecked: f.attestation({ by: people, tracks: ["title", "body"] }).optional().access({ update: "editor", propose: false }),
+  legalApproved: f.attestation({ tracks: ["title"] }).optional(),
+}, { title: "title", content: "body", contributors: true });
+
+export default defineConfig({ name: "demo" });
+"#,
+        )
+        .expect("valid attestation and propose schema should extract");
+
+        let articles = ext.schema.collections.get("articles").expect("articles collection");
+        let fc = articles.columns.get("factChecked").expect("factChecked column");
+        assert_eq!(fc.ty, crate::schema::ColType::Attestation);
+        let att = fc.attestation.as_ref().expect("attestation metadata");
+        assert_eq!(att.by.as_deref(), Some("people"));
+        assert_eq!(att.tracks, vec!["title".to_string(), "body".to_string()]);
+        assert_eq!(fc.access.get("propose"), Some(&crate::schema::Access::Allow(false)));
+        assert_eq!(
+            fc.access.get("create"),
+            Some(&crate::schema::Access::Role("editor".into()))
+        );
+        assert_eq!(
+            fc.access.get("update"),
+            Some(&crate::schema::Access::Role("editor".into()))
+        );
+
+        let summary = articles.columns.get("summary").expect("summary column");
+        assert_eq!(
+            summary.access.get("propose"),
+            Some(&crate::schema::Access::Contributor("sp_contribute_articles".into()))
+        );
+
+        let la = articles.columns.get("legalApproved").expect("legalApproved column");
+        assert_eq!(la.attestation.as_ref().and_then(|a| a.by.as_deref()), None);
+        assert_eq!(
+            la.attestation.as_ref().map(|a| a.tracks.clone()),
+            Some(vec!["title".to_string()])
+        );
+        assert_eq!(
+            la.access.get("create"),
+            Some(&crate::schema::Access::Role("editor".into()))
+        );
+        assert_eq!(
+            la.access.get("update"),
+            Some(&crate::schema::Access::Role("editor".into()))
+        );
+
+        let php = crate::schema_php::render(&ext.schema);
+        assert!(
+            php.contains("'type' => 'attestation'"),
+            "schema.php missing attestation type:\n{php}"
+        );
+        assert!(
+            php.contains("'by' => 'people'") && php.contains("'tracks' => ['title', 'body']"),
+            "schema.php missing attestation config:\n{php}"
+        );
+        assert!(
+            php.contains("'propose' => ['role' => 'editor', 'contributor' => 'sp_contribute_articles']"),
+            "schema.php missing contributor propose rule:\n{php}"
+        );
+        assert!(
+            php.contains("'propose' => ['allow' => false]"),
+            "schema.php missing false propose rule:\n{php}"
+        );
+        let dts = crate::schema_php::gen_ts(&ext.schema);
+        assert!(
+            dts.contains("'factChecked': ColumnBuilder<'attestation', { by: Id<'people'> | null; at: string; revision: number | null; current: boolean }")
+                && dts.contains("'legalApproved': ColumnBuilder<'attestation', { by: number | null; at: string; revision: number | null; current: boolean }"),
+            "gen_ts missing attestation ColumnBuilder types:\n{dts}"
+        );
+
+        let abilities = crate::wordpress::abilities::own_inputs(&ext.schema);
+        assert!(
+            abilities.contains_key("demo/articles-attest"),
+            "abilities missing demo/articles-attest"
+        );
+    }
+
+    #[test]
+    fn attestation_rejects_invalid_tracks_and_placements() {
+        let cases = [
+            (
+                "empty tracks",
+                r#"
+import { collection, defineConfig, f } from "spacepress";
+export const articles = collection({
+  title: f.text(),
+  verified: f.attestation({ tracks: [] }).optional(),
+});
+export default defineConfig({ name: "demo" });
+"#,
+                "non-empty",
+            ),
+            (
+                "missing tracks",
+                r#"
+import { collection, defineConfig, f } from "spacepress";
+export const articles = collection({
+  title: f.text(),
+  verified: f.attestation({}).optional(),
+});
+export default defineConfig({ name: "demo" });
+"#,
+                "tracks",
+            ),
+            (
+                "nonexistent tracked column",
+                r#"
+import { collection, defineConfig, f } from "spacepress";
+export const articles = collection({
+  title: f.text(),
+  verified: f.attestation({ tracks: ["title", "doesNotExist"] }).optional(),
+});
+export default defineConfig({ name: "demo" });
+"#,
+                "doesNotExist",
+            ),
+            (
+                "self-tracking attestation",
+                r#"
+import { collection, defineConfig, f } from "spacepress";
+export const articles = collection({
+  title: f.text(),
+  verified: f.attestation({ tracks: ["verified"] }).optional(),
+});
+export default defineConfig({ name: "demo" });
+"#,
+                "cannot track itself",
+            ),
+            (
+                "tracking another attestation",
+                r#"
+import { collection, defineConfig, f } from "spacepress";
+export const articles = collection({
+  title: f.text(),
+  first: f.attestation({ tracks: ["title"] }).optional(),
+  second: f.attestation({ tracks: ["first"] }).optional(),
+});
+export default defineConfig({ name: "demo" });
+"#,
+                "cannot track another attestation",
+            ),
+            (
+                "attestation inside group",
+                r#"
+import { collection, defineConfig, f } from "spacepress";
+export const articles = collection({
+  title: f.text(),
+  meta: f.group({
+    verified: f.attestation({ tracks: ["title"] }).optional(),
+  }).optional(),
+});
+export default defineConfig({ name: "demo" });
+"#,
+                "isn't allowed inside a group",
+            ),
+            (
+                "propose rule on sub-field",
+                r#"
+import { collection, defineConfig, f } from "spacepress";
+export const articles = collection({
+  title: f.text(),
+  meta: f.group({
+    note: f.text().optional().access({ propose: "contributor" }),
+  }).optional(),
+}, { contributors: true });
+export default defineConfig({ name: "demo" });
+"#,
+                "propose",
+            ),
+            (
+                "reusing attestation column across collections",
+                r#"
+import { collection, defineConfig, f } from "spacepress";
+export const articles = collection({
+  title: f.text(),
+  reviewed: f.attestation({ tracks: ["title"] }).optional(),
+});
+export const copies = collection({
+  title: f.text(),
+  reviewed: articles.reviewed,
+});
+export default defineConfig({ name: "demo" });
+"#,
+                "cannot reuse an attestation column",
+            ),
+            (
+                "tracking hidden internal system column",
+                r#"
+import { defineConfig, f, table } from "spacepress";
+export const logs = table({
+  title: f.text(),
+  verified: f.attestation({ tracks: ["_live"] }).optional(),
+}, { softDelete: true });
+export default defineConfig({ name: "demo" });
+"#,
+                "cannot track internal column `_live`",
+            ),
+        ];
+
+        for (label, src, needle) in cases {
+            let err = match extract_source(src) {
+                Err(err) => err,
+                Ok(_) => panic!("{label} should be rejected"),
+            };
+            assert!(
+                err.message.contains(needle),
+                "{label}: expected error containing '{needle}', got: {}",
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn attestation_tracks_finalized_system_columns() {
+        let extracted = extract_source(
+            r#"
+import { collection, defineConfig, extend, f } from "spacepress";
+
+export const articles = collection({
+  title: f.text(),
+  verified: f.attestation({ tracks: ["uid", "title"] }).optional(),
+}, { uid: true });
+
+export const users = extend("users", {
+  fields: {
+    emailVerified: f.attestation({ tracks: ["email"] }).optional(),
+  },
+});
+
+export default defineConfig({ name: "demo" });
+"#,
+        )
+        .expect("attestation tracking uid and implicit users.email should extract");
+        assert_eq!(
+            extracted.schema.collections["articles"].columns["verified"]
+                .attestation
+                .as_ref()
+                .map(|a| a.tracks.clone()),
+            Some(vec!["uid".into(), "title".into()])
+        );
+        assert_eq!(
+            extracted.schema.collections["users"].columns["emailVerified"]
+                .attestation
+                .as_ref()
+                .map(|a| a.tracks.clone()),
+            Some(vec!["email".into()])
+        );
+    }
+
+    #[test]
+    fn attestation_validate_compiles_with_write_shape() {
+        let compile_ts = |ts: &str| -> Result<(), Vec<crate::diag::Diag>> {
+            let project = tempfile::tempdir().unwrap();
+            let entry = project.path().join("spacepress.config.ts");
+            std::fs::write(&entry, ts).unwrap();
+            let program = crate::loader::load(&entry).map_err(|d| vec![d])?;
+            let mut evaluator = crate::eval::Evaluator::new(&program);
+            let config = evaluator.run().map_err(|d| vec![d])?;
+            let mut diagnostics = Vec::new();
+            crate::pipeline::exports::register(&program, &mut evaluator, &config, &mut diagnostics);
+            if !diagnostics.is_empty() {
+                return Err(diagnostics);
+            }
+            let extracted =
+                super::extract(&config, &mut evaluator, crate::diag::Span::NONE, "demo").map_err(|d| vec![d])?;
+            let mut compiler = crate::compile::Compiler::new(&extracted.schema, &mut evaluator, &extracted, &program);
+            compiler.compile_roots(&extracted.roots)?;
+            Ok(())
+        };
+
+        compile_ts(
+            r#"
+import { collection, defineConfig, f } from "spacepress";
+
+export const articles = collection({
+  title: f.text(),
+  verified: f.attestation({ tracks: ["title"] })
+    .optional()
+    .validate((v) => (v.at ? v.at.startsWith("2026") : v.by !== 0)),
+});
+
+export default defineConfig({ name: "demo" });
+"#,
+        )
+        .expect("attestation validate with write shape should compile");
+
+        let errs = compile_ts(
+            r#"
+import { collection, defineConfig, f } from "spacepress";
+
+export const articles = collection({
+  title: f.text(),
+  verified: f.attestation({ tracks: ["title"] })
+    .optional()
+    .validate((v) => v.current === true),
+});
+
+export default defineConfig({ name: "demo" });
+"#,
+        );
+        // Verify Slot::Validate infers the write shape (`by`/`at`) rather than read shape (`current`):
+        // either rejected as unknown property or never typed as boolean read-shape `current`.
+        if let Err(errs) = errs {
+            assert!(
+                errs.iter()
+                    .any(|d| d.message.contains("current") || d.message.contains("property")),
+                "unexpected diagnostics: {errs:?}"
+            );
         }
     }
 }

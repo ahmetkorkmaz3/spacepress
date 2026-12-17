@@ -108,7 +108,7 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 					$op       = null === $stored ? 'create' : 'update';
 					// Pass a distinct sentinel for the content column so `unchanged_visible()` in
 					// FieldAccess::guard() cannot bypass an explicit write rule on `$content_col`.
-					$sentinel = 'update' === $op && null !== ( $stored[ $content_col ] ?? null )
+					$sentinel             = 'update' === $op && null !== ( $stored[ $content_col ] ?? null )
 						? ( (string) $stored[ $content_col ] ) . "\0"
 						: "\0";
 					$data                 = ( null !== $stored ? $stored : array() );
@@ -158,16 +158,53 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 	}
 
 	/** @var ?array the current save's `meta`, as {@see input()} read it */
-	private ?array $input = null;
+	private ?array $input     = null;
+	private int $saving_depth = 0;
+	/** @var array<int, array{stamped: array<string, array{by: ?int, at: string, digest: string, revision: ?int}>, created_revision: ?int}> */
+	private array $pending_attestations    = array();
+	private ?\Closure $on_revision_created = null;
+	private ?\Closure $on_after_insert     = null;
 
 	/** Run a create or update with $request's `meta` read by {@see input()}. */
 	public function saving( \WP_REST_Request $request, callable $save ): mixed {
 		$previous    = $this->input;
 		$input       = self::input( $request );
 		$this->input = is_array( $input ) ? $input : null;
+		if ( 0 === $this->saving_depth ) {
+			$this->on_revision_created = function ( int $revision_id, int $post_id ): void {
+				if ( isset( $this->pending_attestations[ $post_id ] ) && ! wp_is_post_autosave( $revision_id ) ) {
+					$this->pending_attestations[ $post_id ]['created_revision'] = $revision_id;
+				}
+			};
+			$this->on_after_insert     = function ( int $post_id ): void {
+				if ( ! isset( $this->pending_attestations[ $post_id ] ) ) {
+					return;
+				}
+				$pending = $this->pending_attestations[ $post_id ];
+				unset( $this->pending_attestations[ $post_id ] );
+				$this->anchor_attestations( $post_id, $pending['stamped'], $pending['created_revision'] );
+			};
+			add_action( '_wp_put_post_revision', $this->on_revision_created, 20, 2 );
+			// Run at priority 10: after fillEditorDefaults (8), wp_save_post_revision_on_insert (9),
+			// and EditorSave::check (9), and before afterEditorSave (20) and prepare_item_for_response().
+			add_action( 'wp_after_insert_post', $this->on_after_insert, 10, 1 );
+		}
+		++$this->saving_depth;
 		try {
 			return $save();
 		} finally {
+			--$this->saving_depth;
+			if ( 0 === $this->saving_depth ) {
+				if ( null !== $this->on_revision_created ) {
+					remove_action( '_wp_put_post_revision', $this->on_revision_created, 20 );
+					$this->on_revision_created = null;
+				}
+				if ( null !== $this->on_after_insert ) {
+					remove_action( 'wp_after_insert_post', $this->on_after_insert, 10 );
+					$this->on_after_insert = null;
+				}
+				$this->pending_attestations = array();
+			}
 			$this->input = $previous;
 		}
 	}
@@ -254,6 +291,7 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 		$out    = array();
 		$row    = ( null !== $this->row && $this->row[0] === (int) $object_id ? $this->row[1]
 			: Plugin::instance()?->db()->editorRow( $this->collection, (int) $object_id ) ) ?? array();
+		$row    = \SpacePress\Attestation::hydrateRow( $spec, $row );
 		$fields = array_keys( self::fields( $spec ) );
 		$out    = array_fill_keys( $fields, null );
 		foreach ( self::values( $this->collection, $row, $fields ) as $col => $v ) {
@@ -267,12 +305,21 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 		if ( ! is_array( $meta ) ) {
 			return null;
 		}
-		$fields = self::fields( $this->spec() );
-		$values = $norms = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
-		$first  = $this->input ?? $meta;
-		$db     = Plugin::instance()?->db() ?? throw new \LogicException( 'No SpacePress app' );
-		$viewer = CoreAccess::viewer();
-		$before = null;
+		$spec   = $this->spec();
+		$fields = self::fields( $spec );
+		$rest   = array_diff_key( $meta, $fields );
+		// Persist non-SpacePress registered meta (including WordPress `footnotes`) first so any
+		// attestation stamped in the same request hashes the updated footnotes value.
+		$rest_result = array() === $rest ? null : $this->others( fn () => parent::update_value( $rest, $object_id ) );
+		if ( is_wp_error( $rest_result ) ) {
+			return $rest_result;
+		}
+		$values  = $norms = array(); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
+		$first   = $this->input ?? $meta;
+		$db      = Plugin::instance()?->db() ?? throw new \LogicException( 'No SpacePress app' );
+		$viewer  = CoreAccess::viewer();
+		$before  = null;
+		$stamped = array();
 		foreach ( array_intersect_key( $first, $fields ) as $col => $v ) {
 			$col = (string) $col;
 			$def = $fields[ $col ];
@@ -290,12 +337,22 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 		if ( array() !== $norms ) {
 			// Rules see the row as it will be, as Db::checkValues gives them: a rule may read another field.
 			$before ??= $db->editorRow( $this->collection, (int) $object_id ) ?? array();
+			$full     = $norms + $before;
 			$ctx      = array(
-				'data' => $norms + $before,
+				'data' => $full,
 				'user' => WpAuth::current(),
 			);
 			foreach ( $norms as $col => $norm ) {
-				Schema::checkRules( $fields[ $col ], $norm, (string) $col, HttpError::seg( (string) $col ), $ctx, $this->spec()['columns'] );
+				Schema::checkRules( $fields[ $col ], $norm, (string) $col, HttpError::seg( (string) $col ), $ctx, $spec['columns'] );
+			}
+			foreach ( $norms as $col => $norm ) {
+				if ( 'attestation' === $fields[ $col ]['type'] && is_array( $norm ) ) {
+					// Initial stamp before core's revision save; finalized after revision creation.
+					$att             = \SpacePress\Attestation::stamp( $spec, $fields[ $col ], $norm, $full, WpAuth::current(), null );
+					$stamped[ $col ] = $att;
+					$norms[ $col ]   = $att;
+					$values[ $col ]  = Schema::store( $fields[ $col ], $att );
+				}
 			}
 		}
 		// Media ids must name attachments (of an accepted kind), as every other write path checks.
@@ -306,10 +363,62 @@ final class PostMeta extends \WP_REST_Post_Meta_Fields {
 				throw new \LogicException( 'SpacePress post meta needs the WordPress store' );
 			}
 			$store->posts->update( $this->collection, (int) $object_id, $values );
+			if ( array() !== $stamped ) {
+				if ( $this->saving_depth > 0 ) {
+					$this->pending_attestations[ (int) $object_id ] = array(
+						'stamped'          => $stamped,
+						'created_revision' => null,
+					);
+				} else {
+					$this->anchor_attestations( (int) $object_id, $stamped, null );
+				}
+			}
 		}
-		$rest = array_diff_key( $meta, $fields );
 
-		return array() === $rest ? null : $this->others( fn () => parent::update_value( $rest, $object_id ) );
+		return $rest_result;
+	}
+
+	/**
+	 * Finalize stamped attestations from the persisted post row (after SCF/meta normalization and
+	 * WordPress 7.2's `wp_after_insert_post` revision save), updating live meta and — only when
+	 * this save created a new revision — that new revision snapshot.
+	 *
+	 * @param array<string, array{by: ?int, at: string, digest: string, revision: ?int}> $stamped
+	 */
+	private function anchor_attestations( int $post_id, array $stamped, ?int $created_revision ): void {
+		$db    = Plugin::instance()?->db() ?? throw new \LogicException( 'No SpacePress app' );
+		$store = $db->store();
+		if ( ! $store instanceof CompositeStore ) {
+			throw new \LogicException( 'SpacePress post meta needs the WordPress store' );
+		}
+		$spec = $this->spec();
+		$row  = $db->editorRow( $this->collection, $post_id );
+		if ( null === $row ) {
+			return;
+		}
+		$rev_id = null;
+		if ( $spec['revisions'] ?? false ) {
+			if ( null !== $created_revision ) {
+				$rev_id = $created_revision;
+			} else {
+				$revs   = $store->revisions( $this->collection, $post_id );
+				$rev_id = isset( $revs[0]['id'] ) && is_numeric( $revs[0]['id'] ) ? (int) $revs[0]['id'] : null;
+			}
+		}
+		$patch = array();
+		foreach ( $stamped as $col => $att ) {
+			$def             = $spec['columns'][ $col ];
+			$tracks          = is_array( $def['attestation']['tracks'] ?? null ) ? $def['attestation']['tracks'] : array();
+			$att['digest']   = \SpacePress\Attestation::digest( $spec, $row, $tracks );
+			$att['revision'] = $rev_id;
+			$patch[ $col ]   = Schema::store( $def, $att );
+		}
+		$store->posts->update( $this->collection, $post_id, $patch );
+		if ( null !== $created_revision ) {
+			$store->posts->updateRevisionFields( $this->collection, $created_revision, $patch );
+		}
+		clean_post_cache( $post_id );
+		\SpacePress\Access::clearCache();
 	}
 
 	private function spec(): array {
