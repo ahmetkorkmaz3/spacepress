@@ -3,7 +3,13 @@
 //! back to arguments without treating scalar parameter assignment as a write.
 
 use super::*;
-use indexmap::{IndexMap, IndexSet};
+
+// The solver hashes spans, place numbers and places hundreds of millions of times on a large
+// app. FxHash is several times faster than std's SipHash there. Its weaker hashing only matters
+// for hash flooding, and the compiler hashes the project's own source positions, not untrusted
+// network input. Iteration follows insertion order whatever the hasher, so output is unchanged.
+type IndexMap<K, V> = indexmap::IndexMap<K, V, rustc_hash::FxBuildHasher>;
+type IndexSet<T> = indexmap::IndexSet<T, rustc_hash::FxBuildHasher>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Step {
@@ -249,7 +255,7 @@ impl Effects {
         PROJECTIONS.with(|count| count.set(0));
         // A solve that finds a binding past its widening threshold stops; the next
         // solve starts again from the initial graph with that binding widened. See `WIDEN_ABOVE`.
-        let mut widened = IndexMap::new();
+        let mut widened = IndexMap::default();
         let effects = loop {
             let mut attempt = graph.clone();
             attempt.widened = widened.clone();
@@ -1125,7 +1131,7 @@ impl Graph {
             self.rest_parameters.insert(f.span, index);
         }
         let mut names = outer.to_vec();
-        names.push(IndexMap::new());
+        names.push(IndexMap::default());
         if let Some(name) = &f.name {
             names.last_mut().unwrap().insert(name.clone(), value.clone());
         }
@@ -1791,7 +1797,7 @@ impl Graph {
                         callee: class.clone(),
                         construction: Some(Construction::Fields),
                         args: vec![],
-                        spreads: IndexSet::new(),
+                        spreads: IndexSet::default(),
                         result: value.clone(),
                         owner,
                         span: e.span,
@@ -1956,7 +1962,7 @@ impl Graph {
                                 callee: callback.clone(),
                                 construction: None,
                                 args: vec![Some(result.clone()), element.clone(), None, recv.clone()],
-                                spreads: IndexSet::new(),
+                                spreads: IndexSet::default(),
                                 result: result.clone(),
                                 owner,
                                 span: e.span,
@@ -1975,7 +1981,7 @@ impl Graph {
                             callee: callback.clone(),
                             construction: None,
                             args,
-                            spreads: IndexSet::new(),
+                            spreads: IndexSet::default(),
                             result: result.clone(),
                             owner,
                             span: e.span,
@@ -2198,7 +2204,7 @@ impl Graph {
     }
 
     fn block(&mut self, body: &[Stmt], names: &mut Names, env: &Rc<Scope>, owner: Span) {
-        names.push(IndexMap::new());
+        names.push(IndexMap::default());
         for s in body {
             match s {
                 Stmt::Decl { kind, pat, .. } if *kind != DeclKind::Var => self.bind(pat, names, owner),
@@ -2286,7 +2292,7 @@ impl Graph {
                 body,
                 span,
             } => {
-                names.push(IndexMap::new());
+                names.push(IndexMap::default());
                 if let Some(init) = init {
                     if let Stmt::Decl { kind, pat, .. } = init.as_ref()
                         && *kind != DeclKind::Var
@@ -2316,7 +2322,7 @@ impl Graph {
                 let src = self.expr(iter, names, env, owner).map(|p| p.at(Step::Index));
                 let first_call = self.calls.len();
                 let before = self.history.get(&owner).cloned().unwrap_or_default();
-                names.push(IndexMap::new());
+                names.push(IndexMap::default());
                 if *kind != DeclKind::Var {
                     self.bind(pat, names, owner);
                 }
@@ -2345,7 +2351,7 @@ impl Graph {
                 self.expr(iter, names, env, owner);
                 let first_call = self.calls.len();
                 let before = self.history.get(&owner).cloned().unwrap_or_default();
-                names.push(IndexMap::new());
+                names.push(IndexMap::default());
                 if matches!(kind, Some(DeclKind::Let | DeclKind::Const))
                     && let ExprKind::Ident(name) = &target.kind
                 {
@@ -2371,7 +2377,7 @@ impl Graph {
             } => {
                 self.block(block, names, env, owner);
                 if let Some(body) = handler {
-                    names.push(IndexMap::new());
+                    names.push(IndexMap::default());
                     if let Some((name, span)) = param {
                         names.last_mut().unwrap().insert(name.clone(), Place::new(*span));
                     }
@@ -2530,7 +2536,7 @@ impl Graph {
         solved: &mut Solved,
         runaway: &mut IndexMap<Span, Widening>,
     ) -> (bool, bool) {
-        let mut groups: IndexMap<Span, usize> = IndexMap::new();
+        let mut groups: IndexMap<Span, usize> = IndexMap::default();
         let mut touched_external = false;
         let mut saw_hidden = false;
         if let Some(owner) = owner_filter {
@@ -2715,12 +2721,12 @@ impl Graph {
 
     /// Every (call, callee) pair: a call in reachable code and a function value at its callee.
     fn call_edges(&self) -> Vec<(usize, Span)> {
-        let mut values: IndexMap<Span, Vec<&(Place, Span)>> = IndexMap::new();
+        let mut values: IndexMap<Span, Vec<&(Place, Span)>> = IndexMap::default();
         for value in &self.values {
             values.entry(value.0.binding).or_default().push(value);
         }
         let mut edges = Vec::new();
-        let mut linked = IndexSet::new();
+        let mut linked = IndexSet::default();
         for (index, call) in self.calls.iter().enumerate() {
             if !self.reachable.contains(&call.owner) {
                 continue;
@@ -2889,7 +2895,7 @@ impl Graph {
     /// than `WIDEN_ABOVE`. Sets only grow within a solve, so each group is counted once per
     /// place, from where the previous pass stopped.
     fn widening_candidates(&self, solved: &mut Solved) -> IndexMap<Span, Widening> {
-        let mut over = IndexMap::new();
+        let mut over = IndexMap::default();
         let mut count = |groups: &mut Groups, places: &mut dyn Iterator<Item = &Place>| {
             for p in places {
                 if p.path.len() > 1 && !self.widened.contains_key(&p.binding) && self.javascript_owned(p.binding) {
@@ -2983,11 +2989,11 @@ impl Graph {
         // `numeric` is the reachable functions' numeric places plus the incoming views, rebuilt
         // below. Construction also put every place it holds in its function's `function_numeric`.
         self.numeric.clear();
-        let mut views: IndexMap<Span, Vec<(Span, Place)>> = IndexMap::new();
+        let mut views: IndexMap<Span, Vec<(Span, Place)>> = IndexMap::default();
         for (binding, view) in &self.parameter_views {
             views.entry(view.binding).or_default().push((*binding, view.clone()));
         }
-        let mut external_by_owner: IndexMap<Span, Vec<Span>> = IndexMap::new();
+        let mut external_by_owner: IndexMap<Span, Vec<Span>> = IndexMap::default();
         for &binding in &self.external {
             if let Some(&owner) = self.bindings.get(&binding) {
                 external_by_owner.entry(owner).or_default().push(binding);
@@ -3021,7 +3027,7 @@ impl Graph {
         }
         let may_have_getters =
             !self.classes.is_empty() || !self.javascript_modules.is_empty() || self.has_potential_mutation;
-        let mut deferred_by_owner: IndexMap<Span, Vec<Span>> = IndexMap::new();
+        let mut deferred_by_owner: IndexMap<Span, Vec<Span>> = IndexMap::default();
         for (&event, &(owner, target)) in &self.known_direct_calls {
             if may_call_unknown.contains(&target) || (may_have_getters && may_call_unknown.contains(&owner)) {
                 self.call_events.insert(event, owner);
@@ -3062,7 +3068,7 @@ impl Graph {
             }
             self.copies.extend(linked);
             // Function values and slice methods flow along every reachable copy.
-            let mut sources: IndexMap<Span, Vec<(&Place, &Place)>> = IndexMap::new();
+            let mut sources: IndexMap<Span, Vec<(&Place, &Place)>> = IndexMap::default();
             for (src, dest, owner) in &self.copies {
                 if self.reachable.contains(owner) {
                     sources.entry(src.binding).or_default().push((src, dest));
@@ -3142,7 +3148,7 @@ impl Graph {
             solved.numeric_incoming = end;
             self.call_summaries(&mut solved);
             if !deferred_by_owner.is_empty() {
-                let mut tainted: IndexSet<Span> = IndexSet::new();
+                let mut tainted: IndexSet<Span> = IndexSet::default();
                 for (&owner, set) in self.function_writes.iter().chain(&self.function_numeric) {
                     if set.order.iter().any(|&id| {
                         let place = &self.places[id as usize];
@@ -3190,7 +3196,7 @@ impl Graph {
                     }
                 }
             }
-            let mut escaped_by_binding: IndexMap<Span, Vec<&Place>> = IndexMap::new();
+            let mut escaped_by_binding: IndexMap<Span, Vec<&Place>> = IndexMap::default();
             for e in &self.escaped {
                 escaped_by_binding.entry(e.binding).or_default().push(e);
             }
@@ -3205,7 +3211,7 @@ impl Graph {
                 }
             }
             self.escaped.extend(escaped);
-            let mut aliased = IndexSet::new();
+            let mut aliased = IndexSet::default();
             for (index, (a, b, owner)) in self.copies.iter().enumerate() {
                 if self.reachable.contains(owner) && solved.aliased.insert(index) {
                     solved
@@ -3225,7 +3231,7 @@ impl Graph {
             if !aliased.is_empty() {
                 solved.alias_targets.clear();
             }
-            let mut runaway = IndexMap::new();
+            let mut runaway = IndexMap::default();
             let end = self.escaped.len();
             let escapes_grew = end > solved.prev_escaped_len;
             let mut global_pending: Vec<Id> = if !aliased.is_empty() {
@@ -3545,11 +3551,11 @@ impl Graph {
             }
             std::mem::take(&mut seen.order)
         };
-        let mut capture_writes: IndexMap<Span, Vec<Id>> = IndexMap::new();
+        let mut capture_writes: IndexMap<Span, Vec<Id>> = IndexMap::default();
         if !self.captured.is_empty() {
-            let mut entry_history: IndexMap<Span, IndexSet<Span>> = IndexMap::new();
+            let mut entry_history: IndexMap<Span, IndexSet<Span>> = IndexMap::default();
             // Call targets are fixed now. Both history passes use the same ordered targets.
-            let mut callees: IndexMap<usize, Vec<Span>> = IndexMap::new();
+            let mut callees: IndexMap<usize, Vec<Span>> = IndexMap::default();
             for (call, function) in self.call_edges() {
                 callees.entry(call).or_default().push(function);
             }
@@ -3577,11 +3583,11 @@ impl Graph {
                 events.retain(|event| !repeating.contains(event));
             }
             for root in &self.roots {
-                creation_entries.insert(*root, IndexSet::new());
+                creation_entries.insert(*root, IndexSet::default());
             }
             loop {
                 let mut next: IndexMap<Span, IndexSet<Span>> =
-                    self.roots.iter().map(|root| (*root, IndexSet::new())).collect();
+                    self.roots.iter().map(|root| (*root, IndexSet::default())).collect();
                 for (&index, targets) in &callees {
                     let call = &self.calls[index];
                     let mut prior = creation_entries.get(&call.owner).cloned().unwrap_or_default();
@@ -3623,7 +3629,7 @@ impl Graph {
         };
         let expression_writes = summaries(&self.expression_events);
         let loop_writes = summaries(&self.loop_events);
-        let mut binding_writes: IndexMap<Span, IndexSet<Vec<Step>>> = IndexMap::new();
+        let mut binding_writes: IndexMap<Span, IndexSet<Vec<Step>>> = IndexMap::default();
         for (owner, paths) in &self.function_writes {
             if self.reachable.contains(owner) {
                 for id in &paths.order {
@@ -3645,9 +3651,9 @@ impl Graph {
                 .collect(),
             captured: self.captured,
             captured_data: self.captured_data,
-            numeric: IndexMap::new(),
-            incoming: IndexMap::new(),
-            incoming_writes: IndexMap::new(),
+            numeric: IndexMap::default(),
+            incoming: IndexMap::default(),
+            incoming_writes: IndexMap::default(),
             capture_writes,
             events: numbered(self.events),
             write_events: numbered(self.write_events),
@@ -3793,6 +3799,8 @@ fn scalar_return_annotation(annotation: &TyAnn) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Types keep std's hasher; only the solver's own tables use FxHash.
+    use indexmap::IndexMap;
 
     fn field(name: &str) -> Step {
         Step::Field(name.into())

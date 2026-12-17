@@ -2104,6 +2104,7 @@ dependencies = [
  "oxc_transformer",
  "pulldown-cmark",
  "regex",
+ "rustc-hash",
  "ryu-js",
  "serde",
  "serde_json",
