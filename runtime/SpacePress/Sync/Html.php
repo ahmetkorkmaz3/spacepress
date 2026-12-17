@@ -169,9 +169,16 @@ final class Html {
 		$key      = array();
 		$text     = '';
 		$pre      = 0;
+		$code     = 0;
 		$language = null;
-		$flush    = static function () use ( &$key, &$text, &$pre ): void {
-			$text = $pre > 0 ? rtrim( $text, "\n" ) : trim( (string) preg_replace( '/\s+/u', ' ', $text ) );
+		// Only HTML whitespace collapses. A non-breaking space stays, and inline code keeps its edges.
+		$flush = static function () use ( &$key, &$text, &$pre, &$code ): void {
+			if ( $pre > 0 ) {
+				$text = rtrim( $text, "\n" );
+			} else {
+				$text = (string) preg_replace( '/[ \t\n\r\f]+/', ' ', $text );
+				$text = $code > 0 ? $text : trim( $text, ' ' );
+			}
 			if ( '' !== $text ) {
 				$key[] = '#' . $text;
 			}
@@ -188,6 +195,9 @@ final class Html {
 			}
 			$name = (string) $tags->get_tag();
 			if ( 'BR' === $name && $pre > 0 ) {
+				if ( array() !== ( $tags->get_attribute_names_with_prefix( '' ) ?? array() ) ) {
+					return null;
+				}
 				$text .= "\n";
 				continue;
 			}
@@ -201,6 +211,9 @@ final class Html {
 			$closer = $tags->is_tag_closer();
 			if ( 'PRE' === $name ) {
 				$pre += $closer ? -1 : 1;
+			}
+			if ( 'CODE' === $name ) {
+				$code += $closer ? -1 : 1;
 			}
 			$token      = ( $closer ? '/' : '' ) . ( self::SPELLING[ $name ] ?? $name );
 			$attributes = $closer ? array() : ( $tags->get_attribute_names_with_prefix( '' ) ?? array() );

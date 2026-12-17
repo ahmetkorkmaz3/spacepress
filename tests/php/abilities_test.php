@@ -151,6 +151,11 @@ eq(
 	array( $stored_body( '<p class="lead">Styled</p>' ), $stored_body( '<p>a<br>b</p>' ), $stored_body( '<div>Box</div>' ), $stored_body( '<p>a</p><!-- note -->' ) ),
 	array( '<p class="lead">Styled</p>', '<p>a<br>b</p>', '<div>Box</div>', '<p>a</p><!-- note -->' )
 );
+eq(
+	'a non-breaking space, the edges of inline code and an attribute on a code line break are kept as sent',
+	array( $stored_body( '<p>a&nbsp;b</p>' ), $stored_body( '<p>x<code> a </code>y</p>' ), $stored_body( '<pre><code>x<br class="keep">y</code></pre>' ) ),
+	array( '<p>a&nbsp;b</p>', '<p>x<code> a </code>y</p>', '<pre><code>x<br class="keep">y</code></pre>' )
+);
 $update_id = (int) Call::run( 'blog/posts-create', new JsObject( array( 'title' => 'Rich text update', 'body' => 'b', 'status' => 'draft' ) ) )->p['id'];
 eq( 'an update converts its HTML body too', \SpacePress\Sync\Markdown::fromBlocks( $stored_body( '<p>Updated.</p>', $update_id ) ), "Updated.\n" );
 // Through PHP, WordPress prepares inputs just as it does for REST. Only query strings need
