@@ -766,6 +766,7 @@ type Places = IndexSet<Place>;
 
 #[derive(Clone, Copy)]
 enum Widening {
+    TypedSubtree,
     Typed,
     Dynamic,
 }
@@ -802,7 +803,43 @@ const WIDEN_ABOVE: usize = 64;
 
 /// Alias expansion can grow a group by thousands of places before the end-of-pass check.
 /// Widen bindings during that expansion. Typed bindings retain their declared types.
-const RUNAWAY_ABOVE: usize = 1024;
+const RUNAWAY_ABOVE: usize = 128;
+
+/// Events only keep aliases visible to their owner. Call writes already
+/// include the complete set of globally escaped places visible to that owner.
+struct OwnerWalk {
+    owner: Span,
+    check_hidden_escapes: bool,
+    global_closed: bool,
+}
+
+/// Distinct terminal fields can otherwise produce a product of the first and
+/// last field of every path even after widening. Keep the more precise summary
+/// for groups with a single target, such as a write through many aliases.
+#[derive(Default)]
+struct AliasGroup {
+    size: usize,
+    first: Option<Step>,
+    mixed: bool,
+}
+
+impl AliasGroup {
+    fn add(&mut self, step: &Step) -> bool {
+        self.size += 1;
+        // A projected summary and the precise path it replaces are the
+        // same terminal. Preserve it when a single field has many aliases.
+        if let Some(first) = &self.first {
+            self.mixed |= match (first, step) {
+                (Step::TypedDescendants(Some(a)), Step::Field(b))
+                | (Step::Field(a), Step::TypedDescendants(Some(b))) => a != b,
+                _ => first != step,
+            };
+        } else {
+            self.first = Some(step.clone());
+        }
+        self.size > RUNAWAY_ABOVE
+    }
+}
 
 /// Coarsens a place of a widened binding to its first step and everything below it.
 fn coarsened(mut p: Place, widened: &IndexMap<Span, Widening>) -> Place {
@@ -811,6 +848,7 @@ fn coarsened(mut p: Place, widened: &IndexMap<Span, Widening>) -> Place {
     {
         let terminal = match (widening, descendant_step(&p.path)) {
             (Widening::Dynamic, _) | (_, Step::DynamicDescendants) => Step::DynamicDescendants,
+            (Widening::TypedSubtree, _) => Step::TypedDescendants(None),
             (Widening::Typed, step @ Step::TypedDescendants(_)) => step,
             (Widening::Typed, _) => Step::TypedDescendants(match p.path.last() {
                 Some(Step::Field(name)) if name != "length" => Some(name.clone()),
@@ -837,13 +875,13 @@ fn unread<T>(set: &IndexSet<T>, from: usize, to: usize) -> impl Iterator<Item = 
 /// How far each solver rule has read the growing sets, so a pass only reads new facts.
 #[derive(Default)]
 struct Solved {
-    /// Call edges whose argument, `arguments` and result copies exist.
-    linked: IndexSet<(usize, Span)>,
     viewed_incoming: usize,
     viewed_incoming_writes: usize,
     numeric_from: IndexMap<Span, usize>,
     writes_from: IndexMap<Span, usize>,
     numeric_incoming: usize,
+    numeric_seen: IdSet,
+    writes_seen: IdSet,
     /// Escaped places already indexed into `escaped_by_owner` / `global_escaped`.
     escaped_indexed: usize,
     /// Indices into `Graph::escaped` grouped by binding, maintained up to `escaped_indexed`.
@@ -873,8 +911,6 @@ struct Solved {
     external_checked: IndexMap<Span, (usize, usize)>,
     /// Scratch visited set reused across owner-filtered `expand_aliases` calls.
     scratch_visited: IdSet,
-    /// Reachable copies already in `aliases`, by position in `copies`.
-    aliased: IndexSet<usize>,
     aliases: IndexMap<Span, Vec<(Place, Place)>>,
     /// Places of `function_numeric` / `function_writes` already bridged for self-recursive or captured-owner edges.
     bridged_read: [IndexMap<(usize, Span), usize>; 2],
@@ -883,8 +919,12 @@ struct Solved {
     edges: IndexMap<(usize, Span), EdgeRead>,
     /// `events` and `write_events`, each event's places by binding.
     event_bindings: [IndexMap<Span, ByBinding>; 2],
+    /// The four entry-view sets indexed by the argument binding an edge reads.
+    entry_bindings: [ByBinding; 4],
     /// Each place's alias targets, for the aliases of the current pass, by place number.
     alias_targets: Vec<Option<Rc<[Id]>>>,
+    /// Cached source places grouped by binding for selective invalidation.
+    sources: IndexMap<Span, Vec<Id>>,
     /// Group sizes in numeric, writes, incoming and incoming_writes.
     plain_groups: [Groups; 4],
 }
@@ -2505,6 +2545,7 @@ impl Graph {
         if solved.alias_targets.len() <= index {
             solved.alias_targets.resize(index + 1, None);
         }
+        solved.sources.entry(p.binding).or_default().push(place);
         solved.alias_targets[index] = Some(targets.clone());
         targets
     }
@@ -2519,23 +2560,61 @@ impl Graph {
         self.bindings.get(&place.binding).is_none_or(|&b| b == owner) || self.captured.contains(&place.binding)
     }
 
-    /// Closes one set under aliases, starting from `pending`. When `owner_filter` is `Some(owner)`,
-    /// traversal still walks the full alias graph so transitive paths through other functions are
-    /// preserved, but only places visible to `owner` are stored in `set`. When `check_hidden_escapes`
-    /// is true, returns `(touched_external, saw_hidden)` for non-visible non-empty-path aliases.
+    fn widen_alias_group(
+        &mut self,
+        alias: Id,
+        groups: &mut IndexMap<Span, AliasGroup>,
+        solved: &mut Solved,
+        runaway: &mut IndexMap<Span, Widening>,
+    ) {
+        let p = &self.places[alias as usize];
+        let binding = p.binding;
+        if p.path.len() <= 1
+            || self.widened.contains_key(&binding)
+            || !groups.entry(binding).or_default().add(p.path.last().unwrap())
+        {
+            return;
+        }
+        let widening = if self.javascript_owned(binding) {
+            Widening::Dynamic
+        } else if groups[&binding].mixed {
+            Widening::TypedSubtree
+        } else {
+            Widening::Typed
+        };
+        self.widened.insert(binding, widening);
+        runaway.insert(binding, widening);
+        // Only direct neighbors can have cached a step into this binding.
+        // Alias edges are symmetric, so the same index gives the reverse edges.
+        for (_, neighbor) in solved.aliases.get(&binding).into_iter().flatten() {
+            if let Some(sources) = solved.sources.get_mut(&neighbor.binding) {
+                for id in sources.drain(..) {
+                    solved.alias_targets[id as usize] = None;
+                }
+            }
+        }
+    }
+
+    /// Close a set under aliases, walking through hidden places even when an
+    /// event cannot store them. Return whether hidden writes escape or may
+    /// need checking again as new escapes are discovered.
     fn expand_aliases(
         &mut self,
         set: &mut IdSet,
         mut pending: Vec<Id>,
-        owner_filter: Option<Span>,
-        check_hidden_escapes: bool,
+        walk: Option<OwnerWalk>,
         solved: &mut Solved,
         runaway: &mut IndexMap<Span, Widening>,
     ) -> (bool, bool) {
-        let mut groups: IndexMap<Span, usize> = IndexMap::new();
+        let mut groups: IndexMap<Span, AliasGroup> = IndexMap::new();
         let mut touched_external = false;
         let mut saw_hidden = false;
-        if let Some(owner) = owner_filter {
+        if let Some(OwnerWalk {
+            owner,
+            check_hidden_escapes,
+            global_closed,
+        }) = walk
+        {
             #[cfg(test)]
             if !pending.is_empty() {
                 OWNER_WALKS.with(|count| count.set(count.get() + 1));
@@ -2546,7 +2625,7 @@ impl Graph {
             }
             while let Some(place) = pending.pop() {
                 for &alias in self.alias_targets(place, solved).iter() {
-                    if !visited.insert(alias) {
+                    if (global_closed && solved.global_escaped.contains(alias)) || !visited.insert(alias) {
                         continue;
                     }
                     pending.push(alias);
@@ -2565,21 +2644,7 @@ impl Graph {
                             saw_hidden = true;
                         }
                     }
-                    if p.path.len() > 1 && !self.widened.contains_key(&p.binding) {
-                        let size = groups.entry(p.binding).or_default();
-                        *size += 1;
-                        if *size > RUNAWAY_ABOVE {
-                            let binding = p.binding;
-                            let widening = if self.javascript_owned(binding) {
-                                Widening::Dynamic
-                            } else {
-                                Widening::Typed
-                            };
-                            self.widened.insert(binding, widening);
-                            runaway.insert(binding, widening);
-                            solved.alias_targets.clear();
-                        }
-                    }
+                    self.widen_alias_group(alias, &mut groups, solved, runaway);
                 }
             }
             for &id in &visited.order {
@@ -2595,23 +2660,7 @@ impl Graph {
                     continue;
                 }
                 pending.push(alias);
-                let p = &self.places[alias as usize];
-                if p.path.len() > 1 && !self.widened.contains_key(&p.binding) {
-                    let size = groups.entry(p.binding).or_default();
-                    *size += 1;
-                    if *size > RUNAWAY_ABOVE {
-                        let binding = p.binding;
-                        let widening = if self.javascript_owned(binding) {
-                            Widening::Dynamic
-                        } else {
-                            Widening::Typed
-                        };
-                        self.widened.insert(binding, widening);
-                        runaway.insert(binding, widening);
-                        // Targets computed before the binding was widened are still exact places.
-                        solved.alias_targets.clear();
-                    }
-                }
+                self.widen_alias_group(alias, &mut groups, solved, runaway);
             }
         }
         (touched_external, saw_hidden)
@@ -2751,10 +2800,10 @@ impl Graph {
 
     /// Carries each callee's entry views and summaries across its call edges, reading only what
     /// each edge hasn't read yet. Every output is a function of the edge and one input place.
-    fn call_summaries(&mut self, solved: &mut Solved) {
+    fn call_summaries(&mut self, solved: &mut Solved, edges: &[(usize, Span)]) {
         let max_depth = self.max_depth;
         let widened = &self.widened;
-        for edge in self.call_edges() {
+        for &edge in edges {
             let (index, function) = edge;
             let call = &self.calls[index];
             let bindings = self.call_bindings(call, function);
@@ -2785,13 +2834,39 @@ impl Graph {
             // Entry views: [numeric, writes].
             let mut views = [Vec::new(), Vec::new()];
             if !arguments.is_empty() {
-                for (set, cursor, captured_only, view) in [
+                let bindings: IndexSet<_> = arguments.iter().map(|(arg, _, _)| arg.binding).collect();
+                for (index, (set, cursor, captured_only, view)) in solved.entry_bindings.iter_mut().zip([
                     (&self.incoming, &mut read.incoming, false, 0),
                     (&self.numeric, &mut read.numeric, true, 0),
                     (&self.incoming_writes, &mut read.incoming_writes, false, 1),
                     (&self.writes, &mut read.writes, true, 1),
-                ] {
-                    project(&mut unread(set, *cursor, set.len()), captured_only, &mut views[view]);
+                ]) {
+                    if *cursor == set.len() {
+                        continue;
+                    }
+                    if !captured_only || arguments.iter().any(|(_, _, captured)| *captured) {
+                        for (offset, p) in unread(set, index.indexed, set.len()).enumerate() {
+                            index
+                                .positions
+                                .entry(p.binding)
+                                .or_default()
+                                .push(index.indexed + offset);
+                        }
+                        index.indexed = set.len();
+                        // Preserve the source set's insertion order even when arguments repeat.
+                        let mut positions = bindings
+                            .iter()
+                            .flat_map(|&binding| index.unread(binding, *cursor))
+                            .collect::<Vec<_>>();
+                        if bindings.len() > 1 {
+                            positions.sort_unstable();
+                        }
+                        project(
+                            &mut positions.into_iter().map(|position| &set[position]),
+                            captured_only,
+                            &mut views[view],
+                        );
+                    }
                     *cursor = set.len();
                 }
                 // Prior events are large and shared by many calls; read only the places of
@@ -2808,12 +2883,9 @@ impl Graph {
                         let index = indexes.entry(*event).or_default();
                         index.extend(set, &self.places);
                         let cursor = cursors.entry(*event).or_default();
-                        let mut inputs = arguments
+                        let mut inputs = bindings
                             .iter()
-                            .map(|(arg, _, _)| arg.binding)
-                            .collect::<IndexSet<_>>()
-                            .into_iter()
-                            .flat_map(|binding| index.unread(binding, *cursor))
+                            .flat_map(|&binding| index.unread(binding, *cursor))
                             .map(|position| &self.places[set.order[position] as usize]);
                         project(&mut inputs, false, &mut views[view]);
                         *cursor = set.len();
@@ -2853,7 +2925,9 @@ impl Graph {
                     self.events.entry(span).or_default().insert(id);
                 }
                 self.function_numeric.entry(owner).or_default().insert(id);
-                self.numeric.insert(self.places[id as usize].clone());
+                if solved.numeric_seen.insert(id) {
+                    self.numeric.insert(self.places[id as usize].clone());
+                }
             }
             for id in writes {
                 if self.visible_to_owner(id, owner) {
@@ -2959,6 +3033,89 @@ impl Graph {
         over
     }
 
+    fn link_calls(&mut self) -> Vec<(usize, Span)> {
+        let max_depth = self.max_depth;
+        // Reachability, copies and class origins depend only on each other.
+        // Finish discovering edges before closing any effects under aliases.
+        // Interleaving these stages reopens every event for each new edge.
+        let mut linked_edges = IndexSet::new();
+        loop {
+            let before = self.sizes();
+            self.link_class_origins();
+            let mut linked = Vec::new();
+            for (index, function) in self.call_edges() {
+                if !linked_edges.insert((index, function)) {
+                    continue;
+                }
+                let call = &self.calls[index];
+                for (arg, param) in self.call_bindings(call, function) {
+                    if let Some(arg) = arg {
+                        linked.push((arg, param, call.owner));
+                    }
+                }
+                if let Some(arguments) = self
+                    .argument_values
+                    .get(&function)
+                    .filter(|arguments| self.argument_reads.contains(&arguments.binding))
+                {
+                    for argument in call.args.iter().flatten() {
+                        linked.push((argument.clone(), arguments.at(Step::Index), call.owner));
+                    }
+                }
+                let result = self
+                    .field_initializers
+                    .get(&function)
+                    .map_or_else(|| call.result.clone(), |field| call.result.at(field.clone()));
+                linked.push((Place::new(function).at(Step::Result), result, call.owner));
+                self.reachable.insert(function);
+            }
+            self.copies.extend(linked);
+            // Function values and slice methods flow along every reachable copy.
+            let mut sources: IndexMap<Span, Vec<(&Place, &Place)>> = IndexMap::new();
+            for (src, dest, owner) in &self.copies {
+                if self.reachable.contains(owner) {
+                    sources.entry(src.binding).or_default().push((src, dest));
+                }
+            }
+            let mut pending: Vec<_> = self.values.iter().cloned().collect();
+            while let Some((value, function)) = pending.pop() {
+                for (src, dest) in sources.get(&value.binding).into_iter().flatten() {
+                    if let Some(suffix) = projected_suffix(&value.path, &src.path) {
+                        let mut target = (*dest).clone();
+                        target.path.extend_from_slice(suffix);
+                        let value = (bounded(target, max_depth), function);
+                        if self.values.insert(value.clone()) {
+                            pending.push(value);
+                        }
+                    }
+                }
+            }
+            let mut pending: Vec<_> = self.slice_methods.iter().cloned().collect();
+            while let Some(method) = pending.pop() {
+                for (src, dest) in sources.get(&method.binding).into_iter().flatten() {
+                    if let Some(suffix) = projected_suffix(&method.path, &src.path) {
+                        let mut target = (*dest).clone();
+                        target.path.extend_from_slice(suffix);
+                        let target = bounded(target, max_depth);
+                        if self.slice_methods.insert(target.clone()) {
+                            pending.push(target);
+                        }
+                    }
+                }
+            }
+            for (method, receiver, result, owner) in &self.borrowed_slices {
+                if self.reachable.contains(owner) && self.slice_methods.iter().any(|value| callable_at(value, method)) {
+                    self.copies
+                        .insert((receiver.at(Step::Index), result.at(Step::Index), *owner));
+                }
+            }
+            if before == self.sizes() {
+                break;
+            }
+        }
+        self.call_edges()
+    }
+
     /// Applies every rule until none adds a fact. Each rule only adds facts, and adds more when
     /// its inputs grow, so the result is the least fixpoint whatever the order and grouping of
     /// rule applications. That lets each pass skip work an earlier pass already did: places
@@ -2980,7 +3137,6 @@ impl Graph {
             .max()
             .unwrap_or(0)
             + 1;
-        let max_depth = self.max_depth;
         if !self.widened.is_empty() {
             let widened = &self.widened;
             let places = &mut self.places;
@@ -3056,76 +3212,23 @@ impl Graph {
             }
         }
         let mut solved = Solved::default();
+        let edges = self.link_calls();
+        for (a, b, owner) in &self.copies {
+            if self.reachable.contains(owner) {
+                solved
+                    .aliases
+                    .entry(a.binding)
+                    .or_default()
+                    .push((a.clone(), b.clone()));
+                solved
+                    .aliases
+                    .entry(b.binding)
+                    .or_default()
+                    .push((b.clone(), a.clone()));
+            }
+        }
         loop {
             let before = self.sizes();
-            self.link_class_origins();
-            let mut linked = Vec::new();
-            for (index, function) in self.call_edges() {
-                if !solved.linked.insert((index, function)) {
-                    continue;
-                }
-                let call = &self.calls[index];
-                for (arg, param) in self.call_bindings(call, function) {
-                    if let Some(arg) = arg {
-                        linked.push((arg, param, call.owner));
-                    }
-                }
-                if let Some(arguments) = self
-                    .argument_values
-                    .get(&function)
-                    .filter(|arguments| self.argument_reads.contains(&arguments.binding))
-                {
-                    for argument in call.args.iter().flatten() {
-                        linked.push((argument.clone(), arguments.at(Step::Index), call.owner));
-                    }
-                }
-                let result = self
-                    .field_initializers
-                    .get(&function)
-                    .map_or_else(|| call.result.clone(), |field| call.result.at(field.clone()));
-                linked.push((Place::new(function).at(Step::Result), result, call.owner));
-                self.reachable.insert(function);
-            }
-            self.copies.extend(linked);
-            // Function values and slice methods flow along every reachable copy.
-            let mut sources: IndexMap<Span, Vec<(&Place, &Place)>> = IndexMap::new();
-            for (src, dest, owner) in &self.copies {
-                if self.reachable.contains(owner) {
-                    sources.entry(src.binding).or_default().push((src, dest));
-                }
-            }
-            let mut pending: Vec<_> = self.values.iter().cloned().collect();
-            while let Some((value, function)) = pending.pop() {
-                for (src, dest) in sources.get(&value.binding).into_iter().flatten() {
-                    if let Some(suffix) = projected_suffix(&value.path, &src.path) {
-                        let mut target = (*dest).clone();
-                        target.path.extend_from_slice(suffix);
-                        let value = (bounded(target, max_depth), function);
-                        if self.values.insert(value.clone()) {
-                            pending.push(value);
-                        }
-                    }
-                }
-            }
-            let mut pending: Vec<_> = self.slice_methods.iter().cloned().collect();
-            while let Some(method) = pending.pop() {
-                for (src, dest) in sources.get(&method.binding).into_iter().flatten() {
-                    if let Some(suffix) = projected_suffix(&method.path, &src.path) {
-                        let mut target = (*dest).clone();
-                        target.path.extend_from_slice(suffix);
-                        let target = bounded(target, max_depth);
-                        if self.slice_methods.insert(target.clone()) {
-                            pending.push(target);
-                        }
-                    }
-                }
-            }
-            for (method, receiver, result, owner) in &self.borrowed_slices {
-                if self.reachable.contains(owner) && self.slice_methods.iter().any(|value| callable_at(value, method)) {
-                    self.copies
-                        .insert((receiver.at(Step::Index), result.at(Step::Index), *owner));
-                }
-            }
             for (incoming, read) in [
                 (&mut self.incoming, &mut solved.viewed_incoming),
                 (&mut self.incoming_writes, &mut solved.viewed_incoming_writes),
@@ -3145,9 +3248,19 @@ impl Graph {
                     }
                 }
             }
-            for (sets, union, read) in [
-                (&self.function_numeric, &mut self.numeric, &mut solved.numeric_from),
-                (&self.function_writes, &mut self.writes, &mut solved.writes_from),
+            for (sets, union, read, seen) in [
+                (
+                    &self.function_numeric,
+                    &mut self.numeric,
+                    &mut solved.numeric_from,
+                    &mut solved.numeric_seen,
+                ),
+                (
+                    &self.function_writes,
+                    &mut self.writes,
+                    &mut solved.writes_from,
+                    &mut solved.writes_seen,
+                ),
             ] {
                 for (owner, paths) in sets {
                     if self.reachable.contains(owner) {
@@ -3156,6 +3269,7 @@ impl Graph {
                             paths
                                 .unread(*read, paths.len())
                                 .iter()
+                                .filter(|&&id| seen.insert(id))
                                 .map(|id| self.places[*id as usize].clone()),
                         );
                         *read = paths.len();
@@ -3166,7 +3280,7 @@ impl Graph {
             self.numeric
                 .extend(unread(&self.incoming, solved.numeric_incoming, end).cloned());
             solved.numeric_incoming = end;
-            self.call_summaries(&mut solved);
+            self.call_summaries(&mut solved, &edges);
             if !deferred_by_owner.is_empty() {
                 let mut tainted: IndexSet<Span> = IndexSet::new();
                 for (&owner, set) in self.function_writes.iter().chain(&self.function_numeric) {
@@ -3180,7 +3294,6 @@ impl Graph {
                     }
                 }
                 if !tainted.is_empty() {
-                    let edges = self.call_edges();
                     loop {
                         let before = tainted.len();
                         for &(index, function) in &edges {
@@ -3231,40 +3344,10 @@ impl Graph {
                 }
             }
             self.escaped.extend(escaped);
-            let mut aliased = IndexSet::new();
-            for (index, (a, b, owner)) in self.copies.iter().enumerate() {
-                if self.reachable.contains(owner) && solved.aliased.insert(index) {
-                    solved
-                        .aliases
-                        .entry(a.binding)
-                        .or_default()
-                        .push((a.clone(), b.clone()));
-                    solved
-                        .aliases
-                        .entry(b.binding)
-                        .or_default()
-                        .push((b.clone(), a.clone()));
-                    aliased.extend([a.binding, b.binding]);
-                }
-            }
-            // New alias edges change what a place aliases.
-            if !aliased.is_empty() {
-                solved.alias_targets.clear();
-            }
             let mut runaway = IndexMap::new();
             let end = self.escaped.len();
             let escapes_grew = end > solved.prev_escaped_len;
-            let mut global_pending: Vec<Id> = if !aliased.is_empty() {
-                solved
-                    .global_escaped
-                    .order
-                    .iter()
-                    .copied()
-                    .filter(|id| aliased.contains(&self.places[*id as usize].binding))
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let mut global_pending = Vec::new();
             for (offset, p) in unread(&self.escaped, solved.escaped_indexed, end).enumerate() {
                 let index = solved.escaped_indexed + offset;
                 solved.escaped_by_binding.entry(p.binding).or_default().push(index);
@@ -3279,14 +3362,7 @@ impl Graph {
             solved.escaped_indexed = end;
             if !global_pending.is_empty() {
                 let mut global_escaped = std::mem::take(&mut solved.global_escaped);
-                self.expand_aliases(
-                    &mut global_escaped,
-                    global_pending,
-                    None,
-                    false,
-                    &mut solved,
-                    &mut runaway,
-                );
+                self.expand_aliases(&mut global_escaped, global_pending, None, &mut solved, &mut runaway);
                 solved.global_escaped = global_escaped;
             }
             let global_end = solved.global_escaped.len();
@@ -3421,16 +3497,16 @@ impl Graph {
                     } else {
                         None
                     };
-                    // Places seen before are closed under the aliases seen before.
+                    // The alias graph is fixed. Only new places need a walk unless a hidden alias escaped.
                     let seen = solved.expanded[set as usize].get(key).copied().unwrap_or_default();
                     let is_call_write_event = is_write_events && self.call_events.contains_key(key);
                     let check_hidden_escapes = is_write_events && !solved.external_added.contains(key);
                     let recheck_hidden = check_hidden_escapes && escapes_grew && solved.has_hidden_alias.contains(key);
-                    // With new aliases each call in an owner replays its full write set.
+                    // On its first visit each call in an owner walks its full write set.
                     // Identical inputs have identical visible aliases, in the same order.
                     // Only reuse a completed expansion if it did not widen the graph.
                     let cache_owner = owner_filter.filter(|_| {
-                        is_call_write_event && !check_hidden_escapes && !aliased.is_empty() && !paths.order.is_empty()
+                        is_call_write_event && !check_hidden_escapes && seen == 0 && !paths.order.is_empty()
                     });
                     if let Some(owner) = cache_owner
                         && let Some((previous, input, added)) = &last_expansion
@@ -3443,34 +3519,23 @@ impl Graph {
                         solved.expanded[set as usize].insert(*key, paths.len());
                         continue;
                     }
-                    let pending: Vec<Id> = if owner_filter.is_some() && (!aliased.is_empty() || recheck_hidden) {
-                        paths
-                            .unread(0, paths.len())
-                            .iter()
-                            .copied()
-                            .filter(|&id| !(is_call_write_event && solved.global_escaped.contains(id)))
-                            .collect()
-                    } else {
-                        paths
-                            .unread(seen, paths.len())
-                            .iter()
-                            .chain(
-                                paths
-                                    .unread(0, seen)
-                                    .iter()
-                                    .filter(|id| aliased.contains(&self.places[**id as usize].binding)),
-                            )
-                            .copied()
-                            .filter(|&id| !(is_call_write_event && solved.global_escaped.contains(id)))
-                            .collect()
-                    };
+                    let from = if recheck_hidden { 0 } else { seen };
+                    let pending = paths
+                        .unread(from, paths.len())
+                        .iter()
+                        .copied()
+                        .filter(|&id| !(is_call_write_event && solved.global_escaped.contains(id)))
+                        .collect();
                     let start = paths.len();
                     let widened = runaway.len();
                     let (touched_external, saw_hidden) = self.expand_aliases(
                         paths,
                         pending,
-                        owner_filter,
-                        check_hidden_escapes,
+                        owner_filter.map(|owner| OwnerWalk {
+                            owner,
+                            check_hidden_escapes,
+                            global_closed: is_call_write_event,
+                        }),
                         &mut solved,
                         &mut runaway,
                     );
@@ -3513,8 +3578,7 @@ impl Graph {
                         .iter()
                         .filter_map(|binding| self.bindings.get(binding).copied())
                         .collect();
-                    let edges: Vec<(usize, Span)> = solved.edges.keys().copied().collect();
-                    for edge @ (index, function) in edges {
+                    for &edge @ (index, function) in &edges {
                         let (span, owner) = (self.calls[index].span, self.calls[index].owner);
                         if owner != function && !captured_owners.contains(&function) {
                             continue;
@@ -3529,11 +3593,7 @@ impl Graph {
                                 let Some(summary) = fn_sets.get(&function) else {
                                     continue;
                                 };
-                                let from = if !aliased.is_empty() {
-                                    0
-                                } else {
-                                    solved.bridged_read[kind].get(&edge).copied().unwrap_or_default()
-                                };
+                                let from = solved.bridged_read[kind].get(&edge).copied().unwrap_or_default();
                                 let seeds = summary
                                     .unread(from, summary.len())
                                     .iter()
@@ -3559,7 +3619,17 @@ impl Graph {
                             } else {
                                 self.events.get_mut(&span).map(std::mem::take).unwrap_or_default()
                             };
-                            self.expand_aliases(&mut ev_set, pending, Some(owner), false, &mut solved, &mut runaway);
+                            self.expand_aliases(
+                                &mut ev_set,
+                                pending,
+                                Some(OwnerWalk {
+                                    owner,
+                                    check_hidden_escapes: false,
+                                    global_closed: false,
+                                }),
+                                &mut solved,
+                                &mut runaway,
+                            );
                             if had_entry || !ev_set.order.is_empty() {
                                 if is_writes {
                                     self.write_events.insert(span, ev_set);
@@ -3601,7 +3671,7 @@ impl Graph {
             let mut entry_history: IndexMap<Span, IndexSet<Span>> = IndexMap::new();
             // Call targets are fixed now. Both history passes use the same ordered targets.
             let mut callees: IndexMap<usize, Vec<Span>> = IndexMap::new();
-            for (call, function) in self.call_edges() {
+            for (call, function) in edges {
                 callees.entry(call).or_default().push(function);
             }
             loop {
@@ -3850,6 +3920,51 @@ mod tests {
             file: 0,
             start,
             end: start + 1,
+        }
+    }
+
+    #[test]
+    fn typed_aliases_keep_a_shared_terminal_until_distinct_fields_mix() {
+        let binding = span(1);
+        let source = span(2);
+        let unrelated = span(3);
+        for mixed in [false, true] {
+            let mut graph = Graph {
+                max_depth: 8,
+                ..Graph::default()
+            };
+            let mut solved = Solved::default();
+            let from = Place::new(source);
+            let to = Place::new(binding);
+            solved.aliases.insert(source, vec![(from.clone(), to.clone())]);
+            solved.aliases.insert(binding, vec![(to, from.clone())]);
+            let id = intern(&mut graph.places, from.at(field("box")).at(field("count")));
+            let other = intern(&mut graph.places, Place::new(unrelated).at(field("x")));
+            let exact = graph.alias_targets(id, &mut solved);
+            let cached = graph.alias_targets(other, &mut solved);
+            let mut groups = IndexMap::new();
+            let mut runaway = IndexMap::new();
+            for index in 0..=RUNAWAY_ABOVE {
+                let step = match index {
+                    0 if mixed => field("total"),
+                    1 => Step::TypedDescendants(Some("count".into())),
+                    _ => field("count"),
+                };
+                let alias = Place::new(binding).at(field(&index.to_string())).at(step);
+                let alias = intern(&mut graph.places, alias);
+                graph.widen_alias_group(alias, &mut groups, &mut solved, &mut runaway);
+            }
+            assert_eq!(runaway.len(), 1);
+            let refreshed = graph.alias_targets(id, &mut solved);
+            assert_ne!(exact, refreshed);
+            let terminal = Step::TypedDescendants((!mixed).then(|| "count".into()));
+            assert_eq!(graph.places[refreshed[0] as usize].path, [field("box"), terminal]);
+            assert!(Rc::ptr_eq(&cached, &graph.alias_targets(other, &mut solved)));
+            let dynamic = Place::new(binding).at(field("box")).at(Step::DynamicValue);
+            assert_eq!(
+                coarsened(dynamic, &runaway).path,
+                [field("box"), Step::DynamicDescendants]
+            );
         }
     }
 
