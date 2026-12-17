@@ -62,16 +62,6 @@ pub const HOOKS: &[(&str, &str, &str)] = &[
         "veto a managed card with `false` when the source page or image is restricted. Receives the current decision and the page and image paths, including any home subdirectory",
     ),
     (
-        "sp_image_provider",
-        "filter",
-        "supply a PNG, JPEG or WebP up to 4 MiB for a page and image path. Return `null` for the compiled template, or an array with either prebuilt `bytes` or a lazy `render` callback. SpacePress hashes prebuilt bytes. For callback reuse, supply a `revision` or a positive `ttl` in seconds",
-    ),
-    (
-        "sp_render_image",
-        "filter",
-        "render the supplied image description as PNG, JPEG or WebP bytes up to 4 MiB, or return `null` to delegate to the binary configured with `SP_IMAGE_BINARY`",
-    ),
-    (
         "sp_image_cache_dir",
         "filter",
         "a dedicated private directory for revocable generated images, isolated by site and preview. It must never be directly web-accessible",

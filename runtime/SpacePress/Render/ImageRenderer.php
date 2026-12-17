@@ -10,19 +10,30 @@ final class ImageRenderer {
 	public const INPUT_LIMIT  = 2 * 1024 * 1024;
 	public const OUTPUT_LIMIT = 4 * 1024 * 1024;
 
+	/** WordPress sites without the native executable keep the build-time card. */
+	public static function available(): bool {
+		return defined( 'SP_IMAGE_BINARY' ) && is_string( SP_IMAGE_BINARY ) && '' !== SP_IMAGE_BINARY && function_exists( 'proc_open' );
+	}
+
+	/** Refuse truncated output and corrupt cache entries before serving a validator. */
+	public static function is_png( ?string $bytes ): bool {
+		if ( null === $bytes || strlen( $bytes ) > self::OUTPUT_LIMIT
+			|| ! str_starts_with( $bytes, "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" )
+			|| ! str_ends_with( $bytes, "\x00\x00\x00\x00IEND\xae\x42\x60\x82" ) ) {
+			return false;
+		}
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A malformed PNG header is a failed render.
+		$info = @getimagesizefromstring( $bytes );
+		return ( $info[2] ?? null ) === IMAGETYPE_PNG && $info[0] > 0 && $info[1] > 0;
+	}
+
 	public static function render( array $spec ): ?string {
 		$input = json_encode( $spec, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE );
-		if ( ! is_string( $input ) || strlen( $input ) > self::INPUT_LIMIT ) {
+		if ( ! self::available() || ! is_string( $input ) || strlen( $input ) > self::INPUT_LIMIT ) {
 			return null;
 		}
-		$output = apply_filters( 'sp_render_image', null, $spec );
-		if ( null !== $output ) {
-			return is_string( $output ) ? $output : null;
-		}
-		if ( ! defined( 'SP_IMAGE_BINARY' ) || ! is_string( SP_IMAGE_BINARY ) || '' === SP_IMAGE_BINARY || ! function_exists( 'proc_open' ) ) {
-			return null;
-		}
-		return 'Windows' === PHP_OS_FAMILY ? self::run_files( $input ) : self::run( $input );
+		$output = 'Windows' === PHP_OS_FAMILY ? self::run_files( $input ) : self::run( $input );
+		return self::is_png( $output ) ? $output : null;
 	}
 
 	/**
@@ -32,7 +43,8 @@ final class ImageRenderer {
 	 * @return resource|false
 	 */
 	private static function start( array $descriptors, array &$pipes ) {
-		return proc_open(
+		// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- A missing executable must return a clean 503 even with display_errors on.
+		return @proc_open(
 			array( SP_IMAGE_BINARY, 'render-image' ),
 			$descriptors,
 			$pipes,

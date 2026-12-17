@@ -1,5 +1,5 @@
 //! Native hosts keep a private cache per site. The host chooses the root and authorizes
-//! requests. Only digests derived from the provider's inputs become file names.
+//! requests. Only digests of the node tree, dimensions and renderer revision become file names.
 
 use super::{Result, png_with_fonts};
 use crate::hex;
@@ -41,33 +41,6 @@ pub struct PngCache<'a> {
 }
 
 impl PngCache<'_> {
-    /// Serve an image for a canonical path. Both a generated image and a prebuilt PNG can
-    /// be supplied lazily. Check access before lookup and again before publishing bytes.
-    /// A denial returns None. Never use a shared revision for personalized output.
-    pub fn serve(
-        &self,
-        path: &str,
-        allowed: impl Fn(&str) -> bool,
-        render: impl FnOnce(&str) -> Result<Vec<u8>>,
-    ) -> Result<Option<PngResponse>> {
-        if !allowed(path) {
-            return Ok(None);
-        }
-        let cache = self.entry(|| {
-            let mut hash = Sha256::new();
-            hash.update(b"path-v1\0");
-            hash.update((self.revision.len() as u64).to_be_bytes());
-            hash.update(self.revision);
-            hash.update(path);
-            hex(hash.finalize())
-        });
-        let (bytes, fresh) = load(cache.as_deref(), || render(path))?;
-        if !allowed(path) {
-            return Ok(None);
-        }
-        Ok(Some(publish(cache.as_deref(), bytes, fresh)))
-    }
-
     /// Cache an already authorized host's complete render inputs. The host must resolve
     /// and authorize the node tree on every request. Equal inputs can share across paths.
     pub fn render_node<'f>(
@@ -80,18 +53,22 @@ impl PngCache<'_> {
         if !(16..=2048).contains(&width) || !(16..=2048).contains(&height) {
             return Err("image dimensions must be between 16 and 2048".into());
         }
-        let cache = self.entry(|| node_key(self.revision, node, width, height));
-        let (bytes, fresh) = load(cache.as_deref(), || {
-            let node = Node::deserialize(node).map_err(|error| format!("Invalid image node: {error}"))?;
-            png_with_fonts(node, width, height, Vec::new(), fonts())
-        })?;
-        Ok(publish(cache.as_deref(), bytes, fresh))
-    }
-
-    fn entry(&self, key: impl FnOnce() -> String) -> Option<PathBuf> {
-        let root = self.root.filter(|_| !self.revision.is_empty())?;
-        let key = key();
-        Some(root.join(&key[..2]).join(format!("{key}.png")))
+        let cache = self.root.filter(|_| !self.revision.is_empty()).map(|root| {
+            let key = node_key(self.revision, node, width, height);
+            root.join(&key[..2]).join(format!("{key}.png"))
+        });
+        if let Some(bytes) = cache.as_deref().and_then(read_cache_entry) {
+            return Ok(PngResponse::new(bytes));
+        }
+        let node = Node::deserialize(node).map_err(|error| format!("Invalid image node: {error}"))?;
+        let bytes = png_with_fonts(node, width, height, Vec::new(), fonts())?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err("rendered PNG exceeds 20 MiB".into());
+        }
+        if let Some(path) = cache {
+            write_cache_entry(&path, &bytes);
+        }
+        Ok(PngResponse::new(bytes))
     }
 }
 
@@ -110,53 +87,18 @@ fn node_key(revision: &str, node: &Value, width: u32, height: u32) -> String {
     hex(hash.finalize())
 }
 
-/// Determine the static file extension from a managed image's bytes, without trusting the URL or provider.
-pub fn image_extension(bytes: &[u8]) -> Option<&'static str> {
-    let ext = if bytes.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+/// Check the header, dimensions and end marker before reusing a cached or exported card.
+pub fn valid_png(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
         && bytes.ends_with(b"\x00\x00\x00\x00IEND\xaeB\x60\x82")
-    {
-        "png"
-    } else if bytes.starts_with(b"\xff\xd8\xff") && bytes.ends_with(b"\xff\xd9") {
-        "jpg"
-    } else if bytes.starts_with(b"RIFF")
-        && bytes.get(8..15) == Some(b"WEBPVP8")
-        && u32::from_le_bytes(bytes[4..8].try_into().ok()?) as usize == bytes.len() - 8
-    {
-        "webp"
-    } else {
-        return None;
-    };
-    let size = imagesize::blob_size(bytes).ok()?;
-    (size.width > 0 && size.height > 0).then_some(ext)
-}
-
-fn valid(bytes: &[u8]) -> bool {
-    bytes.len() as u64 <= MAX_BYTES && image_extension(bytes) == Some("png")
-}
-
-fn load(cache: Option<&Path>, render: impl FnOnce() -> Result<Vec<u8>>) -> Result<(Vec<u8>, bool)> {
-    if let Some(bytes) = cache.and_then(read_cache_entry) {
-        return Ok((bytes, false));
-    }
-    let bytes = render()?;
-    if !valid(&bytes) {
-        return Err("image provider must return a PNG no larger than 20 MiB".into());
-    }
-    Ok((bytes, true))
-}
-
-fn publish(cache: Option<&Path>, bytes: Vec<u8>, fresh: bool) -> PngResponse {
-    if fresh && let Some(path) = cache {
-        write_cache_entry(path, &bytes);
-    }
-    PngResponse::new(bytes)
+        && imagesize::blob_size(bytes).is_ok_and(|size| size.width > 0 && size.height > 0)
 }
 
 fn read_cache_entry(path: &Path) -> Option<Vec<u8>> {
     let file = File::open(path).ok()?;
     let mut bytes = Vec::new();
     (&file).take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
-    if !valid(&bytes) {
+    if bytes.len() as u64 > MAX_BYTES || !valid_png(&bytes) {
         return None;
     }
     // Eviction is oldest-mtime-first.
@@ -236,56 +178,6 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::time::Duration;
-
-    fn png() -> Vec<u8> {
-        super::super::render_og_node_tree(&json!({"type":"container"}), 32, 32, vec![]).unwrap()
-    }
-
-    #[test]
-    fn serve_authorizes_hits_and_misses_and_never_publishes_revoked_bytes() {
-        let root = tempfile::tempdir().unwrap();
-        let cache = PngCache {
-            root: Some(root.path()),
-            revision: "v1",
-        };
-        let path = "/cards/post";
-        let allowed = std::cell::Cell::new(true);
-        assert_eq!(
-            cache
-                .serve(
-                    path,
-                    |_| allowed.get(),
-                    |_| {
-                        allowed.set(false);
-                        Ok(png())
-                    }
-                )
-                .unwrap(),
-            None
-        );
-        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
-
-        let card = cache.serve(path, |_| true, |_| Ok(png())).unwrap().unwrap();
-        assert_eq!(card.etag, format!("\"{}\"", hex(&Sha256::digest(&card.bytes)[..16])));
-        assert_eq!(cache.serve(path, |_| false, |_| panic!()).unwrap(), None);
-        assert_eq!(cache.serve(path, |p| p == path, |_| panic!()).unwrap(), Some(card));
-        assert!(cache.serve("/cards/other", |_| true, |_| Ok(vec![])).is_err());
-
-        let changed = PngCache {
-            revision: "v2",
-            ..cache
-        };
-        assert_eq!(
-            changed.serve(path, |_| true, |_| Err("miss".into())).unwrap_err(),
-            "miss"
-        );
-        let volatile = PngCache { revision: "", ..cache };
-        volatile.serve(path, |_| true, |_| Ok(png())).unwrap().unwrap();
-        assert_eq!(
-            volatile.serve(path, |_| true, |_| Err("miss".into())).unwrap_err(),
-            "miss"
-        );
-    }
 
     #[test]
     fn node_cache_reuses_existing_addresses_and_recovers_truncated_entries() {

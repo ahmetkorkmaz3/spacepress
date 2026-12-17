@@ -10936,7 +10936,7 @@ export default function Page() { return <main>Members</main>; }"#,
     let output = Command::new("php")
         .arg(root().join("tests/php/managed_cards.php"))
         .arg(project.join("sp/dist/wp-content"))
-        .env("SP_TEST_RENDERER", env!("CARGO_BIN_EXE_spacepress"))
+        .env("SP_TEST_RENDERER", env!("CARGO_BIN_EXE_spacepress-image"))
         .env("SP_WP_THEMES", "1")
         .output()
         .unwrap();

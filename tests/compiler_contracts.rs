@@ -2586,6 +2586,68 @@ export default () => definePlugin({
 }
 
 #[test]
+fn managed_cards_inherit_the_root_component_and_keep_the_original_site_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path();
+    write_app(
+        app.join("spacepress.config.ts"),
+        r#"import { defineConfig } from "spacepress";
+export default defineConfig({ name: "cards", admin: false });"#,
+    )
+    .unwrap();
+    for file in ["page.tsx", "notes/[slug]/page.tsx", "about/page.tsx"] {
+        write_app(app.join("sp/app").join(file), "export default () => <main>Page</main>;").unwrap();
+    }
+    write_app(
+        app.join("sp/app/about/opengraph-image.tsx"),
+        "export default () => <div>About</div>;",
+    )
+    .unwrap();
+    let root = app.join("sp/app/opengraph-image.tsx");
+    let legacy = app.join("sp/app/opengraph-image.dynamic.tsx");
+    let card = r#"import type { ImageProps } from "spacepress/app";
+export default function Card({ meta }: ImageProps) { return <div>{meta.title}</div>; }"#;
+    let images = || {
+        let schema = build_wp(app).join("plugins/spacepress-app-cards/sp/app/schema.php");
+        php(
+            r#"$schema = require $argv[1]; echo json_encode(array_column($schema["app"]["routes"], "image", "pattern"));"#,
+            &[&schema],
+        )
+    };
+    write_app(&root, card).unwrap();
+    assert_eq!(
+        images(),
+        json!({
+            "/": "app/opengraph-image.tsx",
+            "/notes/:slug": "app/opengraph-image.tsx",
+            "/about": "app/about/opengraph-image.tsx",
+        })
+    );
+
+    write_app(
+        &root,
+        r#"import type { ImageProps } from "spacepress/app";
+export default (props: ImageProps) => <div>{props.meta.title}</div>;"#,
+    )
+    .unwrap();
+    write_app(&legacy, card).unwrap();
+    let (out, report) = checked(app);
+    assert!(!out.status.success());
+    assert_eq!(
+        report["diagnostics"][0]["message"],
+        "app/opengraph-image.tsx and app/opengraph-image.dynamic.tsx both define a per-page card",
+        "{report}"
+    );
+
+    write_app(&root, "export default () => <div>Site</div>;").unwrap();
+    assert_eq!(images()["/"], "app/opengraph-image.dynamic.tsx");
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(app.join("sp/dist/wp-content/spacepress-manifest.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["meta"]["ogImage"]["kind"], "asset");
+}
+
+#[test]
 fn managed_card_paths_cannot_shadow_configured_permalinks() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path();

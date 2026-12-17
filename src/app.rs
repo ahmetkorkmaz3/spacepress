@@ -22,6 +22,9 @@ use std::path::{Path, PathBuf};
 /// The routing folder, under the SpacePress root.
 pub const APP_DIR: &str = "app";
 
+const ROOT_IMAGE: &str = "app/opengraph-image.tsx";
+const LEGACY_DYNAMIC_IMAGE: &str = "app/opengraph-image.dynamic.tsx";
+
 /// One URL segment of a route pattern.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Segment {
@@ -176,10 +179,33 @@ pub fn discover(fs: &dyn Fs, first: &Path) -> std::result::Result<Table, Vec<Dia
         &mut table,
         &mut diags,
     );
+    // An older site card can coexist with the original dynamic filename.
+    let root = first.join(ROOT_IMAGE);
+    let per_page = fs.is_file(&root)
+        && match fs.read_to_string(&root) {
+            Ok(source) => uses_image_props(&source),
+            Err(error) => {
+                diags.push(Diag::new(Span::NONE, format!("can't read {ROOT_IMAGE}: {error}")));
+                false
+            }
+        };
+    if per_page && fs.is_file(&first.join(LEGACY_DYNAMIC_IMAGE)) {
+        diags.push(located(
+            fs,
+            &root,
+            format!("{ROOT_IMAGE} and {LEGACY_DYNAMIC_IMAGE} both define a per-page card"),
+            "keep one per-page template in app/opengraph-image.tsx",
+        ));
+    }
     // A card belongs to its nearest enclosing folder, including pathless route groups.
-    // app/opengraph-image.tsx is the original, build-time site card.
     for page in table.routes.iter().filter(|r| r.kind == RouteKind::Page) {
-        if let Some(template) = image_template(&page.file, |file| fs.is_file(&first.join(file))) {
+        if let Some(template) = image_template(&page.file, |file| {
+            if file == ROOT_IMAGE {
+                per_page
+            } else {
+                fs.is_file(&first.join(file))
+            }
+        }) {
             table.files.push(template);
         }
     }
@@ -247,21 +273,48 @@ pub fn discover(fs: &dyn Fs, first: &Path) -> std::result::Result<Table, Vec<Dia
     if diags.is_empty() { Ok(table) } else { Err(diags) }
 }
 
+/// Only the app root also accepts the original build-time (meta, style) signature.
+/// A component taking a props object gets the matched page's metadata, even if it reads no data.
+pub(crate) fn uses_image_props(source: &str) -> bool {
+    use oxc_ast::ast as a;
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::tsx()).parse();
+    parsed.program.body.iter().any(|statement| {
+        let a::Statement::ExportDefaultDeclaration(export) = statement else {
+            return false;
+        };
+        let params = match &export.declaration {
+            a::ExportDefaultDeclarationKind::FunctionDeclaration(f) => &f.params,
+            a::ExportDefaultDeclarationKind::ArrowFunctionExpression(f) => &f.params,
+            _ => return false,
+        };
+        let [props] = params.items.as_slice() else { return false };
+        if matches!(props.pattern, a::BindingPattern::ObjectPattern(_)) {
+            return true;
+        }
+        let Some(annotation) = &props.type_annotation else {
+            return false;
+        };
+        let a::TSType::TSTypeReference(reference) = &annotation.type_annotation else {
+            return false;
+        };
+        matches!(&reference.type_name, a::TSTypeName::IdentifierReference(id) if id.name == "ImageProps")
+    })
+}
+
 pub fn is_image_template(file: &str) -> bool {
-    file.ends_with("/opengraph-image.tsx") || file == "app/opengraph-image.dynamic.tsx"
+    file.ends_with("/opengraph-image.tsx") || file == LEGACY_DYNAMIC_IMAGE
 }
 
 pub fn image_template(page: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
     let (mut dir, _) = page.rsplit_once('/')?;
     loop {
-        let name = if dir == APP_DIR {
-            "opengraph-image.dynamic.tsx"
-        } else {
-            "opengraph-image.tsx"
-        };
-        let file = format!("{dir}/{name}");
+        let file = format!("{dir}/opengraph-image.tsx");
         if exists(&file) {
             return Some(file);
+        }
+        if dir == APP_DIR {
+            return exists(LEGACY_DYNAMIC_IMAGE).then(|| LEGACY_DYNAMIC_IMAGE.to_owned());
         }
         (dir, _) = dir.rsplit_once('/')?;
     }

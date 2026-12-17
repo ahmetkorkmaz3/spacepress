@@ -111,6 +111,9 @@ Requires Rust (`rust-toolchain`) and Node.js 22+ (`.node-version`). See [`CONTRI
 cargo build --locked --release
 ./target/release/spacepress --help
 
+# Renderer alone for WordPress hosts. Point SP_IMAGE_BINARY at target/release/spacepress-image.
+cargo build --locked --release --no-default-features --features og --bin spacepress-image
+
 # Browser WebAssembly compiler
 cargo build --locked --lib --no-default-features --profile wasm --target wasm32-unknown-unknown
 ```

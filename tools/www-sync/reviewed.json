@@ -14,8 +14,8 @@
   "content/docs/core/pages-and-islands.md": {
     "uid": "zr_8ef18da62562fe42af48",
     "before": "sha256:86a7466880a019b300bfb8c05a0a8fbf82970cdbecd61204bffca9153c5ea152",
-    "after": "sha256:742b51d65cae119e08c06d088863544497a11e2ebd9ff4f183f4bc5c8990fa9e",
-    "source": "sha256:11eac58aadc7d08573c05b7f297f8db1cc12b8deabca17afd13af77717408767"
+    "after": "sha256:f77f5631eef08048ae2513181ff1b724d3f5ef6526ef849c106f3965fbfd3bc8",
+    "source": "sha256:ef3ed54650738ded80ed460870cad237c5d6607d6cb3dd8d8397f204b2b32441"
   },
   "content/docs/core/queries-and-access.md": {
     "uid": "zr_863af58e96e756fc5907",
@@ -128,8 +128,8 @@
   "content/docs/reference/host-contract.md": {
     "uid": "zr_9d24b40254b01bf6ed82",
     "before": "sha256:ec36c1eaf92a58cec990b4fbc3e207e606ec47a452ff208846942f58537c1543",
-    "after": "sha256:e7c35c6a5705ddf2ddbfaeae6fac8e6b015cf37eedd799d20c94cba842766cc6",
-    "source": "sha256:2daa9c830432839b09acf93a327955447acad8f5b9c427ef6f86b0e50065d3d2"
+    "after": "sha256:fc84412ce7959e5158d8aa2dee6a66ccd0393e06bab142d29f73c684ac100e6a",
+    "source": "sha256:028ab193391dcf97e02a575265d97a9dfdd3ba3b628d7578bcb383c7886bfc50"
   },
   "content/docs/reference/index.md": {
     "uid": "zr_97e3f4a3a8fc2466e9dc",

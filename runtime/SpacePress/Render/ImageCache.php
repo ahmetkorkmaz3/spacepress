@@ -113,7 +113,8 @@ final class ImageCache {
 			|| unpack( 'N', $data, $offset )[1] <= time() ) {
 			return array( null, $versions[0] );
 		}
-		return array( substr( $data, $offset + 4 ), $versions[0] );
+		$png = substr( $data, $offset + 4 );
+		return array( ImageRenderer::is_png( $png ) ? $png : null, $versions[0] );
 	}
 
 	/** Retire the previous file before replacing its read set, including on a slot collision. */
@@ -133,9 +134,9 @@ final class ImageCache {
 	}
 
 	/** @param callable(): ?string $generate */
-	public static function remember( string $image, string $key, int $ttl, callable $generate ): ?string {
+	public static function remember( string $image, string $revision, callable $generate ): ?string {
 		$store = Plugin::instance()?->app()->store;
-		if ( $ttl <= 0 || ! $store instanceof CompositeStore || false === has_action( 'sp_purge_urls', array( self::class, 'purge' ) ) ) {
+		if ( '' === $revision || ! $store instanceof CompositeStore || false === has_action( 'sp_purge_urls', array( self::class, 'purge' ) ) ) {
 			return $generate();
 		}
 		$db   = $store->db;
@@ -146,6 +147,7 @@ final class ImageCache {
 			$bytes  = $generate();
 			return self::versions( $db, $slot ) === $before ? $bytes : null;
 		}
+		$key   = hash( 'sha256', json_encode( array( 'takumi-v1', home_url( '/' ), $image, $revision ), JSON_THROW_ON_ERROR ) );
 		$file  = $dir . '/' . substr( $slot, -2 ) . '.card';
 		[$hit] = self::read( $db, $slot, $file, $image, $key );
 		if ( null !== $hit ) {
@@ -155,7 +157,7 @@ final class ImageCache {
 			return $db->locked(
 				'sp:image:' . substr( hash( 'sha256', DB_NAME . ':' . $db->prefix() . ':' . $slot ), 0, 40 ),
 				10,
-				static function () use ( $image, $db, $slot, $file, $key, $ttl, $generate ): ?string {
+				static function () use ( $image, $db, $slot, $file, $key, $generate ): ?string {
 					[$hit, $before] = self::read( $db, $slot, $file, $image, $key );
 					if ( null !== $hit ) {
 						return $hit;
@@ -170,7 +172,7 @@ final class ImageCache {
 						return null;
 					}
 					if ( $recorded ) {
-						self::publish( $file, self::prefix( $image, $key, $current ) . pack( 'N', time() + $ttl ) . $bytes );
+						self::publish( $file, self::prefix( $image, $key, $current ) . pack( 'N', time() + DAY_IN_SECONDS ) . $bytes );
 					}
 					// Even a failed write must not return a result invalidated mid-render.
 					return self::versions( $db, $slot ) === $current ? $bytes : null;
