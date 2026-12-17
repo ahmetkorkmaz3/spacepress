@@ -10504,20 +10504,21 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 || matches!(t, Ty::Obj(f) | Ty::ObjLiteral(f) if f.keys().all(|k| k == "email" || k == "name")
                     && f.get("email").is_some_and(|(t, o)| !o && t.is_str() && !t.is_nullable()))
         };
-        let list = |t: &Ty| {
-            address(t)
-                || matches!(t, Ty::Array(x) | Ty::NonEmptyArray(x) if address(x))
-                || matches!(t, Ty::ArrayLiteral(xs) | Ty::Tuple(xs) if xs.iter().all(address))
+        let array_of = |t: &Ty, item: &dyn Fn(&Ty) -> bool| match t {
+            Ty::Array(x) | Ty::NonEmptyArray(x) => x.all(item),
+            Ty::ArrayLiteral(xs) | Ty::Tuple(xs) => xs.iter().all(|x| x.all(item)),
+            _ => false,
+        };
+        let list = |t: &Ty| address(t) || array_of(t, &address);
+        let attachment = |t: &Ty| {
+            let fields = types::MAIL_ATTACHMENT_FIELDS;
+            matches!(t, Ty::Obj(f) | Ty::ObjLiteral(f) if f.len() == fields.len()
+                && fields.iter().all(|key| f.get(*key).is_some_and(|(t, optional)| !optional && t.is_str())))
         };
         let optional = |t: &Ty, ok: &dyn Fn(&Ty) -> bool| t.all(|t| matches!(t, Ty::Null | Ty::Undefined) || ok(t));
         let ok = match &v.ty {
             Ty::Obj(f) | Ty::ObjLiteral(f) => {
-                f.keys().all(|k| {
-                    [
-                        "from", "to", "subject", "text", "html", "cc", "bcc", "replyTo", "headers",
-                    ]
-                    .contains(&k.as_str())
-                }) && f.get("to").is_some_and(|(t, o)| !o && list(t))
+                f.get("to").is_some_and(|(t, o)| !o && list(t))
                     && f.get("subject")
                         .is_some_and(|(t, o)| !o && t.is_str() && !t.is_nullable())
                     && (f.contains_key("text") || f.contains_key("html"))
@@ -10526,6 +10527,9 @@ impl<'a, 'p> Compiler<'a, 'p> {
                         "text" | "html" => optional(t, &|t| t.is_str()),
                         "from" | "replyTo" => optional(t, &address),
                         "cc" | "bcc" => optional(t, &list),
+                        "attachments" => optional(t, &|t| {
+                            matches!(t, Ty::Array(x) if **x == Ty::Never) || array_of(t, &attachment)
+                        }),
                         "headers" => optional(t, &|t| matches!(t, Ty::Obj(_) | Ty::ObjLiteral(_) | Ty::Map(_))),
                         _ => false,
                     })
@@ -10539,7 +10543,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     "mail.send() needs {{ to, subject, text or html }}, not {}",
                     v.ty.describe()
                 ),
-                "addresses are strings or { email, name? }; to/cc/bcc may be lists",
+                "addresses are strings or { email, name? }; to/cc/bcc may be lists; attachments are a list of { filename, contentBase64, contentType } with string values",
             );
         }
         self.uses("mail", "send", span);
