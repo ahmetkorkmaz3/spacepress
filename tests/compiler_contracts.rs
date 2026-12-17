@@ -7449,7 +7449,7 @@ const __a = mutation({ access: "anyone" }, async (_ctx, input: { s: string }) =>
         let first = dump(0);
         let widened = first.lines().filter(|line| line.starts_with("widened ")).count();
         assert!(widened > 0, "the program no longer reaches the widening threshold");
-        // A fresh process has fresh hash seeds; the widened bindings and every place must not move.
+        // A second process solves again; the widened bindings and every place must not move.
         assert_eq!(first, dump(1), "the widened effects depend on the run");
     }
 

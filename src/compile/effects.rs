@@ -892,12 +892,10 @@ struct Solved {
     groups: IndexMap<(usize, Span), Groups>,
     plain_groups: [Groups; 4],
     /// By place number, what alias expansion reads of each place it reaches, so a visit costs no
-    /// hash lookups. Places, bindings, owners and captures are fixed while solving.
+    /// hash lookups. A place's binding, owner and capture are fixed while solving.
     reached: Vec<Reached>,
     /// The bindings of `reached` places, numbered.
     binding_numbers: IndexSet<Span>,
-    /// By binding number: whether the binding is in `Graph::widened`.
-    binding_widened: Vec<bool>,
     /// By binding number: the binding's group size in the current `expand_aliases` call.
     group_sizes: Vec<usize>,
     /// The binding numbers `group_sizes` counts in the current call, to reset after it.
@@ -921,7 +919,7 @@ enum Visible {
     Nowhere,
     /// A captured, module-level or ownerless binding.
     Everywhere,
-    /// A binding local to this function.
+    /// A binding local to the function this names.
     Only(Span),
 }
 
@@ -2558,11 +2556,20 @@ impl Graph {
     /// Whether `place` can be queried from `owner` (local to `owner`, captured, or module-level data,
     /// excluding internal `Step::Result` return-slot bridges).
     fn visible_to_owner(&self, id: Id, owner: Span) -> bool {
-        let place = &self.places[id as usize];
+        self.visibility(&self.places[id as usize]).to(owner)
+    }
+
+    /// Which owners can query `place`. See `visible_to_owner`.
+    fn visibility(&self, place: &Place) -> Visible {
         if matches!(place.path.first(), Some(Step::Result)) {
-            return false;
+            Visible::Nowhere
+        } else if self.captured.contains(&place.binding) {
+            Visible::Everywhere
+        } else {
+            self.bindings
+                .get(&place.binding)
+                .map_or(Visible::Everywhere, |&owner| Visible::Only(owner))
         }
-        self.bindings.get(&place.binding).is_none_or(|&b| b == owner) || self.captured.contains(&place.binding)
     }
 
     /// Closes one set under aliases, starting from `pending`. When `owner_filter` is `Some(owner)`,
@@ -2640,49 +2647,37 @@ impl Graph {
             let place = &self.places[solved.reached.len()];
             let (binding, new) = solved.binding_numbers.insert_full(place.binding);
             if new {
-                solved.binding_widened.push(self.widened.contains_key(&place.binding));
                 solved.group_sizes.push(0);
             }
-            // The same test as `visible_to_owner`.
-            let visible = if matches!(place.path.first(), Some(Step::Result)) {
-                Visible::Nowhere
-            } else if self.captured.contains(&place.binding) {
-                Visible::Everywhere
-            } else {
-                self.bindings
-                    .get(&place.binding)
-                    .map_or(Visible::Everywhere, |&owner| Visible::Only(owner))
-            };
             solved.reached.push(Reached {
                 binding: binding as u32,
                 depth: place.path.len().min(2) as u8,
-                visible,
+                visible: self.visibility(place),
             });
         }
         solved.reached[index]
     }
 
     /// Counts a place alias expansion reached in its binding's group, and widens the binding when
-    /// the group runs away (`RUNAWAY_ABOVE`).
+    /// the group first runs away (`RUNAWAY_ABOVE`) unless it is already widened.
     fn count_group(&mut self, reached: Reached, solved: &mut Solved, runaway: &mut IndexMap<Span, Widening>) {
-        let number = reached.binding as usize;
-        if reached.depth < 2 || solved.binding_widened[number] {
+        if reached.depth < 2 {
             return;
         }
+        let number = reached.binding as usize;
         let size = &mut solved.group_sizes[number];
         if *size == 0 {
             solved.group_touched.push(reached.binding);
         }
         *size += 1;
-        if *size > RUNAWAY_ABOVE {
-            let binding = solved.binding_numbers[number];
+        let binding = solved.binding_numbers[number];
+        if *size == RUNAWAY_ABOVE + 1 && !self.widened.contains_key(&binding) {
             let widening = if self.javascript_owned(binding) {
                 Widening::Dynamic
             } else {
                 Widening::Typed
             };
             self.widened.insert(binding, widening);
-            solved.binding_widened[number] = true;
             runaway.insert(binding, widening);
             // Targets computed before the binding was widened are still exact places.
             solved.alias_targets.clear();
@@ -3871,7 +3866,7 @@ fn scalar_return_annotation(annotation: &TyAnn) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    // Types keep std's hasher; only the solver's own tables use FxHash.
+    // `Ty` keeps std's hasher (types.rs); only this file's tables use FxHash.
     use indexmap::IndexMap;
 
     fn field(name: &str) -> Step {
