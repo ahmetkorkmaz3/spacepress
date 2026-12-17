@@ -6,8 +6,8 @@ use super::*;
 
 // The solver hashes spans, place numbers and places hundreds of millions of times on a large
 // app. FxHash is several times faster than std's SipHash there. Its weaker hashing only matters
-// for hash flooding, and the compiler hashes the project's own source positions, not untrusted
-// network input. Iteration follows insertion order whatever the hasher, so output is unchanged.
+// for hash flooding, and the keys come from the project's own source, which whoever supplies it
+// already controls. Iteration follows insertion order whatever the hasher, so output is unchanged.
 type IndexMap<K, V> = indexmap::IndexMap<K, V, rustc_hash::FxBuildHasher>;
 type IndexSet<T> = indexmap::IndexSet<T, rustc_hash::FxBuildHasher>;
 
