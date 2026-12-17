@@ -2245,6 +2245,7 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
     assert_eq!(seen["mirror before purge"], true);
     assert_eq!(seen["mirror purged"], true);
     assert_eq!(seen["mirror restored"], true);
+    assert_eq!(seen["shared HTML"], json!([true, true]));
     assert_eq!(seen["after write"], json!([false, "<h1>Hello again"]));
     assert_eq!(seen["about kept"], true);
     assert_eq!(seen["rebuilt"], json!([true, "<h1>Hello again"]));
@@ -2288,6 +2289,8 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
     assert_eq!(seen["spellings"], json!([false, false, false, false, false]));
     assert_eq!(seen["bare about"], json!([301, false]));
     // A render that began before forget() leaves no file behind.
+    assert_eq!(seen["evicted render"], false);
+    assert_eq!(seen["late publication"], json!([false, true]));
     assert_eq!(seen["forget race"], json!([false, false]));
     // A prebuilt address longer than the read index holds can't be recorded, so no write would
     // rebuild its file: neither the page nor its twin is written, and it renders per request.
@@ -2295,6 +2298,14 @@ fn prebuilt_pages_serve_before_wordpress_and_rebuild_after_writes() {
     assert_eq!(seen["new build scheduled"], json!([false, true]));
     assert_eq!(seen["overlapping builds"], json!([200, true, 200, false]));
     assert_eq!(seen["autoloaded schedule"], true);
+    assert_eq!(seen["before last batch"], false);
+    assert_eq!(seen["revoked batch"], false);
+    assert_eq!(seen["staged withdrawal"], json!([false, false]));
+    assert_eq!(seen["withdrawn after activation"], json!([false, false]));
+    assert_eq!(seen["after last batch"], json!([true, true]));
+    assert_eq!(seen["targeted batch"], json!([true, true]));
+    assert_eq!(seen["warm generation"], false);
+    assert_eq!(seen["new generation"], true);
     assert_eq!(
         seen["public script updated"],
         json!([true, true, true, 200, false, true])

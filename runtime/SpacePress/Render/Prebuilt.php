@@ -93,7 +93,7 @@ final class Prebuilt {
 			return;
 		}
 		add_action( 'plugins_loaded', self::serve( ... ), PHP_INT_MAX );
-		add_action( self::ACTION, self::build( ... ), 10, 1 );
+		add_action( self::ACTION, self::build( ... ), 10, 2 );
 		// After a build is initialized (first request, migrate, activation) the files are made, and
 		// made again every MAX_AGE by the same stock Action Scheduler action.
 		add_action(
@@ -102,7 +102,7 @@ final class Prebuilt {
 				if ( self::$plugin?->unavailable() !== null || ! function_exists( 'as_enqueue_async_action' ) ) {
 					return;
 				}
-				$state = get_option( self::option() );
+				$state = self::schedule_state();
 				// Rebuilt at three quarters of MAX_AGE, so a file is replaced before it stops being served.
 				$due = ! is_array( $state ) || ( 'built' === $state['state'] && $state['at'] + (int) ( self::MAX_AGE * 3 / 4 ) <= time() )
 				|| ( 'failed' === $state['state'] && $state['at'] + $state['retry'] <= time() )
@@ -130,9 +130,14 @@ final class Prebuilt {
 		// Marked before the files go: a render already running in another process writes nothing,
 		// and a full build that began before now records nothing (write(), build()).
 		update_option( self::FORGOTTEN, microtime( true ), false );
-		if ( is_dir( self::dir() ) ) {
-			self::remove( self::dir() );
-		}
+		$dir = self::dir();
+		self::withdraw(
+			static function () use ( $dir ): void {
+				if ( is_dir( $dir ) ) {
+					self::remove( $dir );
+				}
+			}
+		);
 		delete_option( self::option() );
 		\SpacePress\Wp\NginxStatic::revoke();
 		\SpacePress\Wp\NginxStatic::purgeBuild( self::build_id() );
@@ -171,6 +176,16 @@ final class Prebuilt {
 		return 'sp_prebuilt_' . substr( self::build_id(), 0, 16 );
 	}
 
+	/** A host can replace its public mirror without changing the app build. */
+	private static function mirror_generation(): string {
+		return false === has_filter( 'sp_nginx_static_dir' ) ? '' : hash( 'sha256', (string) \SpacePress\Wp\NginxStatic::mirrorRoot() );
+	}
+
+	private static function schedule_state(): ?array {
+		$state = get_option( self::option() );
+		return is_array( $state ) && ( $state['generation'] ?? '' ) === self::mirror_generation() ? $state : null;
+	}
+
 	private static function save_schedule( string $state, int $retry ): void {
 		$option = self::option();
 		if ( 'scheduled' === $state ) {
@@ -182,9 +197,10 @@ final class Prebuilt {
 		update_option(
 			$option,
 			array(
-				'state' => $state,
-				'at'    => time(),
-				'retry' => $retry,
+				'state'      => $state,
+				'at'         => time(),
+				'retry'      => $retry,
+				'generation' => self::mirror_generation(),
 			),
 			'scheduled' === $state ? true : null
 		);
@@ -679,6 +695,10 @@ final class Prebuilt {
 		if ( ! RoutePlan::publicRequest() || ! apply_filters( 'sp_prebuilt_serve', true, $html ) ) {
 			return;
 		}
+		// A file from an earlier generation must not exit before init can schedule the new one.
+		if ( false !== has_filter( 'sp_nginx_static_dir' ) && null === self::schedule_state() ) {
+			return;
+		}
 		// One open: the handle's content is tagged, measured and sent, so the ETag names exactly the
 		// body even when a rebuild renames a new file into place meanwhile, and the page is streamed,
 		// never held whole in memory. Any failure here renders as usual, before a prebuilt header.
@@ -735,17 +755,30 @@ final class Prebuilt {
 	 * write their files. More than BATCH paths continue in another action.
 	 *
 	 * @param list<string> $paths
+	 * @param ?array{scope: string, began: float} $continuation A full build's next batch.
 	 */
-	public static function build( array $paths = array() ): void {
+	public static function build( array $paths = array(), ?array $continuation = null ): void {
 		$plugin = self::$plugin;
 		if ( null === $plugin || $plugin->unavailable() !== null ) {
 			return;
 		}
-		$all    = array() === $paths;
-		$began  = microtime( true );
-		$fence  = \SpacePress\Wp\NginxStatic::fenceToken();
-		$listed = array_column( self::urls( $plugin )['urls'], 'path' );
+		$all   = array() === $paths || null !== $continuation;
+		$began = $continuation['began'] ?? microtime( true );
+		$fence = \SpacePress\Wp\NginxStatic::fenceToken();
+		// A continuation may run after a deploy, a host generation switch or revocation.
+		// Bind every batch to the original build and mirror, including its revocation fence.
 		if ( $all ) {
+			$scope = hash( 'sha256', self::build_id() . ':' . $fence . ':' . self::mirror_generation() );
+			if ( null !== $continuation && ( $scope !== $continuation['scope'] || self::forgotten() >= $began ) ) {
+				return;
+			}
+			$continuation = array(
+				'scope' => $scope,
+				'began' => $began,
+			);
+		}
+		$listed = array_column( self::urls( $plugin )['urls'], 'path' );
+		if ( array() === $paths ) {
 			self::sweep();
 			self::prune( $listed );
 			$paths = $listed;
@@ -764,29 +797,34 @@ final class Prebuilt {
 			}
 			$paths = array_values( array_intersect( $paths, $listed ) );
 		}
-		$rest = array_slice( $paths, self::BATCH );
-		if ( array() !== $rest ) {
-			as_enqueue_async_action( self::ACTION, array( $rest ), 'spacepress' );
-		}
 		foreach ( array_slice( $paths, 0, self::BATCH ) as $path ) {
-			if ( ! self::render( (string) $path ) ) {
+			if ( ! self::render( (string) $path, $fence ) ) {
 				// The site can't reach itself: stop, and back off before the whole build runs again.
-				$state = get_option( self::option() );
+				$state = self::schedule_state();
 				$retry = min( self::MAX_AGE, 2 * (int) ( $state['retry'] ?? 30 ) );
 				self::save_schedule( 'failed', $retry );
 				return;
 			}
 		}
-		// Flip the Atomic/Nginx static symlink only after a full build (or when updating an
-		// already-active mirror) and only if no concurrent `revoke()` bumped the publication fence.
-		if ( array() === $rest && self::forgotten() < $began && ( $all || \SpacePress\Wp\NginxStatic::hasActiveMirror() ) && \SpacePress\Wp\NginxStatic::allowsPublicMirror( $plugin ) ) {
-			if ( \SpacePress\Wp\NginxStatic::activateBuild( self::build_id(), $fence, $plugin ) ) {
-				\SpacePress\Wp\NginxStatic::publishAssetPool( $plugin );
+		// Queue the next batch only after this one succeeds. Otherwise another runner
+		// could publish an unfinished mirror or mark a failed build complete.
+		$rest = array_slice( $paths, self::BATCH );
+		if ( array() !== $rest ) {
+			$args = $all ? array( $rest, $continuation ) : array( $rest );
+			if ( ! as_enqueue_async_action( self::ACTION, $args, 'spacepress' ) ) {
+				self::save_schedule( 'failed', 60 );
 			}
+			return;
 		}
-		// A forget() since this build began dropped its files and state: the next request schedules
-		// a full build again, so nothing is recorded.
-		if ( $all && self::forgotten() < $began ) {
+		// Targeted writes already replace pages inside the active build. Only a
+		// completed full build can switch the live link and publish the asset pool.
+		if ( ! $all || self::forgotten() >= $began ) {
+			return;
+		}
+		if ( \SpacePress\Wp\NginxStatic::activateBuild( self::build_id(), $fence, $plugin ) ) {
+			\SpacePress\Wp\NginxStatic::publishAssetPool( $plugin );
+		}
+		if ( self::forgotten() < $began ) {
 			self::save_schedule( 'built', 60 );
 		}
 	}
@@ -797,7 +835,7 @@ final class Prebuilt {
 	 * `sp_prebuild_url` routes the loopback (a container's own address), as `sp_private_probe_url`
 	 * does for the private-files probe.
 	 */
-	private static function render( string $path ): bool {
+	private static function render( string $path, int $fence ): bool {
 		[$html, $md] = self::files( $path );
 		$started     = microtime( true );
 		$fetch       = static fn ( string $url, string $signed ) => wp_remote_get(
@@ -856,8 +894,8 @@ final class Prebuilt {
 		if ( ! self::write( $html, $body_html, $path, $started ) ) {
 			return true;
 		}
-		if ( null !== self::$plugin && \SpacePress\Wp\NginxStatic::allowsPublicMirror( self::$plugin ) ) {
-			\SpacePress\Wp\NginxStatic::writePage( self::$plugin, self::build_id(), $path, $body_html );
+		if ( null !== self::$plugin ) {
+			\SpacePress\Wp\NginxStatic::writePage( self::$plugin, self::build_id(), $path, $body_html, $html, $fence, $started );
 		}
 		if ( ! $twin_ok || ! self::write( $md, (string) wp_remote_retrieve_body( $markdown ), $path, $started ) ) {
 			@unlink( $md );
@@ -876,11 +914,29 @@ final class Prebuilt {
 			return false;
 		}
 		$tmp = $file . '.' . bin2hex( random_bytes( 4 ) ) . '.tmp';
-		if ( file_put_contents( $tmp, $bytes ) !== strlen( $bytes ) || max( self::stale_since( $path ), self::forgotten() ) >= $started ) {
+		// Hold only the final check and rename under the same lock as withdrawal.
+		// The lock lives above the build so forget() cannot remove it.
+		$written = file_put_contents( $tmp, $bytes ) === strlen( $bytes ) && \SpacePress\Wp\NginxStatic::withLock(
+			dirname( self::dir() ),
+			static fn (): bool => self::current( $path, $started ) && rename( $tmp, $file )
+		);
+		if ( ! $written ) {
 			@unlink( $tmp );
-			return false;
 		}
-		return rename( $tmp, $file );
+		return $written;
+	}
+
+	/** @internal Recheck under the private or public publication lock. */
+	public static function current( string $path, float $started ): bool {
+		return max( self::stale_since( $path ), self::forgotten() ) < $started;
+	}
+
+	/** Even when the cache is read-only, try to withdraw existing copies. */
+	private static function withdraw( callable $remove ): void {
+		$root = dirname( self::dir() );
+		if ( ( ! is_dir( $root ) && ! wp_mkdir_p( $root ) ) || false === \SpacePress\Wp\NginxStatic::withLock( $root, $remove ) ) {
+			$remove();
+		}
 	}
 
 	/** Removes the files of paths the build no longer lists. */
@@ -903,16 +959,17 @@ final class Prebuilt {
 		\SpacePress\Wp\NginxStatic::pruneBuild( self::build_id(), $listed );
 	}
 
-	/** When a write last named this path (`stale()`), as a Unix time; 0 for never. */
-	/**
-	 * When a write last named this path (`stale()`), as a Unix time; 0 for never. Read from the
-	 * database each time, past the object cache, so a long batch sees a write made during it.
-	 */
-	private static function stale_since( string $path ): float {
+	/** Read past the object cache so a long batch sees writes by other processes. */
+	private static function marks(): array {
 		global $wpdb;
 		$raw   = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::MARKS ) );
 		$marks = is_string( $raw ) ? maybe_unserialize( $raw ) : null;
-		return is_array( $marks ) ? (float) ( $marks[ $path ] ?? 0 ) : 0.0;
+		return is_array( $marks ) ? $marks : array();
+	}
+
+	private static function stale_since( string $path ): float {
+		$marks = self::marks();
+		return max( (float) ( $marks[ $path ] ?? 0 ), (float) ( $marks[''] ?? 0 ) );
 	}
 
 	/** When `forget()` last ran, as a Unix time; 0 for never. Read from the database, as `staleSince()`. */
@@ -988,17 +1045,31 @@ final class Prebuilt {
 		if ( array() === $hit ) {
 			return array();
 		}
-		$marks = get_option( self::MARKS );
-		$marks = is_array( $marks ) ? array_filter( $marks, static fn ( float $at ): bool => $at + self::MAX_AGE > microtime( true ) ) : array();
-		foreach ( array_keys( $hit ) as $path ) {
-			foreach ( self::files( $path ) as $file ) {
-				@unlink( $file );
+		$files = array_map( self::files( ... ), array_keys( $hit ) );
+		self::withdraw(
+			static function () use ( $hit, $files ): void {
+				$now   = microtime( true );
+				$marks = array_filter( self::marks(), static fn ( float $at ): bool => $at + self::MAX_AGE > $now );
+				foreach ( array_keys( $hit ) as $path ) {
+					unset( $marks[ $path ] );
+					$marks[ $path ] = $now;
+				}
+				// Remember the newest evicted timestamp. A slow render of an evicted
+				// path must still be rejected, even during a large bulk edit.
+				if ( count( $marks ) > 500 ) {
+					$floor = max( array_slice( $marks, 0, -499, true ) );
+					$marks = array( '' => $floor ) + array_slice( $marks, -499, null, true );
+				}
+				update_option( self::MARKS, $marks, false );
+				foreach ( $files as $pair ) {
+					foreach ( $pair as $file ) {
+						@unlink( $file );
+					}
+				}
 			}
-			// Keep refreshed markers at the end so the cap evicts the oldest writes.
-			unset( $marks[ $path ] );
-			$marks[ $path ] = microtime( true );
-		}
-		update_option( self::MARKS, array_slice( $marks, -500, null, true ), false );
+		);
+		// Invalidate the public hardlinks too, even without a host purge callback.
+		\SpacePress\Wp\NginxStatic::purgePaths( $paths );
 
 		return array_keys( $hit );
 	}
