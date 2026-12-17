@@ -174,7 +174,9 @@ final class Html {
 		// Only HTML whitespace collapses. A non-breaking space stays, and inline code keeps its edges.
 		$flush = static function () use ( &$key, &$text, &$pre, &$code ): void {
 			if ( $pre > 0 ) {
-				$text = rtrim( $text, "\n" );
+				// The editor ends each code line with a break, the last one too. One final newline is
+				// that break. A second one is a blank line, which the comparison must keep.
+				$text = str_ends_with( $text, "\n" ) ? substr( $text, 0, -1 ) : $text;
 			} else {
 				$text = (string) preg_replace( '/[ \t\n\r\f]+/', ' ', $text );
 				$text = $code > 0 ? $text : trim( $text, ' ' );

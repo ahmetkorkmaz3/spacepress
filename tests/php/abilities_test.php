@@ -156,6 +156,11 @@ eq(
 	array( $stored_body( '<p>a&nbsp;b</p>' ), $stored_body( '<p>x<code> a </code>y</p>' ), $stored_body( '<pre><code>x<br class="keep">y</code></pre>' ) ),
 	array( '<p>a&nbsp;b</p>', '<p>x<code> a </code>y</p>', '<pre><code>x<br class="keep">y</code></pre>' )
 );
+eq(
+	'a code block keeps a trailing blank line, and a final newline alone still converts',
+	array( $stored_body( "<pre><code>x\n\n</code></pre>" ), \SpacePress\Sync\Markdown::fromBlocks( $stored_body( "<pre><code>x\n</code></pre>" ) ) ),
+	array( "<pre><code>x\n\n</code></pre>", "```\nx\n```\n" )
+);
 $update_id = (int) Call::run( 'blog/posts-create', new JsObject( array( 'title' => 'Rich text update', 'body' => 'b', 'status' => 'draft' ) ) )->p['id'];
 eq( 'an update converts its HTML body too', \SpacePress\Sync\Markdown::fromBlocks( $stored_body( '<p>Updated.</p>', $update_id ) ), "Updated.\n" );
 // Through PHP, WordPress prepares inputs just as it does for REST. Only query strings need
