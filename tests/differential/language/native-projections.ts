@@ -4,6 +4,10 @@ function datePrefix(ms: number) {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
+function daysInMonth(year: number, month: number) {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
 function keepDate(ms: number) {
   const d = new Date(ms);
   return [d === d, d === new Date(ms), d.getTime()];
@@ -33,6 +37,7 @@ export const dates = mutation({}, () => {
   try { datePrefix(NaN); } catch { invalid = true; }
   return {
     prefix, calls, invalid,
+    february: [daysInMonth(2024, 2), daysInMonth(2025, 2)],
     limits: [datePrefix(-8640000000000000), datePrefix(8640000000000000)],
     json: new Date(NaN).toJSON(),
     clipped: new Date(3.75).getTime(),
