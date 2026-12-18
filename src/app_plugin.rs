@@ -437,6 +437,8 @@ fn build_files(
     }
 
     let mut immutable_public: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // Cache hints are best effort. A malformed item must not discard other
+    // valid hints. Publication separately requires a complete browser inventory.
     for (dir, bytes) in raw_immutable_records {
         let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
             continue;
@@ -693,7 +695,7 @@ mod tests {
             vec![
                 (
                     "spacepress-styles/.spacepress-immutable.json".to_string(),
-                    br#"{"version":1,"files":["assets/app-a1b2c3d4.css","assets/missing.css","../escape.css"]}"#
+                    br#"{"version":1,"files":[7,"assets/app-a1b2c3d4.css","assets/missing.css","../escape.css"]}"#
                         .to_vec(),
                 ),
                 ("spacepress-styles/assets/app.css".to_string(), b"body{}".to_vec()),

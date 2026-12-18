@@ -223,10 +223,22 @@ pub struct Capture {
     pub vendor: String,
     pub manifest: String,
     pub public_files: Vec<String>,
+    /// Project sources a host with a browser bundler must build before publication.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub browser_imports: BTreeMap<String, String>,
 }
 
 /// Capture exactly the files read by loading and compiling, through the caller's filesystem.
 pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture, Vec<Diag>> {
+    capture_for_host(fs, project, packages, false)
+}
+
+pub(crate) fn capture_for_host(
+    fs: Rc<dyn Fs>,
+    project: &Path,
+    packages: bool,
+    discover_browser: bool,
+) -> Result<Capture, Vec<Diag>> {
     let root = crate::project_root::ProjectRoot::new(&*fs, project).map_err(|e| vec![io(e)])?;
     let project = root.real().to_path_buf();
     let recording = Rc::new(Recording {
@@ -238,7 +250,11 @@ pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture
         packages,
     });
     let entry = project.join(crate::layout::CONFIG);
-    let program = loader::load_from(recording.clone(), &entry)?;
+    let program = if discover_browser {
+        loader::load_for_check(recording.clone(), &entry)?
+    } else {
+        loader::load_from(recording.clone(), &entry)?
+    };
     let built = pipeline::build_with_options(
         &project,
         &program,
@@ -246,7 +262,7 @@ pub fn capture(fs: Rc<dyn Fs>, project: &Path, packages: bool) -> Result<Capture
         |_| None,
         pipeline::BuildOptions { emit: false },
     )?;
-    capture_after_build(fs, &project, recording, &program, &built).map_err(|d| vec![d])
+    capture_after_build(fs, &project, recording, &program, &built, discover_browser).map_err(|d| vec![d])
 }
 
 fn capture_after_build(
@@ -255,6 +271,7 @@ fn capture_after_build(
     recording: Rc<Recording>,
     program: &loader::Program,
     built: &pipeline::Built,
+    discover_browser: bool,
 ) -> Result<Capture, Diag> {
     if built.plugins.as_ref().is_some_and(|p| !p.plugins.is_empty()) {
         return Err(failure(
@@ -333,7 +350,11 @@ fn capture_after_build(
     let present = |file: &str| public_files.binary_search(&format!("public/{file}")).is_ok();
     crate::assets::require_frontend_styles(program, present)?;
     crate::assets::require_react_islands(&built.schema, present)?;
+    if !discover_browser {
+        crate::assets::require_browser_imports(program, &built.schema, &scoped, &project.join("public"))?;
+    }
     Ok(Capture {
+        browser_imports: program.browser_imports.entries.clone(),
         app,
         vendor,
         manifest,
@@ -2376,6 +2397,7 @@ pub(crate) fn compile_tree(
     let public = assets.join("public");
     public_assets(&public, None)?;
     crate::assets::require_frontend_styles(&program, |file| public.join(file).is_file())?;
+    crate::assets::require_browser_imports(&program, &built.schema, &loader::Disk, &public)?;
     std::fs::create_dir(output).map_err(io)?;
     if !source_migrations.is_empty() {
         let archive = output.join("source-migrations");

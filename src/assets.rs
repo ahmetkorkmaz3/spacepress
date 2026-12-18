@@ -96,6 +96,18 @@ pub const GENERATED_PUBLIC_DIRS: &[&str] = &[
     "typedpress-styles",
 ];
 
+/// Parse the builder's inventory once for packaging and for hosts that restore flattened files.
+/// Callers still intersect these names with the files they are allowed to publish.
+pub fn immutable_files(bytes: &[u8]) -> Option<std::collections::BTreeSet<String>> {
+    #[derive(serde::Deserialize)]
+    struct Record {
+        version: u32,
+        files: std::collections::BTreeSet<String>,
+    }
+    let record: Record = serde_json::from_slice(bytes).ok()?;
+    (record.version == 1).then_some(record.files)
+}
+
 /// Maximum target byte length of any single directive line in generated `.htaccess` files
 /// (well below Apache httpd's 8,190-byte config line limit).
 pub(crate) const MAX_HTACCESS_LINE_BYTES: usize = 2000;
@@ -707,6 +719,83 @@ pub(crate) fn require_frontend_styles(program: &crate::loader::Program, present:
         return Err(Diag::new(Span::NONE, message)
             .help("Build and capture the project with its installed frontend dependency before publishing.")
             .code(crate::diag::Code::Import));
+    }
+    Ok(())
+}
+
+/// Before emitting a plugin, require the launcher and its linked files in the
+/// same public tree that the runtime will mount. A source-only check needs neither.
+pub(crate) fn require_browser_imports(
+    program: &crate::loader::Program,
+    schema: &crate::schema::Schema,
+    fs: &dyn crate::loader::Fs,
+    public: &Path,
+) -> Result<()> {
+    validate_browser_files(
+        program,
+        schema,
+        |record| fs.read(&public.join(record)).ok(),
+        |file| fs.is_file(&public.join(file)),
+    )
+}
+
+/// WASM validates the exact public names it passes to the plugin packager.
+/// The source filesystem also resolves aliases that the plugin will not ship.
+pub(crate) fn validate_browser_files(
+    program: &crate::loader::Program,
+    schema: &crate::schema::Schema,
+    read_record: impl FnOnce(&str) -> Option<Vec<u8>>,
+    present: impl Fn(&str) -> bool,
+) -> Result<()> {
+    if program.browser_imports.routes.is_empty() {
+        return Ok(());
+    }
+    let missing = |message| {
+        Diag::new(Span::NONE, message)
+            .help("Build the browser imports with the matching SpacePress compiler before publishing.")
+            .code(crate::diag::Code::Import)
+    };
+    if program.browser_imports.metadata.is_none() {
+        return Err(missing(
+            "Missing generated frontend metadata for browser imports".to_string(),
+        ));
+    }
+    let record = format!("spacepress-assets/{IMMUTABLE_RECORD}");
+    let files = read_record(&record)
+        .and_then(|bytes| immutable_files(&bytes))
+        .ok_or_else(|| missing(format!("Missing or invalid {record}")))?;
+    for entry in schema
+        .app
+        .iter()
+        .flat_map(|app| app.files.values())
+        .flat_map(|file| &file.browser)
+    {
+        let scripts = entry["scripts"].as_array().into_iter().flatten();
+        let links = entry["links"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| &item["href"]);
+        for url in scripts.chain(links) {
+            let file = url.as_str().and_then(|s| s.strip_prefix('/')).unwrap_or_default();
+            let listed = file
+                .strip_prefix("spacepress-assets/")
+                .is_some_and(|path| files.contains(path));
+            if !listed {
+                return Err(missing(format!("Missing or invalid browser asset: {url} in {record}")));
+            }
+        }
+    }
+    // Lazy imports do not appear in the route's preload links. Check the entire
+    // build record before allowing a prebuilt upload or emitting a plugin.
+    for path in files {
+        let file = format!("spacepress-assets/{path}");
+        if !(path.starts_with("assets/") || path.starts_with("entrypoints/"))
+            || !shippable_public_path(&file)
+            || !present(&file)
+        {
+            return Err(missing(format!("Missing or invalid browser asset: /{file}")));
+        }
     }
     Ok(())
 }
