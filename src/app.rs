@@ -17,6 +17,7 @@
 
 use crate::diag::{Code, Diag, Span};
 use crate::loader::Fs;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// The routing folder, under the SpacePress root.
@@ -187,14 +188,20 @@ pub fn discover(fs: &dyn Fs, first: &Path) -> std::result::Result<Table, Vec<Dia
                 false
             }
         };
-    // A card belongs to its nearest enclosing folder, including pathless route groups.
+    // A card belongs to its nearest enclosing folder, including pathless route groups. Sibling
+    // pages share folders, so each candidate is looked up once.
+    let found = std::cell::RefCell::new(HashMap::<String, bool>::new());
     for page in table.routes.iter().filter(|r| r.kind == RouteKind::Page) {
         if let Some(template) = image_template(&page.file, |file| {
             if file == ROOT_IMAGE {
-                per_page
-            } else {
-                fs.is_file(&first.join(file))
+                return per_page;
             }
+            if let Some(&exists) = found.borrow().get(file) {
+                return exists;
+            }
+            let exists = fs.is_file(&first.join(file));
+            found.borrow_mut().insert(file.to_string(), exists);
+            exists
         }) {
             table.files.push(template);
         }
@@ -203,25 +210,26 @@ pub fn discover(fs: &dyn Fs, first: &Path) -> std::result::Result<Table, Vec<Dia
     table.files.dedup();
     // Two files claiming one URL: `(a)/x/page.tsx` and `(b)/x/page.tsx`, or a page and a handler.
     // Param names don't matter for matching, so `/blog/[id]` and `/blog/[slug]` collide too.
-    let mut shapes: Vec<(String, &Route)> = Vec::new();
+    // Each URL shape's first route in table order.
+    let mut shapes: HashMap<String, &Route> = HashMap::new();
     for route in &table.routes {
-        let shape = shape(&route.segments);
-        if let Some((_, other)) = shapes.iter().find(|(s, _)| *s == shape) {
-            diags.push(located(
+        match shapes.entry(shape(&route.segments)) {
+            std::collections::hash_map::Entry::Occupied(other) => diags.push(located(
                 fs,
                 &first.join(&route.file),
-                format!("{} and {} both serve {}", route.file, other.file, route.pattern()),
+                format!("{} and {} both serve {}", route.file, other.get().file, route.pattern()),
                 "give each URL one page.tsx or route.ts; route groups `(name)` don't add a segment",
-            ));
-        } else {
-            shapes.push((shape, route));
+            )),
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(route);
+            }
         }
     }
     // `[[...x]]` at /docs also matches /docs itself, which a sibling page would claim.
     for route in &table.routes {
         if let Some(Segment::OptionalCatchAll(_)) = route.segments.last() {
             let parent = &route.segments[..route.segments.len() - 1];
-            if let Some(other) = table.routes.iter().find(|r| shape(&r.segments) == shape(parent)) {
+            if let Some(other) = shapes.get(&shape(parent)) {
                 diags.push(located(
                     fs,
                     &first.join(&route.file),
@@ -379,44 +387,42 @@ fn walk(
     } else {
         error
     };
-    if has("not-found.tsx") {
-        let file = rel(&dir.join("not-found.tsx"));
-        if !root {
-            diags.push(located(
-                fs,
-                &dir.join("not-found.tsx"),
-                "not-found.tsx works only at the root of sp/app/",
-                "move it to sp/app/not-found.tsx; call notFound() in a page to show it",
-            ));
-        } else {
-            table.files.push(file.clone());
-            table.not_found = Some(Route {
-                segments: vec![],
-                kind: RouteKind::Page,
-                file,
-                layouts: layouts.clone(),
-                error: error.clone(),
-            });
+    // Pages only the root may hold, each with one URL of its own.
+    for (name, help) in [
+        (
+            "not-found.tsx",
+            "move it to sp/app/not-found.tsx; call notFound() in a page to show it",
+        ),
+        (
+            "login.tsx",
+            "move it to sp/app/login.tsx: it renders wp-login.php's sign-in page, which has one URL",
+        ),
+    ] {
+        if !has(name) {
+            continue;
         }
-    }
-    if has("login.tsx") {
-        let file = rel(&dir.join("login.tsx"));
         if !root {
             diags.push(located(
                 fs,
-                &dir.join("login.tsx"),
-                "login.tsx works only at the root of sp/app/",
-                "move it to sp/app/login.tsx: it renders wp-login.php's sign-in page, which has one URL",
+                &dir.join(name),
+                format!("{name} works only at the root of sp/app/"),
+                help,
             ));
+            continue;
+        }
+        let file = rel(&dir.join(name));
+        table.files.push(file.clone());
+        let route = Some(Route {
+            segments: vec![],
+            kind: RouteKind::Page,
+            file,
+            layouts: layouts.clone(),
+            error: error.clone(),
+        });
+        if name == "login.tsx" {
+            table.login = route;
         } else {
-            table.files.push(file.clone());
-            table.login = Some(Route {
-                segments: vec![],
-                kind: RouteKind::Page,
-                file,
-                layouts: layouts.clone(),
-                error: error.clone(),
-            });
+            table.not_found = route;
         }
     }
     match (has("page.tsx"), has("route.ts")) {
@@ -709,7 +715,7 @@ pub fn export(name: &str) -> Option<&'static str> {
 /// `sp/_generated/routes.d.ts`: every page and handler route, so `<Link href>` and `PageProps<…>`
 /// are checked against the app's own URLs. Each route's `path` is a template literal type: a
 /// `[slug]` folder is any segment, a catch-all any rest of the path.
-pub fn routes_d_ts(table: &Table, kinds: &[(String, String)]) -> Option<String> {
+pub fn routes_d_ts(table: &Table, _kinds: &[(String, String)]) -> Option<String> {
     if table.routes.is_empty() {
         return None;
     }
@@ -743,7 +749,6 @@ pub fn routes_d_ts(table: &Table, kinds: &[(String, String)]) -> Option<String> 
             path.push('/');
         }
         let id = serde_json::to_string(&route.id()).expect("JSON string");
-        let _ = kinds;
         out.push_str(&format!(
             "    {id}: {{ path: `{path}`; params: {{ {} }} }};\n",
             params.join("; ")

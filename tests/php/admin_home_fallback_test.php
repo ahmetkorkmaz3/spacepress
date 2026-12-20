@@ -47,8 +47,7 @@ ob_start();
 require SP_ADMIN_PLUGIN_DIR . 'lib/pages/admin.php';
 $html         = (string) ob_get_clean();
 $destinations = array_column( $sp_admin_menu, 'to' );
-preg_match( '/window\.spAdmin = (\{[^\n]*\});/', $html, $matches );
-$bootstrap = json_decode( $matches[1], true, 512, JSON_THROW_ON_ERROR );
+$bootstrap = spAdminBoot( $html );
 eq(
 	'a code-owned homepage hides Design and Reading menus',
 	array_values( array_intersect( $destinations, array( '/design/styles', '/design/navigation', '/settings/reading' ) ) ),

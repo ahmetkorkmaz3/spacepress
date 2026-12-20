@@ -7,7 +7,6 @@
 // --expect-red keeps the exit code 0 while the probe is blocked or diverges, so
 // CI shows the state without blocking unrelated PRs. Remove the flag from CI in
 // the PR that makes every scenario match.
-import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -15,15 +14,15 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { sourceFiles } from "./sources.mjs";
 import { measure, table } from "./table.mjs";
+import { binary, sha256 } from "./util.mjs";
 import * as scenarios from "./app/sp/scenarios.mjs";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const { values: options } = parseArgs({
   options: { "expect-red": { type: "boolean", default: false }, only: { type: "string", multiple: true } },
 });
-const first = path.resolve(process.env.SP_BIN ?? path.join(root, "../../target/debug/spacepress"));
+const first = binary();
 const work = path.join(root, ".work");
-const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 // The scenarios and their inputs. Keep in step with app/spacepress.config.ts.
 const CASES = [

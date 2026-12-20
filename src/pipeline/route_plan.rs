@@ -1,7 +1,7 @@
 //! Collect render dependencies from the emitted function graph, after app exports have names.
 
 use crate::compile::RouteEffects;
-use crate::schema::{Access, AppRoute, CacheClass, RouteDependency, RoutePlan, Schema};
+use crate::schema::{Access, CacheClass, RouteDependency, RoutePlan, Schema};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Returns the pages whose paged `<CollectionLoop>` meets a `search.page` that is not a whole
@@ -85,7 +85,7 @@ pub(super) fn build(
         }
         // Editor saves purge the fixed route directly. A prebuilt page would
         // bypass its runtime lookup and keep serving the original copy.
-        let literal_markup = pure && search.is_none() && dependencies.is_empty() && literal(route);
+        let literal_markup = pure && search.is_none() && dependencies.is_empty() && route.is_literal();
         let immutable = literal_markup && !route.editable_tsx;
         let class = if private {
             CacheClass::RequestPrivate
@@ -106,7 +106,7 @@ pub(super) fn build(
         // can still contribute to the response.
         let window = if private { 0 } else { 300 };
         let dependencies = dependencies.into_iter().collect::<Vec<_>>();
-        let fixed_purge = literal(route)
+        let fixed_purge = route.is_literal()
             && special.is_none()
             && matches!(class, CacheClass::Immutable | CacheClass::AnonymousPublic)
             && dependencies.iter().all(|dep| dep.purge_key().is_some());
@@ -139,10 +139,6 @@ pub(super) fn build(
         });
     }
     clashes
-}
-
-fn literal(route: &AppRoute) -> bool {
-    !route.pattern.split('/').any(|segment| segment.starts_with([':', '*']))
 }
 
 /// FieldAccess evaluates read rules recursively through groups, repeaters and every block layout.

@@ -349,7 +349,7 @@ impl Extractor {
                 let Some(raw) = lit.value.as_str() else { return };
                 (
                     lit.span,
-                    crate::lower::decode_jsx_entities(raw),
+                    crate::lower::decode_jsx_entities(raw.to_owned()),
                     EditableSyntax::JsxAttribute,
                 )
             }

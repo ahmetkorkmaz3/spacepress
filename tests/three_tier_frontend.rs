@@ -13,6 +13,17 @@ fn write(root: &Path, rel: &str, content: &str) {
     fs::write(path, content).unwrap();
 }
 
+/// The project's `spacepress.config.ts`: an app named `name` with no other options.
+fn write_config(root: &Path, name: &str) {
+    write(
+        root,
+        "spacepress.config.ts",
+        &format!(
+            "import {{ defineConfig }} from \"spacepress\";\nexport default defineConfig({{ name: \"{name}\" }});\n"
+        ),
+    );
+}
+
 fn render_diags(ds: &[diag::Diag], root: &Path) -> String {
     ds.iter().map(|d| diag::render(d, root)).collect::<Vec<_>>().join("\n")
 }
@@ -39,11 +50,7 @@ fn compile_err(root: &Path) -> String {
 fn conditional_reactive_template_uses_context_sp_shown() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    write(
-        root,
-        "spacepress.config.ts",
-        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"shown-fix\" });\n",
-    );
+    write_config(root, "shown-fix");
     write(
         root,
         "sp/components/Toggle.tsx",
@@ -79,11 +86,7 @@ export function Toggle() {
 fn use_effect_tracks_dependencies_and_mount_only_empty_array() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    write(
-        root,
-        "spacepress.config.ts",
-        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"effect-deps\" });\n",
-    );
+    write_config(root, "effect-deps");
     write(
         root,
         "sp/components/Tracker.tsx",
@@ -105,9 +108,10 @@ export function Tracker() {
 
   // Explicit deps array checks Object.is shallow equality on [count] and ignores `other`.
   useEffect(() => {
-    setRuns(count + other);
+    const value = count + other;
+    setRuns(value);
     return () => {
-      console.log("cleanup", count);
+      console.log("cleanup", value);
     };
   }, [count]);
 
@@ -150,21 +154,26 @@ export function Tracker() {
         built.functions_php
     );
 
-    // Store JS checks shallow Object.is equality against [context.count] and tracks cleanup.
-    assert!(
-        island.source.contains("Object.is(v, prev.deps[i])"),
-        "store should compare deps with Object.is:\n{}",
-        island.source
+    let observed = run_store(
+        root,
+        &island.source,
+        r#"
+const log = [];
+console.log = (...parts) => log.push(parts.join(":"));
+const ctx = { count: 0, other: 0, set runs(value) { log.push("run:" + value); } };
+const unmount = registered.callbacks.__spCleanup();
+for (const count of [1, 1, NaN, NaN, 2]) {
+    ctx.other = Object.is(count, ctx.count) ? 10 : 0;
+    ctx.count = count;
+    registered.callbacks.effect2();
+}
+unmount();
+process.stdout.write(JSON.stringify(log));
+"#,
     );
-    assert!(
-        island.source.contains("const __spNext = [context.count];"),
-        "store should capture dependency array [context.count]:\n{}",
-        island.source
-    );
-    assert!(
-        island.source.contains("__spCleanup()"),
-        "store should emit __spCleanup for unmount cleanup:\n{}",
-        island.source
+    assert_eq!(
+        observed,
+        serde_json::json!(["run:1", "cleanup:1", "run:NaN", "cleanup:NaN", "run:2", "cleanup:2"])
     );
 }
 
@@ -172,11 +181,7 @@ export function Tracker() {
 fn use_effect_rejects_non_array_dependencies() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    write(
-        root,
-        "spacepress.config.ts",
-        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"bad-deps\" });\n",
-    );
+    write_config(root, "bad-deps");
     write(
         root,
         "sp/components/Bad.tsx",
@@ -201,11 +206,7 @@ export function Bad() {
 fn use_interactive_compiles_signal_hooks_and_rejects_react_and_npm() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    write(
-        root,
-        "spacepress.config.ts",
-        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"interactive-app\" });\n",
-    );
+    write_config(root, "interactive-app");
     write(
         root,
         "sp/components/SignalCounter.tsx",
@@ -271,11 +272,7 @@ export function SignalCounter({ initial }: { initial: number }) {
 
     // `"use interactive"` refuses `"react"` imports with clear guidance.
     let tmp2 = tempfile::tempdir().unwrap();
-    write(
-        tmp2.path(),
-        "spacepress.config.ts",
-        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"bad-interactive\" });\n",
-    );
+    write_config(tmp2.path(), "bad-interactive");
     write(
         tmp2.path(),
         "sp/components/NoReact.tsx",
@@ -293,11 +290,7 @@ export function SignalCounter({ initial }: { initial: number }) {
 fn spacepress_ui_primitives_compile_to_zero_react_php_ssr() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    write(
-        root,
-        "spacepress.config.ts",
-        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"ui-demo\" });\n",
-    );
+    write_config(root, "ui-demo");
     write(
         root,
         "sp/app/page.tsx",
@@ -356,11 +349,7 @@ export default function Home() {
 fn tier3_react_island_routes_hooks_npm_children_slots_and_gutenberg_blocks() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    write(
-        root,
-        "spacepress.config.ts",
-        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"tier3-demo\" });\n",
-    );
+    write_config(root, "tier3-demo");
     write(
         root,
         "sp/components/RichDrawer.tsx",
@@ -773,11 +762,7 @@ export function Navigation() {
 fn tier3_react_island_still_refuses_server_only_imports() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    write(
-        root,
-        "spacepress.config.ts",
-        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"boundary\" });\n",
-    );
+    write_config(root, "boundary");
     write(
         root,
         "sp/components/Leaky.tsx",
@@ -812,11 +797,7 @@ fn react_ssr_key_is_canonical_regardless_of_key_order() {
 fn static_integer_props_and_as_const_metadata_work_for_tier3_islands() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    write(
-        root,
-        "spacepress.config.ts",
-        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"ssr-int\" });\n",
-    );
+    write_config(root, "ssr-int");
     write(
         root,
         "sp/components/Counter.tsx",
@@ -857,11 +838,7 @@ export default function Home() {
 
     // Invalid `islandLoading` on a Tier 3 React island is rejected with the same diagnostic.
     let bad = tempfile::tempdir().unwrap();
-    write(
-        bad.path(),
-        "spacepress.config.ts",
-        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"bad-loading\" });\n",
-    );
+    write_config(bad.path(), "bad-loading");
     write(
         bad.path(),
         "sp/components/BadIsland.tsx",
@@ -882,11 +859,7 @@ export function BadIsland() { return <div />; }
 fn async_dep_effect_compiles_as_generator_preserving_scope() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    write(
-        root,
-        "spacepress.config.ts",
-        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"async-effect\" });\n",
-    );
+    write_config(root, "async-effect");
     write(
         root,
         "sp/components/Poller.tsx",
@@ -921,11 +894,7 @@ export function Poller() {
 fn tier3_validates_json_props_preserves_scalar_children_and_resolves_local_metadata_and_memo_refs() {
     // 1. Rejects non-JSON prop types such as Date or functions (outside children/key).
     let bad = tempfile::tempdir().unwrap();
-    write(
-        bad.path(),
-        "spacepress.config.ts",
-        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"bad-props\" });\n",
-    );
+    write_config(bad.path(), "bad-props");
     write(
         bad.path(),
         "sp/components/BadDate.tsx",
@@ -1064,10 +1033,7 @@ export function Widget({ text }: { text: string }) {
     );
 
     let digest = || -> String {
-        let entry = root.join("spacepress.config.ts");
-        let program = loader::load(&entry).unwrap_or_else(|d| panic!("{}", diag::render(&d, root)));
-        let built = pipeline::build(root, &program, || Ok(pipeline::Previous::none()), |_| None)
-            .unwrap_or_else(|ds| panic!("{}", render_diags(&ds, root)));
+        let built = compile_ok(root);
         let lock = built.plugin_lock.expect("plugin lock emitted").to_string();
         assert!(
             lock.contains("widget-plugin/Widget.tsx@sha256-"),
@@ -1094,11 +1060,7 @@ export function Widget({ text }: { text: string }) {
 fn reactive_list_template_handles_inline_filter_callbacks_without_null_item_crash() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    write(
-        root,
-        "spacepress.config.ts",
-        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"checklist-repro\" });\n",
-    );
+    write_config(root, "checklist-repro");
     write(
         root,
         "sp/components/Checklist.tsx",
@@ -1236,11 +1198,7 @@ echo $node->html();
 fn server_only_expression_reading_reactive_list_item_is_refused_at_compile_time() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    write(
-        root,
-        "spacepress.config.ts",
-        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"item-refuse\" });\n",
-    );
+    write_config(root, "item-refuse");
     write(
         root,
         "sp/components/BadList.tsx",
@@ -1273,11 +1231,7 @@ export function BadList({ groups }: { groups: Group[] }) {
 fn reactive_list_items_stay_scoped_and_optional_map_fragments_and_callbacks_compile() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    write(
-        root,
-        "spacepress.config.ts",
-        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"template-safety\" });\n",
-    );
+    write_config(root, "template-safety");
     write(
         root,
         "sp/components/Board.tsx",
@@ -1379,11 +1333,7 @@ export function Board({ groups }: { groups: Group[] }) {
 fn prop_derived_values_and_prop_spreads_stay_allowed_in_client_components_and_templates() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    write(
-        root,
-        "spacepress.config.ts",
-        "import { defineConfig } from \"spacepress\";\nexport default defineConfig({ name: \"prop-derived\" });\n",
-    );
+    write_config(root, "prop-derived");
     write(
         root,
         "sp/components/Card.tsx",
@@ -1729,11 +1679,28 @@ echo json_encode([
     assert_eq!(observed["templates"], 0);
     assert_eq!(observed["badge"], "PRO");
     assert_eq!(observed["slot"], "Inner");
-    // Execute the compiled store module in Node against a minimal Interactivity store stub
-    // to verify only live derived getters exist and actions + derived state work end-to-end.
-    let store_path = tmp.path().join("store.mjs");
+    let js_observed = run_store(
+        tmp.path(),
+        &island.source,
+        r#"
+const ctx = { count: 3, step: 2, prefix: "Total: " };
+const stateKeys = Object.keys(registered.state);
+const before = registered.state.dynamicSummary;
+registered.actions.inc();
+const after = registered.state.dynamicSummary;
+console.log(JSON.stringify({ stateKeys, before, after, count: ctx.count }));
+"#,
+    );
+    assert_eq!(js_observed["stateKeys"], serde_json::json!(["dynamicSummary"]));
+    assert_eq!(js_observed["before"], "Total: 3");
+    assert_eq!(js_observed["after"], "Total: 5");
+    assert_eq!(js_observed["count"], 5);
+}
+
+// Execute the emitted callbacks with the WordPress Interactivity bindings supplied by the test.
+fn run_store(root: &Path, source: &str, scenario: &str) -> serde_json::Value {
+    let store_path = root.join("store.mjs");
     let stub = r#"
-let ctx = { count: 3, step: 2, prefix: "Total: " };
 let registered = null;
 const store = (_ns, def) => { registered = def; return def; };
 const getContext = () => ctx;
@@ -1742,15 +1709,12 @@ const getConfig = () => ({});
 const withScope = (fn) => fn;
 const withSyncEvent = (fn) => fn;
 "#;
-    let body = island
-        .source
+    let body = source
         .lines()
         .filter(|l| !l.trim_start().starts_with("import "))
         .collect::<Vec<_>>()
         .join("\n");
-    let harness = format!(
-        "{stub}\n{body}\nconst stateKeys = Object.keys(registered.state);\nconst before = registered.state.dynamicSummary;\nregistered.actions.inc();\nconst after = registered.state.dynamicSummary;\nconsole.log(JSON.stringify({{ stateKeys, before, after, count: ctx.count }}));\n"
-    );
+    let harness = format!("{stub}\n{body}\n{scenario}\n");
     std::fs::write(&store_path, harness).unwrap();
     let js_out = std::process::Command::new("node")
         .arg(&store_path)
@@ -1761,9 +1725,5 @@ const withSyncEvent = (fn) => fn;
         "node failed: {}",
         String::from_utf8_lossy(&js_out.stderr)
     );
-    let js_observed: serde_json::Value = serde_json::from_slice(&js_out.stdout).unwrap();
-    assert_eq!(js_observed["stateKeys"], serde_json::json!(["dynamicSummary"]));
-    assert_eq!(js_observed["before"], "Total: 3");
-    assert_eq!(js_observed["after"], "Total: 5");
-    assert_eq!(js_observed["count"], 5);
+    serde_json::from_slice(&js_out.stdout).unwrap()
 }
