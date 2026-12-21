@@ -11,8 +11,9 @@ use SpacePress\Js;
 /** Feature 3 (§6.1): system tables, the Idempotency-Key wrapper and the `sp__*` job tables. */
 final class Module {
 
-	public const STATES = array( 'pending', 'running', 'done', 'failed', 'dead' );
-	private const USAGE = 'Usage: jobs list [--state s] | jobs run <id> | jobs retry <id> | jobs cancel <id> | jobs maintain | jobs tick [--limit n] [--budget-ms ms]';
+	public const STATES             = array( 'pending', 'running', 'done', 'failed', 'dead' );
+	public const DEFAULT_LIST_LIMIT = 500;
+	private const USAGE             = 'Usage: jobs list [--state s] [--limit n] | jobs run <id> | jobs retry <id> | jobs cancel <id> | jobs maintain | jobs tick [--limit n] [--budget-ms ms]';
 
 	public static function register(): void {
 		Storage::register();
@@ -32,7 +33,10 @@ final class Module {
 		$id    = static fn () => $args[1] ?? throw $usage();
 
 		return match ( $args[0] ?? '' ) {
-			'list' => self::list( isset( $flags['state'] ) ? (string) $flags['state'] : null ),
+			'list' => self::list(
+				isset( $flags['state'] ) ? (string) $flags['state'] : null,
+				isset( $flags['limit'] ) ? max( 1, (int) $flags['limit'] ) : self::DEFAULT_LIST_LIMIT
+			),
 			'run' => self::afterCommit( static fn () => Runner::run( $id() ) ?? throw HttpError::notFound( "No runnable job {$id()}" ) ),
 			'retry' => self::retry( $id() ),
 			'cancel' => self::cancel( $id() ),
@@ -70,13 +74,14 @@ final class Module {
 	}
 
 	/** @return list<array<string, mixed>> */
-	public static function list( ?string $state ): array {
+	public static function list( ?string $state, int $limit = self::DEFAULT_LIST_LIMIT ): array {
 		if ( null !== $state && ! in_array( $state, self::STATES, true ) ) {
 			throw HttpError::invalidInput( 'state must be one of ' . implode( ', ', self::STATES ), '/state' );
 		}
-		$rows = Storage::run(
+		$limit = max( 1, $limit );
+		$rows  = Storage::run(
 			'SELECT "id", "job", "input", "key", "state", "attempts", "runAt", "lastError", "createdAt", "doneAt" FROM {jobs}'
-			. ( null === $state ? '' : ' WHERE "state" = ?' ) . ' ORDER BY "createdAt", "id"',
+			. ( null === $state ? '' : ' WHERE "state" = ?' ) . ' ORDER BY "createdAt", "id" LIMIT ' . $limit,
 			null === $state ? array() : array( $state )
 		);
 
@@ -90,13 +95,13 @@ final class Module {
 	}
 
 	private static function retry( string $id ): array {
-		$row = Storage::run( 'SELECT "key", "state" FROM {jobs} WHERE "id" = ?' . Storage::forUpdate(), array( $id ) )[0]
+		$row = Storage::run( 'SELECT "key", "state" FROM {jobs} WHERE "id" = ? FOR UPDATE', array( $id ) )[0]
 			?? throw HttpError::notFound( "No job $id" );
 		if ( ! in_array( $row['state'], array( 'failed', 'dead' ), true ) ) {
 			throw new HttpError( 409, 'not_retryable', "Job $id is {$row['state']}; only failed or dead jobs can be retried" );
 		}
 		$now = Js::iso( Js::now() );
-		Storage::run( Storage::updateIgnore() . ' {jobs} SET "state" = \'pending\', "attempts" = 0, "runAt" = ?, "doneAt" = NULL, "lockedAt" = NULL, "dedupe" = "key" WHERE "id" = ?', array( $now, $id ) );
+		Storage::run( 'UPDATE IGNORE {jobs} SET "state" = \'pending\', "attempts" = 0, "runAt" = ?, "doneAt" = NULL, "lockedAt" = NULL, "dedupe" = "key" WHERE "id" = ?', array( $now, $id ) );
 		if ( Storage::changes() === 0 ) {
 			throw new HttpError( 409, 'key_in_use', "Another pending job holds key '{$row['key']}'; retry $id after it finishes" );
 		}
@@ -109,7 +114,7 @@ final class Module {
 	}
 
 	private static function cancel( string $id ): array {
-		$row = Storage::run( 'SELECT "state" FROM {jobs} WHERE "id" = ?' . Storage::forUpdate(), array( $id ) )[0]
+		$row = Storage::run( 'SELECT "state" FROM {jobs} WHERE "id" = ? FOR UPDATE', array( $id ) )[0]
 			?? throw HttpError::notFound( "No job $id" );
 		if ( ! in_array( $row['state'], array( 'pending', 'failed' ), true ) ) {
 			throw new HttpError( 409, 'not_cancellable', "Job $id is {$row['state']}; only pending or failed jobs can be cancelled" );

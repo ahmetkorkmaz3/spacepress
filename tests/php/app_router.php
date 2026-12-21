@@ -22,39 +22,18 @@ if ( ( $argv[2] ?? null ) === 'head-hygiene' ) {
 	$site->startServer();
 	$url = $site->url();
 
-	$get = static function ( string $target ): array {
-		$ch  = curl_init( $target );
-		$out = array();
-		curl_setopt_array(
-			$ch,
-			array(
-				CURLOPT_RETURNTRANSFER => true,
-				CURLOPT_TIMEOUT        => 30,
-				CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
-					if ( str_contains( $line, ':' ) ) {
-						[$name, $value]                       = explode( ':', $line, 2 );
-						$out[ strtolower( trim( $name ) ) ][] = trim( $value );
-					}
-					return strlen( $line );
-				},
-			)
-		);
-		$body = (string) curl_exec( $ch );
-		return array(
-			'status'  => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-			'headers' => $out,
-			'body'    => $body,
-		);
-	};
+	$get = static fn ( string $target ): array => wpHttp( $target );
 
 	$home     = $get( "$url/" );
 	$head     = explode( '</head>', $home['body'] )[0] ?? '';
 	$doc      = new DOMDocument();
 	$doc->loadHTML( $home['body'], LIBXML_NOERROR | LIBXML_NOWARNING );
-	$rss_hrefs = array();
-	$has_rsd   = false;
-	$has_short = false;
-	$head_el   = $doc->getElementsByTagName( 'head' )->item( 0 );
+	$rss_hrefs  = array();
+	$font_hrefs = array();
+	$has_rsd    = false;
+	$has_short  = false;
+	$icons      = array();
+	$head_el    = $doc->getElementsByTagName( 'head' )->item( 0 );
 	if ( null !== $head_el ) {
 		foreach ( $head_el->getElementsByTagName( 'link' ) as $link ) {
 			$rel  = $link->getAttribute( 'rel' );
@@ -63,11 +42,17 @@ if ( ( $argv[2] ?? null ) === 'head-hygiene' ) {
 			if ( 'alternate' === $rel && 'application/rss+xml' === $type ) {
 				$rss_hrefs[] = (string) parse_url( $href, PHP_URL_PATH );
 			}
+			if ( 'preload' === $rel && 'font' === $link->getAttribute( 'as' ) ) {
+				$font_hrefs[] = (string) parse_url( $href, PHP_URL_PATH );
+			}
 			if ( 'EditURI' === $rel || str_contains( $href, 'xmlrpc.php?rsd' ) ) {
 				$has_rsd = true;
 			}
 			if ( 'shortlink' === $rel ) {
 				$has_short = true;
+			}
+			if ( in_array( $rel, array( 'icon', 'apple-touch-icon' ), true ) ) {
+				$icons[] = $rel . ' ' . (string) parse_url( $href, PHP_URL_PATH ) . ( $link->hasAttribute( 'sizes' ) ? ' ' . $link->getAttribute( 'sizes' ) : '' );
 			}
 		}
 	}
@@ -76,9 +61,13 @@ if ( ( $argv[2] ?? null ) === 'head-hygiene' ) {
 	echo json_encode(
 		array(
 			'homeStatus'    => $home['status'],
+			'genericError'  => str_contains( $home['body'], '<h1>Something went wrong.</h1>' ),
 			'rssHrefs'      => $rss_hrefs,
+			'fontHrefs'     => $font_hrefs,
 			'hasRsd'        => $has_rsd,
 			'hasShortlink'  => $has_short,
+			'icons'         => $icons,
+			'tileImage'     => str_contains( $head, 'msapplication-TileImage' ),
 			'feedSlash'     => array(
 				'status' => $feed_slash['status'],
 				'type'   => $feed_slash['headers']['content-type'][0] ?? null,
@@ -183,33 +172,9 @@ $site->actAs( null );
 $site->startServer();
 $url = $site->url();
 
+// Every request sends a form body, an empty one by default (a GET too), as this suite always has.
 function fetch( string $url, string $method = 'GET', array $headers = array(), ?string $body = null ): array {
-	$ch  = curl_init( $url );
-	$out = array();
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_CUSTOMREQUEST  => $method,
-			CURLOPT_NOBODY         => 'HEAD' === $method,
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 30,
-			CURLOPT_HTTPHEADER     => $headers,
-			CURLOPT_POSTFIELDS     => $body,
-			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$out ): int {
-				if ( str_contains( $line, ':' ) ) {
-					[$name, $value]                       = explode( ':', $line, 2 );
-					$out[ strtolower( trim( $name ) ) ][] = trim( $value );
-				}
-				return strlen( $line );
-			},
-		)
-	);
-	$text = (string) curl_exec( $ch );
-	return array(
-		'status'  => (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ),
-		'headers' => $out,
-		'body'    => $text,
-	);
+	return wpHttp( $url, $method, $headers, $body ?? '' );
 }
 
 /** The router region's contents and the document title. */
@@ -227,22 +192,7 @@ function page( array $r ): array {
 // as a browser holds them after signing in.
 $sessions = array();
 $session  = static function ( string $user ) use ( $site, &$sessions ): array {
-	if ( isset( $sessions[ $user ] ) ) {
-		return $sessions[ $user ];
-	}
-	$id                          = $site->userId( $user );
-	$expires                     = time() + 3600;
-	$token                       = WP_Session_Tokens::get_instance( $id )->create( $expires );
-	$cookie                      = wp_generate_auth_cookie( $id, $expires, 'logged_in', $token );
-	$_COOKIE[ LOGGED_IN_COOKIE ] = $cookie;
-	wp_set_current_user( $id );
-	$nonce = wp_create_nonce( 'wp_rest' );
-	wp_set_current_user( 0 );
-	unset( $_COOKIE[ LOGGED_IN_COOKIE ] );
-	return $sessions[ $user ] = array(
-		'cookie' => 'Cookie: ' . LOGGED_IN_COOKIE . '=' . rawurlencode( $cookie ),
-		'nonce'  => 'X-WP-Nonce: ' . $nonce,
-	);
+	return $sessions[ $user ] ??= array_combine( array( 'cookie', 'nonce' ), $site->browserSession( $user ) );
 };
 $cookie   = static fn ( string $user ): string => $session( $user )['cookie'];
 
@@ -552,23 +502,13 @@ $out       = array(
 			'note has shortlink'        => str_contains( $note_head, 'rel="shortlink"' ) || str_contains( $note_head, "rel='shortlink'" ),
 		);
 	} )( explode( '</head>', $home['body'] )[0], explode( '</head>', fetch( "$url/notes/hello/" )['body'] )[0] ),
-	// The theme's presets as CSS variables, the owner's Global Styles and Additional CSS, the site icon.
+	// The root layout declares its own icon, so WordPress's site icon isn't printed too.
 	'styles'              => ( static function ( string $head ): array {
 		return array(
-			'theme preset'   => str_contains( $head, '--wp--preset--font-family--system:' ),
-			'core preset'    => str_contains( $head, '--wp--preset--color--black:' ),
-			// The project's sp/theme.json, over the theme's...
-			'project preset' => str_contains( $head, '--wp--preset--color--code: #0000aa' ),
-			// ...and the owner's Global Styles over the project's, for the slug both name.
-			'global styles'  => str_contains( $head, '--wp--preset--color--brand: #123456' ) && ! str_contains( $head, '#000001' ),
-			'additional css' => str_contains( $head, '.owner-css { color: #654321; }' ),
-			'site icon'      => (bool) preg_match( '#<link rel="icon" href="[^"]*icon\.png"#', $head ),
+			'site icon'   => (bool) preg_match( '#<link rel="icon" href="[^"]*/uploads/[^"]*icon\.png"#', $head ),
+			'layout icon' => 1 === preg_match_all( '#<link rel="icon"#', $head ),
 		);
 	} )( explode( '</head>', fetch( "$url/notes/hello/" )['body'] )[0] ),
 );
-// `wp spacepress styles export`, which `spacepress styles pull` writes to sp/theme.json: the project's file
-// with the owner's Global Styles merged over it, settings and styles only.
-$export               = \SpacePress\Wp\ThemeStyles::export();
-$out['styles export'] = array( array_keys( $export ), array_map( static fn ( array $c ): string => $c['slug'] . ' ' . $c['color'], $export['settings']['color']['palette'] ?? array() ) );
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT ), "\n";
 $site->destroy();

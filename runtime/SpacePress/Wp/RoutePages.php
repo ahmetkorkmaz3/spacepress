@@ -177,13 +177,7 @@ final class RoutePages {
 			if ( $self->foreignOwner( $route['pattern'], $post?->ID ) !== null ) {
 				continue;
 			}
-			$wanted = array(
-				'post_status'  => $route['status'],
-				'post_title'   => $route['title'],
-				'post_content' => '',
-				'post_name'    => '/' === $route['pattern'] ? 'spacepress-home' : basename( $route['pattern'] ),
-				'post_parent'  => 0,
-			);
+			$wanted = self::page_fields( $route );
 			if ( ! $post instanceof \WP_Post ) {
 				$steps[] = Runtime::step( 'page.create', 'route:' . $id );
 			} elseif ( 'trash' === $post->post_status ) {
@@ -206,6 +200,17 @@ final class RoutePages {
 		}
 
 		return $steps;
+	}
+
+	/** The Page fields a route's Page holds, as plan() compares them and apply() writes them. */
+	private static function page_fields( array $route ): array {
+		return array(
+			'post_status'  => $route['status'],
+			'post_title'   => $route['title'],
+			'post_content' => '',
+			'post_name'    => '/' === $route['pattern'] ? 'spacepress-home' : basename( $route['pattern'] ),
+			'post_parent'  => 0,
+		);
 	}
 
 	/** init: the Pages match this build's routes, once per build (or after something removed one). */
@@ -232,6 +237,9 @@ final class RoutePages {
 		$state = $this->state( $fresh );
 		if ( $state['digest'] !== $this->digest() ) {
 			return false;
+		}
+		if ( array() !== $state['pages'] ) {
+			_prime_post_caches( array_values( $state['pages'] ), false, false );
 		}
 		foreach ( $this->routes as $id => $route ) {
 			$post = isset( $state['pages'][ $id ] ) ? get_post( $state['pages'][ $id ] ) : null;
@@ -260,13 +268,7 @@ final class RoutePages {
 				}
 				continue;
 			}
-			$fields = array(
-				'post_type'      => 'page',
-				'post_status'    => $route['status'],
-				'post_title'     => $route['title'],
-				'post_content'   => '',
-				'post_name'      => '/' === $route['pattern'] ? 'spacepress-home' : basename( $route['pattern'] ),
-				'post_parent'    => 0,
+			$fields = array( 'post_type' => 'page' ) + self::page_fields( $route ) + array(
 				'comment_status' => 'closed',
 				'ping_status'    => 'closed',
 			);
@@ -324,20 +326,22 @@ final class RoutePages {
 	private function adopt( string $id ): ?\WP_Post {
 		$found = get_posts(
 			array(
-				'post_type'        => 'page',
-				'post_status'      => array( 'publish', 'private', 'draft', 'pending', 'trash' ),
-				'numberposts'      => 1,
-				'orderby'          => 'ID',
-				'order'            => 'ASC',
-				'suppress_filters' => true,
-				'meta_query'       => array(
+				'post_type'              => 'page',
+				'post_status'            => array( 'publish', 'private', 'draft', 'pending', 'trash' ),
+				'numberposts'            => 1,
+				'orderby'                => 'ID',
+				'order'                  => 'ASC',
+				'suppress_filters'       => true,
+				'no_found_rows'          => true,
+				'update_post_term_cache' => false,
+				'meta_query'             => array(
 					array(
 						'key'   => self::META,
 						'value' => $id,
 					),
 					array(
-						'key'   => self::OWNER,
-						'value' => '1',
+						'key'     => self::OWNER,
+						'compare' => 'EXISTS',
 					),
 				),
 			)
@@ -395,16 +399,20 @@ final class RoutePages {
 	}
 
 	public function hideFromAdmin( \WP_Query $query ): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( ! is_admin() || self::$writing || $query->get( 'post_type' ) !== 'page' || $this->pages() === array() ) {
-			return;
+		if ( is_admin() && ! self::$writing && $query->get( 'post_type' ) === 'page' && $this->pages() !== array() ) {
+			$query->set( 'post__not_in', $this->excluding( (array) $query->get( 'post__not_in' ) ) );
 		}
-		$query->set( 'post__not_in', array( ...(array) $query->get( 'post__not_in' ), ...array_values( $this->pages() ) ) );
+	}
+
+	/** $ids plus this build's route Pages, as a `post__not_in` value. */
+	private function excluding( array $ids ): array {
+		return array( ...$ids, ...array_values( $this->pages() ) );
 	}
 
 	/** @param array<string, mixed> $args */
 	public function hideFromRest( array $args, \WP_REST_Request $request ): array { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		if ( $request->get_param( 'context' ) === 'edit' && $this->pages() !== array() ) {
-			$args['post__not_in'] = array( ...( $args['post__not_in'] ?? array() ), ...array_values( $this->pages() ) );
+			$args['post__not_in'] = $this->excluding( $args['post__not_in'] ?? array() );
 		}
 
 		return $args;
@@ -414,8 +422,13 @@ final class RoutePages {
 		if ( 'page' !== $type || ! is_admin() ) {
 			return $counts;
 		}
+		$pages = array_values( $this->pages() );
+		if ( array() === $pages ) {
+			return $counts;
+		}
+		_prime_post_caches( $pages, false, false );
 		$counts = clone $counts;
-		foreach ( $this->pages() as $id ) {
+		foreach ( $pages as $id ) {
 			$status = get_post_status( $id );
 			if ( is_string( $status ) && isset( $counts->$status ) ) {
 				$counts->$status = max( 0, (int) $counts->$status - 1 );
@@ -431,7 +444,7 @@ final class RoutePages {
 	 */
 	public function unlisted( array $args, string $type ): array {
 		if ( 'page' === $type && $this->pages() !== array() ) {
-			$args['post__not_in'] = array( ...( $args['post__not_in'] ?? array() ), ...array_values( $this->pages() ) );
+			$args['post__not_in'] = $this->excluding( $args['post__not_in'] ?? array() );
 		}
 
 		return $args;

@@ -67,6 +67,16 @@ $out       = array(
 );
 // wp-admin's Pages list and counts, and REST edit lists, as an editor.
 $site->actAs( 'chief' );
+// Editing React copy never grants write access to the public WordPress identity.
+$about = $codePages['(site)/about'];
+$doc   = \SpacePress\Wp\EditableTsx::ensure_post( '(site)/about' );
+$out['editor'] = array(
+	'current'  => \SpacePress\Wp\Editing::describe( '/about/' )['current']['postType'] ?? null,
+	'private'  => $doc ? get_post_status( $doc ) : null,
+	'identity' => get_post_type( $about ),
+	'content'  => get_post_field( 'post_content', $about ),
+	'canEdit'  => current_user_can( 'edit_post', $about ),
+);
 require_once ABSPATH . 'wp-admin/includes/class-wp-screen.php';
 require_once ABSPATH . 'wp-admin/includes/screen.php';
 set_current_screen( 'edit-page' );
@@ -117,33 +127,20 @@ $out['adopted'] = \SpacePress\Wp\RoutePages::instance()->pages() === $codePages;
 $site->startServer();
 $url                     = $site->url();
 $get                     = static function ( string $path ) use ( $url ): array {
-	$ch      = curl_init( $url . $path );
-	$headers = array();
-	curl_setopt_array(
-		$ch,
-		array(
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_HEADERFUNCTION => static function ( $ch, string $line ) use ( &$headers ): int {
-				if ( str_contains( $line, ':' ) ) {
-					[$k, $v]                             = explode( ':', $line, 2 );
-					$headers[ strtolower( trim( $k ) ) ] = trim( $v );
-				}
-				return strlen( $line );
-			},
-		)
-	);
-	$body = (string) curl_exec( $ch );
-	return array( (int) curl_getinfo( $ch, CURLINFO_RESPONSE_CODE ), $headers['location'] ?? null, $body );
+	$r = wpHttp( $url . $path, timeout: 0 );
+
+	return array( $r['status'], isset( $r['headers']['location'] ) ? end( $r['headers']['location'] ) : null, $r['body'] );
 };
 [$status, $location]     = $get( '/?page_id=' . $codePages['(site)/about'] );
 $out['page_id redirect'] = array( $status, $location );
 $out['slug redirect']    = array_slice( $get( '/spacepress-home/' ), 0, 2 );
-$out['about']            = $get( '/about/' )[0];
+$about                   = $get( '/about/' );
+$out['about']            = $about[0];
 $out['native']           = $get( '/native/' )[0];
 $out['sitemap pages']    = substr_count( $get( '/wp-sitemap-posts-page-1.xml' )[2], '<loc>' );
 $out['sitemap app']      = substr_count( $get( '/wp-sitemap-spacepress-app-pages-1.xml' )[2], '<loc>' );
 // The route renders with its Page as the queried object, as the page template would.
-$out['body class']      = (bool) preg_match( '/<body class="[^"]*\bpage-id-' . $codePages['(site)/about'] . '\b/', $get( '/about/' )[2] );
+$out['body class']      = (bool) preg_match( '/<body class="[^"]*\bpage-id-' . $codePages['(site)/about'] . '\b/', $about[2] );
 $out['home body class'] = (bool) preg_match( '/<body class="[^"]*\bhome\b[^"]*"/', $get( '/' )[2] );
 echo json_encode( $out, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT ), "\n";
 $site->destroy();

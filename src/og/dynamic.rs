@@ -9,6 +9,14 @@ use takumi::prelude::Node;
 const MAX_INPUT: u64 = 2 * 1024 * 1024;
 
 #[derive(Deserialize)]
+struct FontInput {
+    path: String,
+    family: Option<String>,
+    weight: Option<f32>,
+    style: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct Request {
     width: Option<u32>,
     height: Option<u32>,
@@ -16,23 +24,18 @@ struct Request {
     html: Option<String>,
     #[serde(default)]
     images: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    fonts: Vec<FontInput>,
 }
 
 /// Shared stdin/stdout protocol of the standalone and hosted binaries.
 pub fn render_image(input: impl Read, mut output: impl Write) -> Result<(), String> {
-    let mut bytes = Vec::new();
-    input
-        .take(MAX_INPUT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > MAX_INPUT {
-        return Err("image request exceeds 2 MiB".into());
-    }
+    let bytes = super::read_capped(input, MAX_INPUT)
+        .map_err(|e| e.to_string())?
+        .ok_or("image request exceeds 2 MiB")?;
     let req: Request = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     let (width, height) = (req.width.unwrap_or(super::WIDTH), req.height.unwrap_or(super::HEIGHT));
-    if !(16..=2048).contains(&width) || !(16..=2048).contains(&height) {
-        return Err("image dimensions must be between 16 and 2048".into());
-    }
+    super::check_dimensions(width, height)?;
     let tree = match (req.node, req.html) {
         (Some(tree), None) => serde_json::from_value(tree).map_err(|e| e.to_string())?,
         (None, Some(html)) => markup(&html)?,
@@ -46,7 +49,41 @@ pub fn render_image(input: impl Read, mut output: impl Write) -> Result<(), Stri
             Ok((src, bytes))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let png = super::png(tree, width, height, images)?;
+    if req.fonts.len() > crate::fonts::MAX_CARD_FACES {
+        return Err("too many font faces".into());
+    }
+    let mut loaded: Vec<(FontInput, Vec<u8>)> = Vec::with_capacity(req.fonts.len());
+    let mut total = 0usize;
+    for font in req.fonts {
+        if let Some(weight) = font.weight
+            && (!weight.is_finite() || !(1.0..=1000.0).contains(&weight))
+        {
+            return Err("font weight must be between 1 and 1000".into());
+        }
+        let file = std::fs::File::open(&font.path).map_err(|_| "font file unavailable".to_string())?;
+        let meta = file.metadata().map_err(|_| "font file unavailable".to_string())?;
+        if !meta.file_type().is_file() {
+            return Err("font path must be a regular file".into());
+        }
+        let remaining = crate::fonts::MAX_CARD_FONT_BYTES.saturating_sub(total);
+        let limit = remaining.min(crate::fonts::MAX_FONT_FILE_BYTES) as u64;
+        let buf = super::read_capped(file, limit)
+            .map_err(|_| "font file unreadable".to_string())?
+            .filter(|buf| !buf.is_empty())
+            .ok_or("font file exceeds size limit")?;
+        total += buf.len();
+        loaded.push((font, buf));
+    }
+    let custom: Vec<super::CustomFont<'_>> = loaded
+        .iter()
+        .map(|(font, bytes)| super::CustomFont {
+            family: font.family.as_deref(),
+            weight: font.weight,
+            style: font.style.as_deref(),
+            bytes,
+        })
+        .collect();
+    let png = super::png_with_custom(tree, width, height, images, &custom)?;
     output.write_all(&png).map_err(|e| e.to_string())
 }
 
@@ -85,8 +122,7 @@ fn markup(html: &str) -> Result<Node, String> {
                         let src = attr(b"src").ok_or("missing image src")?;
                         parent.children.push(Node::image(src).with_style(super::css(&style)?));
                     }
-                    "div" | "section" | "main" | "header" | "footer" | "span" | "p" | "h1" | "h2" | "h3" | "h4"
-                    | "h5" | "h6" => {
+                    tag if super::CARD_ELEMENTS.contains(&tag) => {
                         stack.push(std::mem::replace(
                             &mut parent,
                             Element {
@@ -140,8 +176,25 @@ mod tests {
             json!({"html":"<script>bad</script>"}),
             json!({"html":"<p>oops"}),
             json!({"html":html,"node":{}}),
+            json!({"html":html,"fonts":[{"path":"/nonexistent/font.woff2"}]}),
         ] {
             assert!(render_image(req.to_string().as_bytes(), &mut Vec::new()).is_err());
         }
+
+        let dir = tempfile::tempdir().unwrap();
+        let font_path = dir.path().join("custom.woff2");
+        std::fs::write(&font_path, include_bytes!("../og-fonts/Inter-Bold.woff2")).unwrap();
+        let mut with_font = vec![];
+        render_image(
+            json!({
+                "html": r#"<div style="width:100%;height:100%;font-family:'Custom',Inter"><span style="font-size:48px">Hello</span></div>"#,
+                "fonts": [{"path": font_path.to_string_lossy(), "family": "Custom", "weight": 700, "style": "normal"}]
+            })
+            .to_string()
+            .as_bytes(),
+            &mut with_font,
+        )
+        .unwrap();
+        assert_eq!(super::super::tests::size(&with_font), (1200, 630));
     }
 }

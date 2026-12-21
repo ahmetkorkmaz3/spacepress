@@ -32,14 +32,15 @@ if ( '' !== $base ) {
 	$path = substr( $path, strlen( $base ) ) ?: '/';
 }
 // A site upgraded from a pre-release build keeps its private root where it was: denied the same way.
-if ( str_starts_with( $path, '/wp-content/uploads/spacepress-private/' ) || str_starts_with( $path, '/wp-content/uploads/typedpress-private/' ) ) {
+$method     = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
+$decoded    = rawurldecode( $path );
+$normalized = preg_replace( '#/+#', '/', $decoded ) ?? $decoded;
+if ( str_starts_with( $normalized, '/wp-content/uploads/spacepress-private/' ) || str_starts_with( $normalized, '/wp-content/uploads/typedpress-private/' ) ) {
 	http_response_code( 403 );
 	exit;
 }
 // Static files, from the site's wp-content, its synced root public symlinks, or core, with the
 // types a browser needs (a module script must be JavaScript; mime_content_type() calls .js text/plain).
-$method      = strtoupper( (string) ( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) );
-$decoded     = rawurldecode( $path );
 $serveStatic = static function ( string $file ) use ( $method ): never {
 	$type = match ( strtolower( pathinfo( $file, PATHINFO_EXTENSION ) ) ) {
 		'js', 'mjs' => 'text/javascript; charset=utf-8',
@@ -83,12 +84,17 @@ $safeStatic  = static function ( string $candidate, array $roots ): ?string {
 	if ( ! is_file( $candidate ) ) {
 		return null;
 	}
-	$ext = strtolower( pathinfo( $candidate, PATHINFO_EXTENSION ) );
-	if ( in_array( $ext, array( 'php', 'phtml', 'phar', 'php3', 'php4', 'php5', 'php7', 'php8', 'phps', 'htaccess', 'htpasswd', 'ini' ), true ) ) {
+	$forbidden = array( 'php', 'phtml', 'phar', 'php3', 'php4', 'php5', 'php7', 'php8', 'phps', 'htaccess', 'htpasswd', 'ini' );
+	$ext       = strtolower( pathinfo( $candidate, PATHINFO_EXTENSION ) );
+	if ( in_array( $ext, $forbidden, true ) ) {
 		return null;
 	}
 	$real = realpath( $candidate );
 	if ( false === $real ) {
+		return null;
+	}
+	$realExt = strtolower( pathinfo( $real, PATHINFO_EXTENSION ) );
+	if ( in_array( $realExt, $forbidden, true ) ) {
 		return null;
 	}
 	foreach ( $roots as $root ) {
@@ -101,7 +107,10 @@ $safeStatic  = static function ( string $candidate, array $roots ): ?string {
 };
 if ( ( 'GET' === $method || 'HEAD' === $method ) && ! str_contains( $decoded, '..' ) && ! str_contains( $decoded, '\\' ) ) {
 	if ( str_starts_with( $decoded, '/wp-content/' ) ) {
-		$found = $safeStatic( "$dir/content/" . substr( $decoded, strlen( '/wp-content/' ) ), array( "$dir/content" ) );
+		$roots = str_starts_with( $decoded, '/wp-content/plugins/' )
+			? array( "$dir/content", ...( $site['staticRoots'] ?? array() ) )
+			: array( "$dir/content" );
+		$found = $safeStatic( "$dir/content/" . substr( $decoded, strlen( '/wp-content/' ) ), $roots );
 		if ( null !== $found ) {
 			$serveStatic( $found );
 		}
@@ -142,7 +151,7 @@ if ( '/wp-comments-post.php' === $path ) {
 	$_SERVER['SCRIPT_NAME']     = $_SERVER['PHP_SELF'] = $base . $path;
 	$_SERVER['SCRIPT_FILENAME'] = "$core/wp-comments-post.php";
 	require __DIR__ . '/wp.php';
-	wpDefine( $dir, $site['url'] );
+	wpDefine( $dir, site: $site );
 	chdir( $core );
 	require "$core/wp-settings.php";
 	$script = (string) file_get_contents( "$core/wp-comments-post.php" );
@@ -155,7 +164,7 @@ $_SERVER['PHP_SELF']        = "$base/index.php";
 $_SERVER['SCRIPT_FILENAME'] = "$core/index.php";
 // What index.php → wp-blog-header.php does, with the site's constants in place of a wp-config.php.
 require __DIR__ . '/wp.php';
-wpDefine( $dir, $site['url'] );
+wpDefine( $dir, site: $site );
 chdir( $core );
 require "$core/wp-settings.php";
 wp();

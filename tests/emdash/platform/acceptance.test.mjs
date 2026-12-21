@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { chromium, expect } from '@playwright/test';
 import { submitSignIn } from '../sign-in.mjs';
+import { applicationAuthorization, applicationCredentials, deleteStudioRegistration, first, freePort } from '../starter/local.mjs';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -14,17 +15,6 @@ import { createHash, createHmac } from 'node:crypto';
 const exec = promisify(execFile);
 const example = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(example, '../../..');
-const first = resolve(process.env.SP_BIN ?? join(repo, 'target/debug/spacepress'));
-
-async function port() {
-  // SP_EXAMPLE_PORT pins the WordPress port (a shared machine's assigned lane); otherwise any free one.
-  if (process.env.SP_EXAMPLE_PORT) return Number(process.env.SP_EXAMPLE_PORT);
-  const server = createServer();
-  await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  const value = server.address().port;
-  await new Promise((done) => server.close(done));
-  return value;
-}
 
 // One application journey; pure validation/operator matrices belong to the existing runtime suites.
 test('platform editorial workflow on an owned native Studio WordPress site', { timeout: 900000 }, async (t) => {
@@ -41,7 +31,7 @@ test('platform editorial workflow on an owned native Studio WordPress site', { t
       if (!args.includes('application-password')) records.push({ command: ['first', ...args], exitCode: error.code, stdout: error.stdout, stderr: error.stderr });
       throw error;
     });
-    if (args[0] !== 'dev' || !args.includes('application-password')) records.push({ command: ['first', ...args], stdout: result.stdout, stderr: result.stderr });
+    if (!args.includes('application-password')) records.push({ command: ['first', ...args], stdout: result.stdout, stderr: result.stderr });
     return result.stdout.trim();
   };
   const wp = (...args) => command(['wp', '--site', project, ...args]);
@@ -61,7 +51,7 @@ test('platform editorial workflow on an owned native Studio WordPress site', { t
       try {
         await command(['dev', 'stop', project]);
         cleanup.stopped = JSON.parse(await command(['dev', 'status', project])).isOnline === false;
-        await exec('npx', ['--yes', '--package', 'wp-studio@2.7.0', '--', 'studio', 'delete', '--path', cleanup.site, '--no-files'], { cwd: repo, timeout: 120000 });
+        await deleteStudioRegistration(cleanup.site);
         cleanup.registrationDeleted = true;
       } catch (error) { cleanup.error = error.message; }
     }
@@ -80,7 +70,7 @@ test('platform editorial workflow on an owned native Studio WordPress site', { t
   }
 
   owned = true;
-  await command(['dev', project, '--port', String(await port()), '--no-watch']);
+  await command(['dev', project, '--port', String(await freePort()), '--no-watch']);
   const status = JSON.parse(await command(['dev', 'status', project]));
   assert.equal(status.isOnline, true);
   const base = status.siteUrl.replace(/\/$/, '');
@@ -92,11 +82,10 @@ test('platform editorial workflow on an owned native Studio WordPress site', { t
   const credentials = {};
   for (const [login, role] of [['platform_editor', 'editor'], ['platform_reader', 'subscriber']]) {
     await wp('user', 'create', login, `${login}@example.test`, `--role=${role}`, '--user_pass=disposable-platform-only');
-    const password = await wp('user', 'application-password', 'create', login, 'platform-acceptance', '--porcelain');
-    credentials[role] = `Basic ${Buffer.from(`${login}:${password}`).toString('base64')}`;
+    credentials[role] = await applicationAuthorization(wp, login, 'platform-acceptance');
   }
-  const adminPassword = await wp('user', 'application-password', 'create', 'admin', 'platform-acceptance', '--porcelain');
-  credentials.admin = `Basic ${Buffer.from(`admin:${adminPassword}`).toString('base64')}`;
+  const adminCredentials = await applicationCredentials(wp, 'admin', 'platform-acceptance');
+  credentials.admin = adminCredentials.authorization;
   async function http(path, { method = 'GET', body, role = 'editor', raw, headers = {}, expected } = {}) {
     const response = await fetch(base + path, {
       method, headers: { ...(role ? { authorization: credentials[role] } : {}), ...(body === undefined && raw === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
@@ -205,7 +194,7 @@ test('platform editorial workflow on an owned native Studio WordPress site', { t
     await writeFile(join(evidence, 'webhook.json'), JSON.stringify(delivery, null, 2));
   });
   await step('CLI sync pushes a Markdown draft and pulls a native WordPress edit without a commit', async () => {
-    const login = `admin:${adminPassword}`;
+    const login = adminCredentials.login;
     const sync = async () => {
       const value = await exec(first, ['sync', project, '--site', base, '--no-commit', '--json'], { cwd: repo, timeout: 180000, env: { ...process.env, SP_APP_PASSWORD: login } }).catch((error) => { throw new Error(String(error.message).replaceAll(login, '[redacted]')); });
       records.push({ command: ['SP_APP_PASSWORD=[redacted]', 'first', 'sync', project, '--site', base, '--no-commit', '--json'], stdout: value.stdout, stderr: value.stderr });

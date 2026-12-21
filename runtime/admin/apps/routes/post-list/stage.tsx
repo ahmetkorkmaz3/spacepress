@@ -4,16 +4,10 @@ import {
 	useSearch,
 	useInvalidate,
 } from '@wordpress/route';
-import {
-	Page,
-	RouterLink,
-	unlock,
-	viewToQuery,
-} from '@spacepress-admin/admin-toolkit';
+import { Page, RouterLink, unlock, viewToQuery } from '@spacepress-admin/admin-toolkit';
 // eslint-disable-next-line @spacepress-admin/design-system/use-new-components -- See: ARC-1359
 import { Select, Tabs } from '@spacepress-admin/design-system';
 import { useView, DataViews } from '@spacepress-admin/views';
-import { filterSortAndPaginate } from '@spacepress-admin/dataviews';
 import type { View, Action } from '@spacepress-admin/dataviews';
 import {
 	store as coreStore,
@@ -119,17 +113,12 @@ function PostList() {
 		}
 	};
 
-	const isClientSidePostType = postType === 'wp_template';
-
 	const postTypeQuery = useMemo(
 		() => viewToQuery( view, postType ),
 		[ view, postType ]
 	);
 	const { records, totalItems, totalPages, isResolving } =
-		useEntityRecordsWithPermissions( 'postType', postType, {
-			...postTypeQuery,
-			...( isClientSidePostType ? { per_page: -1 } : {} ),
-		} );
+		useEntityRecordsWithPermissions( 'postType', postType, postTypeQuery );
 
 	const { isLoading: isLoadingFields, fields: allFields } = usePostFields( {
 		postType,
@@ -157,28 +146,11 @@ function PostList() {
 			} );
 	}, [ allFields, slug ] );
 
-	// `wp_template` doesn't server-side search, so
-	// use the full record set and let DataViews handle filtering locally.
-	const { data: posts, paginationInfo } = useMemo( () => {
-		if ( isClientSidePostType ) {
-			return filterSortAndPaginate< Post >( records, view, fields );
-		}
-
-		return {
-			data: records ?? [],
-			paginationInfo: {
-				totalItems: totalItems ?? 0,
-				totalPages: totalPages ?? 1,
-			},
-		};
-	}, [
-		fields,
-		isClientSidePostType,
-		records,
-		totalItems,
-		totalPages,
-		view,
-	] );
+	const posts = records ?? [];
+	const paginationInfo = {
+		totalItems: totalItems ?? 0,
+		totalPages: totalPages ?? 1,
+	};
 
 	usePageView( isResolving, {
 		total_pages: paginationInfo.totalPages,
@@ -217,10 +189,8 @@ function PostList() {
 		[ invalidate, searchParams, navigate ]
 	);
 
-	const postTypeActions: Action< Post >[] = usePostActions( {
-		postType,
-		context: 'list',
-		onActionPerformed: ( actionId: string, items: Post[] ) => {
+	const onActionPerformed = useCallback(
+		( actionId: string, items: Post[] ) => {
 			// Clean up URL when delete actions are performed
 			if (
 				actionId === 'move-to-trash' ||
@@ -229,6 +199,12 @@ function PostList() {
 				cleanupDeletedPostIdsFromUrl( items );
 			}
 		},
+		[ cleanupDeletedPostIdsFromUrl ]
+	);
+	const postTypeActions: Action< Post >[] = usePostActions( {
+		postType,
+		context: 'list',
+		onActionPerformed,
 	} );
 
 	const quickEditAction = useQuickEditAction();
@@ -317,6 +293,17 @@ function PostList() {
 
 	const selection = searchParams.postIds ?? [];
 
+	// The post type's import handler takes dropped files or HTML.
+	const importHandler =
+		'import_handler' in postTypeObject
+			? ( postTypeObject.import_handler as string )
+			: undefined;
+	const runImport = ( payload: File[] | string ) =>
+		import( importHandler as string ).then( ( module ) => {
+			module.default( registry, payload );
+		} );
+
+
 	// Auto-select first post in list view if none selected
 	if ( view.type === 'list' && selection.length === 0 && posts?.length > 0 ) {
 		selection.push( posts[ 0 ].id.toString() );
@@ -357,49 +344,33 @@ function PostList() {
 			}
 			className={ `post-list ${ postTypeObject.name.toLowerCase() }-page` }
 			actions={
-				( labels?.add_new_item &&
-					canCreateRecord &&
-					postType !== 'attachment' &&
-					postType !== 'wp_template' && (
-						<Button
-							variant="primary"
-							onClick={ () => {
-								navigate( {
-									to: `/types/${ postType }/new`,
-								} );
-							} }
-							size="compact"
-						>
-							{ labels.add_new_item }
-						</Button>
-					) ) ||
-				( labels?.add_new_item &&
-					canCreateRecord &&
-					postType === 'attachment' && (
-						<AddNewMediaUploadButton
-							buttonText={ labels?.add_new_item }
-							buttonVariant="primary"
-						/>
-					) )
+				labels?.add_new_item &&
+				canCreateRecord &&
+				( postType === 'attachment' ? (
+					<AddNewMediaUploadButton
+						buttonText={ labels.add_new_item }
+						buttonVariant="primary"
+					/>
+				) : (
+					<Button
+						variant="primary"
+						onClick={ () => {
+							navigate( {
+								to: `/types/${ postType }/new`,
+							} );
+						} }
+						size="compact"
+					>
+						{ labels.add_new_item }
+					</Button>
+				) )
 			}
 			hasPadding={ false }
 		>
-			{ canCreateRecord && 'import_handler' in postTypeObject && (
+			{ canCreateRecord && importHandler && (
 				<DropZone
-					onFilesDrop={ ( files ) => {
-						import( postTypeObject.import_handler as string ).then(
-							( module ) => {
-								module.default( registry, files );
-							}
-						);
-					} }
-					onHTMLDrop={ ( html ) => {
-						import( postTypeObject.import_handler as string ).then(
-							( module ) => {
-								module.default( registry, html );
-							}
-						);
-					} }
+					onFilesDrop={ runImport }
+					onHTMLDrop={ runImport }
 					label={ __( 'Drop files to upload', 'spacepress-admin' ) }
 					className="post-list__drop-zone"
 				/>

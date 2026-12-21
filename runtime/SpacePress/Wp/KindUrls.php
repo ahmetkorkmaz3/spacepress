@@ -31,6 +31,10 @@ final class KindUrls {
 	private array $kinds = array();
 	/** @var array<string, array{taxonomy: string, pattern: string, segments: list<string>}> taxonomies with a `url` (ruling 30) */
 	private array $terms           = array();
+	/** @var array<string, string> post type => its kind's name */
+	private array $by_type = array();
+	/** @var array<string, string> taxonomy => its kind's name */
+	private array $by_taxonomy     = array();
 	private static ?self $instance = null;
 
 	/** @var array<string, array<string, int>> taxonomy => a link a term's `term_link` call ended with (with its trailing slash) => that term ({@see remember()}) */
@@ -39,6 +43,9 @@ final class KindUrls {
 	private array $confirmed = array();
 	/** @var ?array<string, array<string, \WP_Term>> Terms seen by URL during the current check, or null outside a check. */
 	private ?array $confirming = null;
+	/** @var array<string, ?string> per-request first term slug cache keyed by "blog_id:cache_key" */
+	private static array $term_slugs      = array();
+	private static bool $term_cache_hooks = false;
 
 	public static function instance(): ?self {
 		return self::$instance;
@@ -58,6 +65,7 @@ final class KindUrls {
 			add_filter( 'request', array( $self, 'request' ) );
 			add_filter( 'term_link', array( $self, 'termLink' ), 10, 3 );
 			add_action( 'pre_get_posts', array( $self, 'termArchive' ) );
+			self::hook_term_cache();
 		}
 		$frontend = $plugin->schema->frontend();
 		if ( false === $frontend ) {
@@ -84,6 +92,7 @@ final class KindUrls {
 				// WordPress's and SpacePress's own first segments, which a kind at the root never takes.
 				'reserved' => array_map( 'strtolower', $spec['reserved'] ?? array() ),
 			);
+			$this->by_type[ $this->kinds[ $name ]['type'] ] ??= (string) $name;
 		}
 		foreach ( $plugin->schema->taxonomies() as $name => $spec ) {
 			if ( is_string( $spec['url'] ?? null ) ) {
@@ -92,8 +101,32 @@ final class KindUrls {
 					'pattern'  => $spec['url'],
 					'segments' => explode( '/', trim( $spec['url'], '/' ) ),
 				);
+				$this->by_taxonomy[ $this->terms[ $name ]['taxonomy'] ] ??= (string) $name;
 			}
 		}
+	}
+
+	/**
+	 * A pattern's rewrite regex: literals as written, each placeholder one segment, `:path` the rest.
+	 *
+	 * @param list<string> $segments
+	 * @return array{string, list<array{string, int}>} the regex, and each placeholder's field with its match index
+	 */
+	private static function pattern_regex( array $segments ): array {
+		$regex    = '';
+		$captures = array();
+		foreach ( $segments as $segment ) {
+			$regex .= ( '' === $regex ? '' : '/' );
+			if ( ! str_starts_with( $segment, ':' ) ) {
+				$regex .= preg_quote( $segment, '#' );
+				continue;
+			}
+			$field      = substr( $segment, 1 );
+			$regex     .= 'path' === $field ? '(.+?)' : '([^/]+)';
+			$captures[] = array( $field, count( $captures ) + 1 );
+		}
+
+		return array( $regex, $captures );
 	}
 
 	/** One rewrite rule per kind: literals as written, each placeholder one segment, `:path` the rest. */
@@ -108,18 +141,9 @@ final class KindUrls {
 			if ( self::root( $kind ) ) {
 				continue; // resolved in request(), after every rule: a rule would match every path
 			}
-			$regex = '';
-			$query = array();
-			$n     = 0;
-			foreach ( $kind['segments'] as $segment ) {
-				$regex .= ( '' === $regex ? '' : '/' );
-				if ( ! str_starts_with( $segment, ':' ) ) {
-					$regex .= preg_quote( $segment, '#' );
-					continue;
-				}
-				++$n;
-				$field           = substr( $segment, 1 );
-				$regex          .= 'path' === $field ? '(.+?)' : '([^/]+)';
+			[$regex, $captures] = self::pattern_regex( $kind['segments'] );
+			$query              = array();
+			foreach ( $captures as [$field, $n] ) {
 				$query[ $field ] = '$matches[' . $n . ']';
 			}
 			$vars = array( 'post_type=' . $kind['type'], 'sp_kind=' . $name );
@@ -142,19 +166,11 @@ final class KindUrls {
 		}
 		// A taxonomy's pattern: one rule, resolved to a term of that taxonomy only (request()).
 		foreach ( $this->terms as $name => $kind ) {
-			$regex = '';
-			$n     = 0;
-			$vars  = array( 'sp_term=' . $name );
-			foreach ( $kind['segments'] as $segment ) {
-				$regex .= ( '' === $regex ? '' : '/' );
-				if ( ! str_starts_with( $segment, ':' ) ) {
-					$regex .= preg_quote( $segment, '#' );
-					continue;
-				}
-				++$n;
-				$field  = substr( $segment, 1 );
-				$regex .= 'path' === $field ? '(.+?)' : '([^/]+)';
-				$vars[] = 'sp_term_' . $field . '=$matches[' . $n . ']';
+			[$regex, $captures] = self::pattern_regex( $kind['segments'] );
+			$n                  = count( $captures );
+			$vars               = array( 'sp_term=' . $name );
+			foreach ( $captures as [$field, $match] ) {
+				$vars[] = 'sp_term_' . $field . '=$matches[' . $match . ']';
 			}
 			// Keep the suffix separate from a query-string `?feed=atom`. With a `:path` pattern
 			// the suffix may be part of a term's path instead (term_request()).
@@ -281,8 +297,7 @@ final class KindUrls {
 			if ( null === $segments || array() === $segments ) {
 				return null;
 			}
-			$first = strtolower( $segments[0] );
-			if ( in_array( $first, $kind['reserved'], true ) || str_starts_with( $first, 'wp-' ) ) {
+			if ( self::reserved_root( $kind, $segments[0] ) ) {
 				return null;
 			}
 			$path = implode( '/', $segments );
@@ -316,7 +331,7 @@ final class KindUrls {
 	 */
 	private static function segments(): ?array {
 		$path = (string) wp_parse_url( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), PHP_URL_PATH );
-		$home = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
+		$home = AppRouter::homePath();
 		if ( '' !== $home ) {
 			if ( $path !== $home && ! str_starts_with( $path, $home . '/' ) ) {
 				return null;
@@ -457,14 +472,21 @@ final class KindUrls {
 		}
 		$children = get_terms(
 			array(
-				'taxonomy'   => $term->taxonomy,
-				'slug'       => $slug,
-				'parent'     => $term->term_id,
-				'hide_empty' => false,
+				'taxonomy'               => $term->taxonomy,
+				'slug'                   => $slug,
+				'parent'                 => $term->term_id,
+				'hide_empty'             => false,
+				'number'                 => 1,
+				'fields'                 => 'ids',
+				'update_term_meta_cache' => false,
 			)
 		);
+		if ( ! is_array( $children ) || array() === $children ) {
+			return null;
+		}
+		$child = get_term( (int) $children[0], $term->taxonomy );
 
-		return is_array( $children ) && ( $children[0] ?? null ) instanceof \WP_Term ? $children[0] : null;
+		return $child instanceof \WP_Term ? $child : null;
 	}
 
 	/**
@@ -492,13 +514,7 @@ final class KindUrls {
 		if ( is_admin() || ! $query->is_main_query() || ! $query->is_tax() ) {
 			return;
 		}
-		$taxonomy = (string) $query->get( 'taxonomy' );
-		$kind     = null;
-		foreach ( $this->terms as $n => $t ) {
-			if ( $t['taxonomy'] === $taxonomy ) {
-				$kind = $n;
-			}
-		}
+		$kind = $this->by_taxonomy[ (string) $query->get( 'taxonomy' ) ] ?? null;
 		if ( null === $kind ) {
 			return;
 		}
@@ -587,7 +603,7 @@ final class KindUrls {
 	 * it, so a link from an earlier call cannot stand in for one we never saw during the check.
 	 */
 	public function remember( mixed $link, mixed $term = null ): mixed {
-		if ( is_string( $link ) && $term instanceof \WP_Term && in_array( $term->taxonomy, array_column( $this->terms, 'taxonomy' ), true ) ) {
+		if ( is_string( $link ) && $term instanceof \WP_Term && isset( $this->by_taxonomy[ $term->taxonomy ] ) ) {
 			$own = trailingslashit( $link );
 			if ( null === $this->confirming ) {
 				$this->links[ $term->taxonomy ][ $own ] = $term->term_id;
@@ -740,7 +756,7 @@ final class KindUrls {
 				if ( isset( $spec['columns']['createdAt']['access']['read'] ) || isset( $spec['columns']['status']['access']['read'] ) ) {
 					return false;
 				}
-				if ( ! self::site_is_utc() || 'published' !== ( $row['status'] ?? null ) ) {
+				if ( ! WpPostStore::is_utc_site() || 'published' !== ( $row['status'] ?? null ) ) {
 					return false;
 				}
 				$raw_date = $row['createdAt'] ?? null;
@@ -761,36 +777,18 @@ final class KindUrls {
 			}
 			$parts[] = rawurlencode( $value );
 		}
-		if ( self::root( $kind ) ) {
-			$first = strtolower( rawurldecode( explode( '/', $parts[0] ?? '', 2 )[0] ) );
-			if ( in_array( $first, $kind['reserved'], true ) || str_starts_with( $first, 'wp-' ) ) {
-				return null;
-			}
+		if ( self::root( $kind ) && self::reserved_root( $kind, rawurldecode( explode( '/', $parts[0] ?? '', 2 )[0] ) ) ) {
+			return null;
 		}
 
 		return '/' . implode( '/', $parts );
 	}
 
-	/** True when the site's WordPress timezone is strictly UTC so `post_date` and `post_date_gmt` share calendar dates. */
-	private static function site_is_utc(): bool {
-		$tz = (string) get_option( 'timezone_string', '' );
-		if ( '' !== $tz ) {
-			return in_array( $tz, array( 'UTC', 'Etc/UTC' ), true );
-		}
-
-		return 0.0 === (float) get_option( 'gmt_offset', 0 );
-	}
-
 	/** `post_type_link`: the item's URL from its kind's pattern. */
 	public function link( string $link, \WP_Post $post ): string {
-		foreach ( $this->kinds as $name => $kind ) {
-			if ( $kind['type'] !== $post->post_type ) {
-				continue;
-			}
-			$url = $this->build( $name, $post );
-			return $url ?? $link;
-		}
-		return $link;
+		$name = $this->by_type[ $post->post_type ] ?? null;
+
+		return null === $name ? $link : ( $this->build( $name, $post ) ?? $link );
 	}
 
 	/** The path a pattern gives an item, or null while a placeholder it needs is empty (a draft's slug). */
@@ -832,34 +830,139 @@ final class KindUrls {
 		}
 		// At the site root, an item whose first segment WordPress or SpacePress owns can't be reached:
 		// it has no URL, so no link, tree or sitemap points at it.
-		if ( self::root( $this->kinds[ $name ] ) ) {
-			$first = strtolower( rawurldecode( explode( '/', $parts[0] ?? '', 2 )[0] ) );
-			if ( in_array( $first, $this->kinds[ $name ]['reserved'], true ) || str_starts_with( $first, 'wp-' ) ) {
-				return null;
-			}
+		if ( self::root( $this->kinds[ $name ] ) && self::reserved_root( $this->kinds[ $name ], rawurldecode( explode( '/', $parts[0] ?? '', 2 )[0] ) ) ) {
+			return null;
 		}
 		return '/' . implode( '/', $parts );
 	}
 
+	/** Invalidate cached first-term slugs whenever term relationships or terms change. */
+	/** The object-cache key of the first `$taxonomy` term slug of object $id, for this `terms` generation. */
+	private static function term_slug_key( string $taxonomy, int $id, string $last_changed ): string {
+		return "sp_first_term_slug:{$taxonomy}:{$id}:{$last_changed}";
+	}
+
+	/** Whether a root kind can't claim $first as its first URL segment: WordPress or the kind reserves it. */
+	private static function reserved_root( array $kind, string $first ): bool {
+		$first = strtolower( $first );
+
+		return in_array( $first, $kind['reserved'], true ) || str_starts_with( $first, 'wp-' );
+	}
+
+	private static function hook_term_cache(): void {
+		if ( self::$term_cache_hooks ) {
+			return;
+		}
+		self::$term_cache_hooks = true;
+		$clear_object           = static function ( int $object_id, mixed $unused = null, mixed $unused2 = null, mixed $taxonomy = null ): void {
+			self::$term_slugs = array();
+			if ( is_string( $taxonomy ) && '' !== $taxonomy ) {
+				$last_changed = wp_cache_get_last_changed( 'terms' );
+				wp_cache_delete( self::term_slug_key( $taxonomy, $object_id, $last_changed ), 'terms' );
+			}
+		};
+		add_action( 'set_object_terms', $clear_object, 10, 4 );
+		add_action(
+			'deleted_term_relationships',
+			static function ( int $object_id, array $tt_ids, string $taxonomy ): void {
+				self::$term_slugs = array();
+				$last_changed     = wp_cache_get_last_changed( 'terms' );
+				wp_cache_delete( self::term_slug_key( $taxonomy, $object_id, $last_changed ), 'terms' );
+			},
+			10,
+			3
+		);
+		$clear_all = static function (): void {
+			self::$term_slugs = array();
+		};
+		add_action( 'edited_term', $clear_all );
+		add_action( 'delete_term', $clear_all );
+	}
+
 	/**
 	 * Loads what path() reads for each of $ids in one pass, before a loop that asks for many: the
-	 * posts, and their meta when the pattern holds a stored field (`:brand`). A hierarchical kind's
-	 * parents are posts of the same list in nearly every tree; one that is not is read on its own,
-	 * as before. A term's slug (`:topics.slug`) is read per item either way: core does not cache it.
+	 * posts, their meta when the pattern holds a stored field (`:brand`), and the ordered first term
+	 * slug per `(post_id, taxonomy)` when the pattern holds a term slug (`:topics.slug`).
 	 *
 	 * @param list<int> $ids
 	 */
 	public function prime( string $name, array $ids ): void {
-		$columns = Plugin::instance()?->schema->collection( $name )['columns'] ?? array();
-		$meta    = false;
+		$ids = array_values( array_unique( array_filter( array_map( 'intval', $ids ) ) ) );
+		if ( array() === $ids ) {
+			return;
+		}
+		$schema     = Plugin::instance()?->schema;
+		$columns    = $schema?->collection( $name )['columns'] ?? array();
+		$meta       = false;
+		$taxonomies = array();
 		foreach ( $this->kinds[ $name ]['segments'] ?? array() as $segment ) {
 			if ( ! str_starts_with( $segment, ':' ) || in_array( $segment, array( ':slug', ':path', ':id', ':year', ':month', ':day' ), true ) ) {
 				continue;
 			}
 			[$column, $through] = array_pad( explode( '.', substr( $segment, 1 ), 2 ), 2, null );
-			$meta               = $meta || ! ( 'slug' === $through && PostMeta::terms( $columns[ $column ] ?? array() ) );
+			$def                = $columns[ $column ] ?? array();
+			if ( 'slug' === $through && PostMeta::terms( $def ) ) {
+				$taxonomy = (string) ( $schema?->collection( $def['references']['collection'] )['wp']['taxonomy'] ?? '' );
+				if ( '' !== $taxonomy ) {
+					$taxonomies[ $taxonomy ] = true;
+				}
+			} else {
+				$meta = true;
+			}
 		}
 		_prime_post_caches( $ids, false, $meta );
+		if ( array() === $taxonomies ) {
+			return;
+		}
+		self::hook_term_cache();
+		global $wpdb;
+		$last_changed = wp_cache_get_last_changed( 'terms' );
+		$blog_id      = (int) get_current_blog_id();
+		foreach ( array_keys( $taxonomies ) as $taxonomy ) {
+			$missing = array();
+			foreach ( $ids as $id ) {
+				$cache_key = self::term_slug_key( $taxonomy, $id, $last_changed );
+				$mem_key   = "{$blog_id}:{$cache_key}";
+				if ( array_key_exists( $mem_key, self::$term_slugs ) ) {
+					continue;
+				}
+				$cached = wp_cache_get( $cache_key, 'terms' );
+				if ( false !== $cached ) {
+					self::$term_slugs[ $mem_key ] = '' === $cached ? null : (string) $cached;
+					continue;
+				}
+				$missing[] = $id;
+			}
+			if ( array() === $missing ) {
+				continue;
+			}
+			$placeholders = implode( ', ', array_fill( 0, count( $missing ), '%d' ) );
+
+			// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- Dynamic IN list of bound integers.
+			$rows = $wpdb->get_results(
+				$wpdb->prepare(
+					"SELECT tr.object_id, t.slug FROM {$wpdb->term_relationships} tr INNER JOIN {$wpdb->term_taxonomy} tt ON tt.term_taxonomy_id = tr.term_taxonomy_id INNER JOIN {$wpdb->terms} t ON t.term_id = tt.term_id WHERE tt.taxonomy = %s AND tr.object_id IN ($placeholders) ORDER BY tr.object_id ASC, tr.term_order ASC, t.term_id ASC",
+					$taxonomy,
+					...$missing
+				)
+			);
+			// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
+
+			$first = array();
+			foreach ( is_array( $rows ) ? $rows : array() as $row ) {
+				$oid = (int) $row->object_id;
+				if ( ! array_key_exists( $oid, $first ) ) {
+					$first[ $oid ] = (string) $row->slug;
+				}
+			}
+			foreach ( $missing as $id ) {
+				$slug                         = $first[ $id ] ?? null;
+				$cache_key                    = self::term_slug_key( $taxonomy, $id, $last_changed );
+				$mem_key                      = "{$blog_id}:{$cache_key}";
+				self::$term_slugs[ $mem_key ] = $slug;
+				wp_cache_set( $cache_key, $slug ?? '', 'terms', 5 * MINUTE_IN_SECONDS );
+			}
+		}
 	}
 
 	private function build( string $name, \WP_Post $post ): ?string {
@@ -867,7 +970,6 @@ final class KindUrls {
 		return null === $path ? null : user_trailingslashit( home_url( $path ) );
 	}
 
-	/** A scalar field's value for a placeholder, or a referenced item's slug (`:author.slug`). */
 	/**
 	 * Whether $viewer may read every field the kind's `url` pattern puts in an address. A pattern
 	 * that shows a field the viewer may not read (`:slug` with a read rule on the slug) gives them no
@@ -902,22 +1004,41 @@ final class KindUrls {
 		return true;
 	}
 
+	/** A scalar field's value for a placeholder, or a referenced item's slug (`:author.slug`). */
 	private static function field( string $kind, \WP_Post $post, string $field ): ?string {
 		[$column, $through] = array_pad( explode( '.', $field, 2 ), 2, null );
 		$def                = Plugin::instance()?->schema->collection( $kind )['columns'][ $column ] ?? array();
 		if ( 'slug' === $through && PostMeta::terms( $def ) ) {
 			// `:topics.slug`: the first of the item's terms in write order; none, no URL yet.
 			$taxonomy = (string) ( Plugin::instance()?->schema->collection( $def['references']['collection'] )['wp']['taxonomy'] ?? '' );
-			$terms    = wp_get_object_terms(
+			if ( '' === $taxonomy ) {
+				return null;
+			}
+			self::hook_term_cache();
+			$last_changed = wp_cache_get_last_changed( 'terms' );
+			$cache_key    = self::term_slug_key( $taxonomy, $post->ID, $last_changed );
+			$mem_key      = (int) get_current_blog_id() . ':' . $cache_key;
+			if ( array_key_exists( $mem_key, self::$term_slugs ) ) {
+				return self::$term_slugs[ $mem_key ];
+			}
+			$cached = wp_cache_get( $cache_key, 'terms' );
+			if ( false !== $cached ) {
+				return self::$term_slugs[ $mem_key ] = '' === $cached ? null : (string) $cached; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the lookup inline.
+			}
+			$terms = wp_get_object_terms(
 				$post->ID,
 				$taxonomy,
 				array(
-					'orderby' => 'term_order',
-					'order'   => 'ASC',
+					'orderby'                => 'term_order',
+					'order'                  => 'ASC',
+					'number'                 => 1,
+					'update_term_meta_cache' => false,
 				)
 			);
+			$slug  = is_array( $terms ) && ( $terms[0] ?? null ) instanceof \WP_Term ? $terms[0]->slug : null;
+			wp_cache_set( $cache_key, $slug ?? '', 'terms', 5 * MINUTE_IN_SECONDS );
 
-			return is_array( $terms ) && ( $terms[0] ?? null ) instanceof \WP_Term ? $terms[0]->slug : null;
+			return self::$term_slugs[ $mem_key ] = $slug; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Cache the lookup inline.
 		}
 		$value = get_post_meta( $post->ID, 'sp_' . $column, true );
 		if ( 'slug' === $through && is_numeric( $value ) ) {
@@ -935,21 +1056,12 @@ final class KindUrls {
 	public function oldSlug(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		$name = get_query_var( 'name' );
 		$type = get_query_var( 'post_type' );
-		$kind = null;
-		foreach ( $this->kinds as $n => $k ) {
-			if ( $k['type'] === $type ) {
-				$kind = $n;
-			}
-		}
+		$kind = is_string( $type ) ? $this->by_type[ $type ] ?? null : null;
 		// An item WordPress found by another rule (core's own `/%postname%/` for WordPress's posts):
 		// its kind is its post type's, and the address below sends it to the kind's URL.
 		$queried = is_singular() ? get_queried_object() : null;
 		if ( null === $kind && $queried instanceof \WP_Post ) {
-			foreach ( $this->kinds as $n => $k ) {
-				if ( $k['type'] === $queried->post_type ) {
-					$kind = $n;
-				}
-			}
+			$kind = $this->by_type[ $queried->post_type ] ?? null;
 		}
 		if ( null === $kind ) {
 			return;
@@ -957,23 +1069,31 @@ final class KindUrls {
 		if ( is_404() && is_string( $name ) && '' !== $name ) {
 			// The published item with this slug now (the URL's other placeholders were stale, like
 			// a wrong year), or the one that had it before a rename (core's `_wp_old_slug`).
-			global $wpdb;
-			$type = $this->kinds[ $kind ]['type'];
-			$id   = (int) $wpdb->get_var(
-				$wpdb->prepare(
-					"SELECT ID FROM {$wpdb->posts} WHERE post_type = %s AND post_status = 'publish' AND post_name = %s LIMIT 1",
-					$type,
-					$name,
-				)
-			);
-			$id   = $id ? $id : (int) $wpdb->get_var(
-				$wpdb->prepare(
-					"SELECT p.ID FROM {$wpdb->posts} p JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_wp_old_slug'
-                 WHERE p.post_type = %s AND p.post_status = 'publish' AND m.meta_value = %s ORDER BY p.ID DESC LIMIT 1",
-					$type,
-					$name,
-				)
-			);
+			$type         = $this->kinds[ $kind ]['type'];
+			$last_changed = wp_cache_get_last_changed( 'posts' );
+			$cache_key    = 'sp_old_slug:' . md5( $type . "\0" . $name ) . ':' . $last_changed;
+			$cached       = wp_cache_get( $cache_key, 'posts' );
+			if ( false !== $cached ) {
+				$id = (int) $cached;
+			} else {
+				global $wpdb;
+				$id = (int) $wpdb->get_var(
+					$wpdb->prepare(
+						"SELECT ID FROM {$wpdb->posts} WHERE post_type = %s AND post_status = 'publish' AND post_name = %s LIMIT 1",
+						$type,
+						$name,
+					)
+				);
+				$id = $id ? $id : (int) $wpdb->get_var(
+					$wpdb->prepare(
+						"SELECT p.ID FROM {$wpdb->posts} p JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_wp_old_slug'
+                     WHERE p.post_type = %s AND p.post_status = 'publish' AND m.meta_value = %s ORDER BY p.ID DESC LIMIT 1",
+						$type,
+						$name,
+					)
+				);
+				wp_cache_set( $cache_key, $id, 'posts', 10 * MINUTE_IN_SECONDS );
+			}
 			$post = $id > 0 ? get_post( $id ) : null;
 		} else {
 			$post = $queried;
@@ -985,11 +1105,7 @@ final class KindUrls {
 		}
 		$want     = $this->path( $kind, $post );
 		$raw_path = strtok( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), '?' );
-		$have     = '/' . trim( is_string( $raw_path ) ? $raw_path : '/', '/' );
-		$home     = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
-		if ( '' !== $home && str_starts_with( $have, $home ) ) {
-			$have = substr( $have, strlen( $home ) ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-		}
+		$have     = MarkdownTwins::relative( '/' . trim( is_string( $raw_path ) ? $raw_path : '/', '/' ) );
 		if ( null !== $want && rawurldecode( $have ) !== rawurldecode( $want ) ) {
 			$this->move( $kind, $post, (string) $this->build( $kind, $post ) );
 		}
@@ -1033,11 +1149,7 @@ final class KindUrls {
 		if ( is_admin() || is_feed() || is_robots() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || is_preview() ) {
 			return;
 		}
-		$uri  = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
-		$home = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
-		if ( '' !== $home && str_starts_with( $uri, $home ) ) {
-			$uri = substr( $uri, strlen( $home ) ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-		}
+		$uri = MarkdownTwins::relative( (string) ( $_SERVER['REQUEST_URI'] ?? '/' ) );
 		nocache_headers();
 		wp_redirect( rtrim( $frontend, '/' ) . '/' . ltrim( $uri, '/' ), 308 );
 		exit;

@@ -104,6 +104,12 @@ final class Connection {
 	private array $schema_cache = array();
 	/** @var array<string, ?string> per-connection latest schema migration cache, invalidated on DDL or sp__migrations writes */
 	private array $migration_cache = array();
+	/** Monotonic counter bumped whenever DDL invalidates cached schema metadata. */
+	private int $schema_gen = 0;
+	/** @var list<\Closure(): void> listeners notified when DDL invalidates schema caches */
+	private array $schema_invalidated = array();
+	/** Re-entrancy guard around `spacepress_slow_query` / `spacepress_slow_query_ms` hooks. */
+	private bool $recording_slow_query = false;
 
 	/** @param (\Closure(): void)|null $checkWriteStorage checks the app's MySQL storage before a transaction writes */
 	public function __construct( private readonly \wpdb $wpdb, private readonly ?\Closure $checkWriteStorage = null ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
@@ -165,13 +171,18 @@ final class Connection {
 				continue;
 			}
 			foreach ( $entries as $stmt ) {
-				try {
-					// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Connection may already be closed on shutdown.
-					@$stmt->close();
-				} catch ( \Throwable ) {
-				}
+				self::close_quietly( $stmt ); // Connection may already be closed on shutdown.
 			}
 			unset( $this->stmt_cache[ $hid ], $this->stmt_handles[ $hid ] );
+		}
+	}
+
+	/** Best-effort close of a prepared statement whose connection may already be gone. */
+	private static function close_quietly( ?\mysqli_stmt $stmt ): void {
+		try {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Connection may already be closed.
+			@$stmt->close();
+		} catch ( \Throwable ) {
 		}
 	}
 
@@ -179,14 +190,33 @@ final class Connection {
 	public function invalidateSchemaCache(): void { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing Connection method naming.
 		$this->schema_cache    = array();
 		$this->migration_cache = array();
+		++$this->schema_gen;
+		foreach ( $this->schema_invalidated as $listener ) {
+			$listener();
+		}
+	}
+
+	/** Monotonic DDL invalidation generation for caches keyed to this connection's schema state. */
+	public function schema_generation(): int {
+		return $this->schema_gen;
+	}
+
+	/** Register a listener invoked whenever DDL invalidates cached schema state. */
+	public function on_schema_invalidate( callable $listener ): void {
+		$this->schema_invalidated[] = $listener( ... );
+	}
+
+	/** Schema cache keys are scoped to the current handle and database. */
+	private function cache_scope(): string {
+		$dbh = $this->wpdb->dbh;
+
+		return ( is_object( $dbh ) ? spl_object_id( $dbh ) : 0 ) . "\0" . (string) ( $this->wpdb->dbname ?? '' );
 	}
 
 	/** Cached `information_schema.TABLES` check for this connection, invalidated automatically on DDL. */
 	public function hasTable( string $table, bool $on_tx_handle = false ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing Connection method naming.
-		$dbh    = $this->wpdb->dbh;
-		$dbname = (string) ( $this->wpdb->dbname ?? '' );
 		$pinned = $on_tx_handle && $this->depth > 0 && $this->is_hyperdb();
-		$key    = ( is_object( $dbh ) ? spl_object_id( $dbh ) : 0 ) . "\0" . $dbname . ':t:' . ( $pinned ? '1:' : '0:' ) . $table;
+		$key    = $this->cache_scope() . ':t:' . ( $pinned ? '1:' : '0:' ) . $table;
 		if ( array_key_exists( $key, $this->schema_cache ) ) {
 			return $this->schema_cache[ $key ];
 		}
@@ -201,9 +231,7 @@ final class Connection {
 
 	/** Cached `information_schema.COLUMNS` check for this connection, invalidated automatically on DDL. */
 	public function hasColumn( string $table, string $column ): bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing Connection method naming.
-		$dbh    = $this->wpdb->dbh;
-		$dbname = (string) ( $this->wpdb->dbname ?? '' );
-		$key    = ( is_object( $dbh ) ? spl_object_id( $dbh ) : 0 ) . "\0" . $dbname . ':c:' . $table . "\0" . $column;
+		$key = $this->cache_scope() . ':c:' . $table . "\0" . $column;
 		if ( array_key_exists( $key, $this->schema_cache ) ) {
 			return $this->schema_cache[ $key ];
 		}
@@ -217,9 +245,7 @@ final class Connection {
 
 	/** Cached latest schema migration ID for `($ledger, $app)`, invalidated on DDL or writes to `sp__migrations`. */
 	public function latestSchemaMigration( string $ledger, string $app ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing Connection method naming.
-		$dbh    = $this->wpdb->dbh;
-		$dbname = (string) ( $this->wpdb->dbname ?? '' );
-		$key    = ( is_object( $dbh ) ? spl_object_id( $dbh ) : 0 ) . "\0" . $dbname . "\0" . $this->wpdb->prefix . ':' . $ledger . "\0" . $app;
+		$key = $this->cache_scope() . "\0" . $this->wpdb->prefix . ':' . $ledger . "\0" . $app;
 		if ( array_key_exists( $key, $this->migration_cache ) ) {
 			return $this->migration_cache[ $key ];
 		}
@@ -247,6 +273,11 @@ final class Connection {
 
 	public function prefix(): string {
 		return $this->wpdb->prefix;
+	}
+
+	/** A {@see locked()} name for $name, scoped to this site's database and table prefix. */
+	public function siteLockName( string $prefix, string $name ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches the class's camelCase API.
+		return $prefix . substr( hash( 'sha256', DB_NAME . ':' . $this->prefix() . ':' . $name ), 0, 40 );
 	}
 
 	/** `utf8mb4_unicode_ci` on MariaDB and MySQL 5.7, `utf8mb4_0900_ai_ci` on MySQL 8+ (§3.5 `ilike`). */
@@ -389,32 +420,32 @@ final class Connection {
 			$this->assertLeases();
 		}
 		$this->before_statement( $sql );
+		$plain             = self::plain_read( $sql );
 		$invalidates_cache = self::invalidates_sql_cache( $sql );
 		if ( $invalidates_cache ) {
 			$this->invalidateSchemaCache();
-		} elseif ( ! self::plain_read( $sql ) && stripos( $sql, 'sp__migrations' ) !== false ) {
+		} elseif ( ! $plain && stripos( $sql, 'sp__migrations' ) !== false ) {
 			$this->migration_cache = array();
 		}
 		if ( null !== self::$observer ) {
 			( self::$observer )( $sql );
 		}
-		$values = array_map( static fn ( $v ) => is_float( $v ) ? \SpacePress\Js::numStr( $v ) : $v, array_values( $params ) );
-		$dbh    = $this->wpdb->dbh;
+		$dbh = $this->wpdb->dbh;
 		if ( $dbh instanceof \PDO ) {
-			return $this->run_sqlite( $dbh, $sql, $values );
+			return $this->run_sqlite( $dbh, $sql, array_map( static fn ( $v ) => is_float( $v ) ? \SpacePress\Js::numStr( $v ) : $v, array_values( $params ) ) );
 		}
-		$values   = array_map( static fn ( $v ) => $v instanceof Bytes ? $v->value : $v, $values );
+		$values   = array_map( static fn ( $v ) => is_float( $v ) ? \SpacePress\Js::numStr( $v ) : ( $v instanceof Bytes ? $v->value : $v ), array_values( $params ) );
 		$hint_sql = null !== $table_hint && '' !== $table_hint
 			? 'UPDATE `' . str_replace( '`', '``', $table_hint ) . '` SET 1 = 1 /* sp:write */'
 			: $sql;
 		if ( $this->depth > 0 && ! $this->deferred && $this->handle instanceof \mysqli ) {
-			if ( $this->pinnedRead && self::plain_read( $sql ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			if ( $this->pinnedRead && $plain ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 				// Only plain reads: a write or locking read keeps the dataset check below.
 				$mysqli = $this->handle;
 			} elseif ( $this->is_hyperdb() ) {
 				$writer = $this->resolve_mysqli( $hint_sql, true );
 				if ( $writer !== $this->handle ) {
-					if ( ! self::plain_read( $sql ) ) {
+					if ( ! $plain ) {
 						throw new DbError( 'cross-dataset write cannot run inside an active transaction on another HyperDB handle', 0 );
 					}
 					$mysqli = $force_primary ? $writer : $this->resolve_mysqli( $sql, false );
@@ -446,6 +477,43 @@ final class Connection {
 		return preg_match( '/^\s*(?:SELECT|INSERT|UPDATE|DELETE|REPLACE)\b/i', $sql ) === 1;
 	}
 
+	/** Default slow-query telemetry threshold in milliseconds (`SPACEPRESS_SLOW_QUERY_MS` / `spacepress_slow_query_ms`). */
+	private const DEFAULT_SLOW_QUERY_MS = 500.0;
+
+	/**
+	 * Record query telemetry for executed statements. On MySQL (`$record_wpdb = true`), updates
+	 * `$wpdb->num_queries` and `SAVEQUERIES` (`$wpdb->queries`) so WPVIP / Query Monitor observe
+	 * prepared statements alongside `$wpdb->query()`. Emits `spacepress_slow_query` whenever a
+	 * statement meets or exceeds the slow-query threshold.
+	 */
+	private function record_query( string $sql, float $start, bool $record_wpdb ): void {
+		$elapsed = microtime( true ) - $start;
+		if ( $record_wpdb ) {
+			++$this->wpdb->num_queries;
+			if ( defined( 'SAVEQUERIES' ) && SAVEQUERIES ) {
+				if ( ! is_array( $this->wpdb->queries ) ) {
+					$this->wpdb->queries = array();
+				}
+				$caller                = function_exists( 'wp_debug_backtrace_summary' ) ? wp_debug_backtrace_summary() : '';
+				$this->wpdb->queries[] = array( $sql, $elapsed, $caller, $start, array() );
+			}
+		}
+		if ( ! $this->recording_slow_query && function_exists( 'do_action' ) ) {
+			$this->recording_slow_query = true;
+			try {
+				$threshold_ms = defined( 'SPACEPRESS_SLOW_QUERY_MS' ) ? (float) SPACEPRESS_SLOW_QUERY_MS : self::DEFAULT_SLOW_QUERY_MS;
+				if ( function_exists( 'has_filter' ) && has_filter( 'spacepress_slow_query_ms' ) ) {
+					$threshold_ms = (float) apply_filters( 'spacepress_slow_query_ms', $threshold_ms, $sql );
+				}
+				if ( $threshold_ms >= 0.0 && $elapsed >= ( $threshold_ms / 1000.0 ) ) {
+					do_action( 'spacepress_slow_query', $sql, $elapsed );
+				}
+			} finally {
+				$this->recording_slow_query = false;
+			}
+		}
+	}
+
 	/**
 	 * Execute a parameterized statement on `$mysqli` using a bounded per-connection LRU cache of
 	 * prepared `\mysqli_stmt` handles, cutting prepare round-trips on repeated SQL.
@@ -473,6 +541,7 @@ final class Connection {
 				$cached                           = true;
 			}
 		}
+		$start = microtime( true );
 		if ( null === $stmt ) {
 			$stmt = $mysqli->prepare( $sql );
 			if ( false === $stmt ) {
@@ -498,11 +567,7 @@ final class Connection {
 			if ( $reprepare ) {
 				// ER_UNKNOWN_STMT_HANDLER / ER_NEED_REPREPARE: discard stale cached handle and re-prepare once.
 				unset( $this->stmt_cache[ $hid ][ $sql ] );
-				try {
-					// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Best-effort cleanup of stale handle.
-					@$stmt->close();
-				} catch ( \Throwable ) {
-				}
+				self::close_quietly( $stmt ); // Best-effort cleanup of stale handle.
 				$cached = false;
 				$stmt   = $mysqli->prepare( $sql );
 				if ( false === $stmt ) {
@@ -530,15 +595,13 @@ final class Connection {
 			}
 		} catch ( \Throwable $e ) {
 			unset( $this->stmt_cache[ $hid ][ $sql ] );
-			try {
-				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Best-effort cleanup on failure.
-				@$stmt->close();
-			} catch ( \Throwable ) {
-			}
+			self::close_quietly( $stmt ); // Best-effort cleanup on failure.
 			if ( $e instanceof DbError ) {
 				throw $e;
 			}
 			throw new DbError( $e->getMessage(), (int) $e->getCode(), $e );
+		} finally {
+			$this->record_query( $sql, $start, true );
 		}
 		// Post-execution cleanup runs outside the execution try/catch so cleanup failures never
 		// turn a committed statement into a DbError.
@@ -551,11 +614,7 @@ final class Connection {
 			}
 			if ( ! $reusable ) {
 				unset( $this->stmt_cache[ $hid ][ $sql ] );
-				try {
-					// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Best-effort cleanup of non-reusable handle.
-					@$stmt->close();
-				} catch ( \Throwable ) {
-				}
+				self::close_quietly( $stmt ); // Best-effort cleanup of non-reusable handle.
 			} elseif ( ! $cached ) {
 				$bucket = $this->stmt_cache[ $hid ] ?? array();
 				if ( count( $bucket ) >= self::STMT_CACHE_MAX ) {
@@ -563,22 +622,14 @@ final class Connection {
 					if ( null !== $evict_sql ) {
 						$evict = $bucket[ $evict_sql ];
 						unset( $bucket[ $evict_sql ] );
-						try {
-							// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Evicting LRU handle.
-							@$evict->close();
-						} catch ( \Throwable ) {
-						}
+						self::close_quietly( $evict ); // Evicting LRU handle.
 					}
 				}
 				$bucket[ $sql ]           = $stmt;
 				$this->stmt_cache[ $hid ] = $bucket;
 			}
 		} else {
-			try {
-				// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged -- Best-effort cleanup after non-cacheable statement.
-				@$stmt->close();
-			} catch ( \Throwable ) {
-			}
+			self::close_quietly( $stmt ); // Best-effort cleanup after non-cacheable statement.
 		}
 
 		return $rows;
@@ -639,6 +690,11 @@ final class Connection {
 		return $out . substr( $sql, $at );
 	}
 
+	/** $ident as a backtick-quoted MySQL identifier (a table or column name). */
+	public static function quoteIdent( string $ident ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches existing Connection method naming.
+		return '`' . str_replace( '`', '``', $ident ) . '`';
+	}
+
 	private function quote_literal( mixed $value ): string {
 		if ( null === $value ) {
 			return 'NULL';
@@ -676,10 +732,13 @@ final class Connection {
 			// key still holds: a constraint added over orphan rows fails as it does on MySQL.
 			return $this->alter_sqlite( $dbh, $dbh->get_sqlite_pdo(), $literal, $sql );
 		}
+		$start = microtime( true );
 		try {
 			$stmt = $dbh->query( $literal, \PDO::FETCH_ASSOC ); // phpcs:ignore WordPress.DB.RestrictedClasses.mysql__PDO -- The SQLite adapter uses PDO driver metadata.
 		} catch ( \PDOException $e ) {
 			throw self::sqlite_error( $e, $sql );
+		} finally {
+			$this->record_query( $sql, $start, false );
 		}
 
 		return $this->collect( $stmt, $sql );
@@ -724,8 +783,10 @@ final class Connection {
 		if ( ! method_exists( $dbh, 'create_parser' ) ) {
 			throw new DbError( "the SQLite driver has no MySQL parser [$sql]", 0 );
 		}
+		static $properties = array();
+
 		$parser   = $dbh->create_parser( $sql );
-		$property = new \ReflectionProperty( $parser, 'tokens' );
+		$property = $properties[ $parser::class ] ??= new \ReflectionProperty( $parser, 'tokens' ); // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- One reflection per parser class.
 		$tokens   = (array) $property->getValue( $parser );
 		// EOF closes the list; a null token mid-stream is input the lexer could not read.
 		$last = end( $tokens );
@@ -1228,6 +1289,12 @@ final class Connection {
 				if ( $this->run_on_primary( 'SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?', array( $table, $column ), $table ) !== array() ) {
 					continue;
 				}
+			} elseif ( preg_match( '/^\s*ALTER\s+TABLE\s+`((?:[^`]|``)+)`\s+ADD\s+(?:UNIQUE\s+)?(?:INDEX|KEY)\s+`((?:[^`]|``)+)`/i', $sql, $m ) === 1 ) {
+				$table = str_replace( '``', '`', $m[1] );
+				$index = str_replace( '``', '`', $m[2] );
+				if ( $this->run_on_primary( 'SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? LIMIT 1', array( $table, $index ), $table ) !== array() ) {
+					continue;
+				}
 			}
 			$this->run( $sql );
 		}
@@ -1510,7 +1577,7 @@ final class Connection {
 		$this->last_insert_id     = null;
 		$this->last_affected_rows = null;
 		try {
-			$started = $dbh instanceof \PDO ? $dbh->query( 'START TRANSACTION' ) : $dbh->query( 'START TRANSACTION' );
+			$started = $dbh->query( 'START TRANSACTION' );
 		} catch ( \Throwable $e ) {
 			throw new DbError( 'START TRANSACTION failed: ' . $e->getMessage(), 0 );
 		} finally {

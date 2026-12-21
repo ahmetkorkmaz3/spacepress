@@ -17,13 +17,13 @@
 
 use crate::diag::{Code, Diag, Span};
 use crate::loader::Fs;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// The routing folder, under the SpacePress root.
 pub const APP_DIR: &str = "app";
 
 const ROOT_IMAGE: &str = "app/opengraph-image.tsx";
-const LEGACY_DYNAMIC_IMAGE: &str = "app/opengraph-image.dynamic.tsx";
 
 /// One URL segment of a route pattern.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,7 +179,6 @@ pub fn discover(fs: &dyn Fs, first: &Path) -> std::result::Result<Table, Vec<Dia
         &mut table,
         &mut diags,
     );
-    // An older site card can coexist with the original dynamic filename.
     let root = first.join(ROOT_IMAGE);
     let per_page = fs.is_file(&root)
         && match fs.read_to_string(&root) {
@@ -189,68 +188,48 @@ pub fn discover(fs: &dyn Fs, first: &Path) -> std::result::Result<Table, Vec<Dia
                 false
             }
         };
-    if per_page && fs.is_file(&first.join(LEGACY_DYNAMIC_IMAGE)) {
-        diags.push(located(
-            fs,
-            &root,
-            format!("{ROOT_IMAGE} and {LEGACY_DYNAMIC_IMAGE} both define a per-page card"),
-            "keep one per-page template in app/opengraph-image.tsx",
-        ));
-    }
-    // A card belongs to its nearest enclosing folder, including pathless route groups.
+    // A card belongs to its nearest enclosing folder, including pathless route groups. Sibling
+    // pages share folders, so each candidate is looked up once.
+    let found = std::cell::RefCell::new(HashMap::<String, bool>::new());
     for page in table.routes.iter().filter(|r| r.kind == RouteKind::Page) {
         if let Some(template) = image_template(&page.file, |file| {
             if file == ROOT_IMAGE {
-                per_page
-            } else {
-                fs.is_file(&first.join(file))
+                return per_page;
             }
+            if let Some(&exists) = found.borrow().get(file) {
+                return exists;
+            }
+            let exists = fs.is_file(&first.join(file));
+            found.borrow_mut().insert(file.to_string(), exists);
+            exists
         }) {
             table.files.push(template);
         }
     }
     table.files.sort();
     table.files.dedup();
-    // A layout, guard or error page that no route sits under never runs: say so instead of
-    // building a file that does nothing.
-    for file in &table.files {
-        let used = is_image_template(file)
-            || table
-                .routes
-                .iter()
-                .chain(table.not_found.iter())
-                .chain(table.login.iter())
-                .any(|r| r.layouts.contains(file) || r.error.as_ref() == Some(file) || &r.file == file);
-        if !used {
-            diags.push(located(
-                fs,
-                &first.join(file),
-                format!("{file} wraps no page"),
-                "add a page.tsx in its folder or below it, or remove the file",
-            ));
-        }
-    }
     // Two files claiming one URL: `(a)/x/page.tsx` and `(b)/x/page.tsx`, or a page and a handler.
     // Param names don't matter for matching, so `/blog/[id]` and `/blog/[slug]` collide too.
-    let mut shapes: Vec<(String, &Route)> = Vec::new();
+    // Each URL shape's first route in table order.
+    let mut shapes: HashMap<String, &Route> = HashMap::new();
     for route in &table.routes {
-        let shape = shape(&route.segments);
-        if let Some((_, other)) = shapes.iter().find(|(s, _)| *s == shape) {
-            diags.push(located(
+        match shapes.entry(shape(&route.segments)) {
+            std::collections::hash_map::Entry::Occupied(other) => diags.push(located(
                 fs,
                 &first.join(&route.file),
-                format!("{} and {} both serve {}", route.file, other.file, route.pattern()),
+                format!("{} and {} both serve {}", route.file, other.get().file, route.pattern()),
                 "give each URL one page.tsx or route.ts; route groups `(name)` don't add a segment",
-            ));
-        } else {
-            shapes.push((shape, route));
+            )),
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(route);
+            }
         }
     }
     // `[[...x]]` at /docs also matches /docs itself, which a sibling page would claim.
     for route in &table.routes {
         if let Some(Segment::OptionalCatchAll(_)) = route.segments.last() {
             let parent = &route.segments[..route.segments.len() - 1];
-            if let Some(other) = table.routes.iter().find(|r| shape(&r.segments) == shape(parent)) {
+            if let Some(other) = shapes.get(&shape(parent)) {
                 diags.push(located(
                     fs,
                     &first.join(&route.file),
@@ -317,7 +296,7 @@ pub(crate) fn uses_image_props(source: &str) -> bool {
 }
 
 pub fn is_image_template(file: &str) -> bool {
-    file.ends_with("/opengraph-image.tsx") || file == LEGACY_DYNAMIC_IMAGE
+    file.ends_with("/opengraph-image.tsx")
 }
 
 pub fn image_template(page: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
@@ -328,57 +307,10 @@ pub fn image_template(page: &str, exists: impl Fn(&str) -> bool) -> Option<Strin
             return Some(file);
         }
         if dir == APP_DIR {
-            return exists(LEGACY_DYNAMIC_IMAGE).then(|| LEGACY_DYNAMIC_IMAGE.to_owned());
+            return None;
         }
         (dir, _) = dir.rsplit_once('/')?;
     }
-}
-
-/// A managed image address must map back to exactly one public page. Keeping a
-/// literal first segment also lets hosts route it ahead of a frontend.
-pub fn valid_image_path(source: &str, path: &str) -> bool {
-    let Some(rest) = path.strip_prefix('/') else {
-        return false;
-    };
-    let first = rest.split('/').next().unwrap_or_default();
-    if first.starts_with(':')
-        || first.starts_with("wp-sitemap")
-        || crate::kind_url::is_app_reserved(first, true)
-        || source.contains('*')
-    {
-        return false;
-    }
-    let params = |pattern: &str| {
-        let mut names: Vec<_> = pattern
-            .split('/')
-            .filter(|p| p.starts_with(':'))
-            .map(str::to_owned)
-            .collect();
-        names.sort();
-        names
-    };
-    rest.split('/').all(|part| {
-        !part.is_empty()
-            && (part.starts_with(':')
-                || part
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')))
-    }) && params(path) == params(source)
-}
-
-/// Whether a fixed-length image pattern overlaps another registered path.
-pub fn image_overlaps(image: &str, other: &str) -> bool {
-    let mut parts = image.split('/');
-    for segment in other.split('/') {
-        if segment.starts_with('*') {
-            return segment.starts_with("**") || parts.next().is_some();
-        }
-        let Some(part) = parts.next() else { return false };
-        if !part.starts_with(':') && !segment.starts_with(':') && segment != part {
-            return false;
-        }
-    }
-    parts.next().is_none()
 }
 
 fn shape(segments: &[Segment]) -> String {
@@ -455,44 +387,42 @@ fn walk(
     } else {
         error
     };
-    if has("not-found.tsx") {
-        let file = rel(&dir.join("not-found.tsx"));
-        if !root {
-            diags.push(located(
-                fs,
-                &dir.join("not-found.tsx"),
-                "not-found.tsx works only at the root of sp/app/",
-                "move it to sp/app/not-found.tsx; call notFound() in a page to show it",
-            ));
-        } else {
-            table.files.push(file.clone());
-            table.not_found = Some(Route {
-                segments: vec![],
-                kind: RouteKind::Page,
-                file,
-                layouts: layouts.clone(),
-                error: error.clone(),
-            });
+    // Pages only the root may hold, each with one URL of its own.
+    for (name, help) in [
+        (
+            "not-found.tsx",
+            "move it to sp/app/not-found.tsx; call notFound() in a page to show it",
+        ),
+        (
+            "login.tsx",
+            "move it to sp/app/login.tsx: it renders wp-login.php's sign-in page, which has one URL",
+        ),
+    ] {
+        if !has(name) {
+            continue;
         }
-    }
-    if has("login.tsx") {
-        let file = rel(&dir.join("login.tsx"));
         if !root {
             diags.push(located(
                 fs,
-                &dir.join("login.tsx"),
-                "login.tsx works only at the root of sp/app/",
-                "move it to sp/app/login.tsx: it renders wp-login.php's sign-in page, which has one URL",
+                &dir.join(name),
+                format!("{name} works only at the root of sp/app/"),
+                help,
             ));
+            continue;
+        }
+        let file = rel(&dir.join(name));
+        table.files.push(file.clone());
+        let route = Some(Route {
+            segments: vec![],
+            kind: RouteKind::Page,
+            file,
+            layouts: layouts.clone(),
+            error: error.clone(),
+        });
+        if name == "login.tsx" {
+            table.login = route;
         } else {
-            table.files.push(file.clone());
-            table.login = Some(Route {
-                segments: vec![],
-                kind: RouteKind::Page,
-                file,
-                layouts: layouts.clone(),
-                error: error.clone(),
-            });
+            table.not_found = route;
         }
     }
     match (has("page.tsx"), has("route.ts")) {
@@ -696,11 +626,11 @@ pub fn allowed_exports(file: &str) -> &'static [&'static str] {
             "default",
             "route",
             "metadata",
-            "template",
             "search",
             "prerender",
             "staticParams",
             "canonical",
+            "editable",
             "access",
             "signature",
             "GET",
@@ -709,8 +639,8 @@ pub fn allowed_exports(file: &str) -> &'static [&'static str] {
             "PATCH",
             "DELETE",
         ],
-        "opengraph-image.tsx" | "opengraph-image.dynamic.tsx" => &["default", "imagePath"],
-        "layout.tsx" => &["default", "metadata", "access", "template"],
+        "opengraph-image.tsx" => &["default", "maxAge"],
+        "layout.tsx" => &["default", "metadata", "access", "pageLayout"],
         "not-found.tsx" | "error.tsx" | "login.tsx" => &["default", "metadata"],
         "route.ts" => &["access", "signature", "GET", "POST", "PUT", "PATCH", "DELETE"],
         _ => &[],
@@ -740,7 +670,6 @@ pub const EXPORTS: &[&str] = &[
     "Pagination",
     "Search",
     "SearchResults",
-    "TemplatePart",
 ];
 /// Type-only exports of `"spacepress/app"`: importable, erased.
 pub const TYPES: &[&str] = &[
@@ -754,7 +683,6 @@ pub const TYPES: &[&str] = &[
     "RouteResponse",
     "Access",
     "Guard",
-    "Template",
     "SearchParams",
     "FormState",
     "StaticParams",
@@ -787,7 +715,7 @@ pub fn export(name: &str) -> Option<&'static str> {
 /// `sp/_generated/routes.d.ts`: every page and handler route, so `<Link href>` and `PageProps<…>`
 /// are checked against the app's own URLs. Each route's `path` is a template literal type: a
 /// `[slug]` folder is any segment, a catch-all any rest of the path.
-pub fn routes_d_ts(table: &Table, kinds: &[(String, String)]) -> Option<String> {
+pub fn routes_d_ts(table: &Table, _kinds: &[(String, String)]) -> Option<String> {
     if table.routes.is_empty() {
         return None;
     }
@@ -821,7 +749,6 @@ pub fn routes_d_ts(table: &Table, kinds: &[(String, String)]) -> Option<String> 
             path.push('/');
         }
         let id = serde_json::to_string(&route.id()).expect("JSON string");
-        let _ = kinds;
         out.push_str(&format!(
             "    {id}: {{ path: `{path}`; params: {{ {} }} }};\n",
             params.join("; ")
@@ -949,27 +876,6 @@ mod tests {
         for bad in ["post-[slug]", "@modal", "(.)photo", "About", "[]", "[a-b]", "x."] {
             assert!(parse_segment(bad).is_err(), "{bad} should be refused");
         }
-    }
-
-    #[test]
-    fn custom_card_paths_identify_one_page_without_shadowing_a_route() {
-        let page = "/posts/:year/:slug";
-        let card = "/cards/:slug/:year/image";
-        assert!(valid_image_path(page, card));
-        for invalid in [
-            "/cards/:slug",
-            "/:slug/:year",
-            "/wp-admin/:slug/:year",
-            "/cards/:slug/:year/:year",
-            "/cards/:slug/:year/image.png",
-            "/cards/*rest",
-        ] {
-            assert!(!valid_image_path(page, invalid), "{invalid}");
-        }
-        assert!(image_overlaps(card, "/cards/hello/:date/image"));
-        assert!(image_overlaps(card, "/cards/*path"));
-        assert!(!image_overlaps(card, "/cards/:slug"));
-        assert!(!image_overlaps(card, "/notes/**rest"));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Collect render dependencies from the emitted function graph, after app exports have names.
 
 use crate::compile::RouteEffects;
-use crate::schema::{Access, AppRoute, CacheClass, RouteDependency, RoutePlan, Schema};
+use crate::schema::{Access, CacheClass, RouteDependency, RoutePlan, Schema};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Returns the pages whose paged `<CollectionLoop>` meets a `search.page` that is not a whole
@@ -44,7 +44,6 @@ pub(super) fn build(
             .filter_map(|f| app.files.get(f));
         let mut pending = Vec::new();
         let mut private = special == Some("login");
-        let mut blank = false;
         let mut pure = route.page.is_some();
         for file in files {
             if let Some(guard) = &file.guard {
@@ -60,9 +59,6 @@ pub(super) fn build(
             if let Some(name) = file.metadata.as_ref().and_then(|meta| meta["fn"].as_str()) {
                 pure = false;
                 pending.push(name);
-            }
-            if let Some(template) = &file.template {
-                blank = template == "blank";
             }
         }
         let page = route.page.as_ref().and_then(|page| app.files.get(page));
@@ -87,11 +83,16 @@ pub(super) fn build(
         if route.page.is_none() || special.is_some() {
             dependencies.insert(RouteDependency::opaque(special.unwrap_or("HTTP handler")));
         }
-        let immutable = pure && blank && search.is_none() && dependencies.is_empty() && literal(route);
+        // Editor saves purge the fixed route directly. A prebuilt page would
+        // bypass its runtime lookup and keep serving the original copy.
+        let literal_markup = pure && search.is_none() && dependencies.is_empty() && route.is_literal();
+        let immutable = literal_markup && !route.editable_tsx;
         let class = if private {
             CacheClass::RequestPrivate
         } else if immutable {
             CacheClass::Immutable
+        } else if literal_markup {
+            CacheClass::AnonymousPublic
         } else if dependencies.is_empty()
             || dependencies
                 .iter()
@@ -102,11 +103,10 @@ pub(super) fn build(
             CacheClass::AnonymousPublic
         };
         // Keep the default shared window for data and unknown routes while runtime WordPress hooks
-        // can still contribute to the response. Literal markup can skip component rendering on a
-        // canonical redirect even when the active theme prevents an early file hit.
+        // can still contribute to the response.
         let window = if private { 0 } else { 300 };
         let dependencies = dependencies.into_iter().collect::<Vec<_>>();
-        let fixed_purge = literal(route)
+        let fixed_purge = route.is_literal()
             && special.is_none()
             && matches!(class, CacheClass::Immutable | CacheClass::AnonymousPublic)
             && dependencies.iter().all(|dep| dep.purge_key().is_some());
@@ -139,10 +139,6 @@ pub(super) fn build(
         });
     }
     clashes
-}
-
-fn literal(route: &AppRoute) -> bool {
-    !route.pattern.split('/').any(|segment| segment.starts_with([':', '*']))
 }
 
 /// FieldAccess evaluates read rules recursively through groups, repeaters and every block layout.

@@ -1,5 +1,6 @@
 import { Link } from "spacepress/app";
 import { CopyButton } from "./CopyButton";
+import { SITE_URL, intro, tagline } from "../data/site";
 
 type FeatureHref = `/docs/${string}` | `/play?${string}` | "/handbook" | "/examples";
 
@@ -65,7 +66,7 @@ const sections: FeatureSection[] = [
       "TSX pages and <form action> mutations render in PHP with zero client JS and cache-safe flash validation.",
       "File-system App Router for TSX, Markdown, nested layouts, HTTP routes, custom login and typed links.",
       "Interactivity API islands (0 KB React, deferred loading) and full React 19 islands with npm packages and build-time SSR.",
-      "Built-in Vite + Tailwind v4 with Fast Refresh, CSS Modules, theme.json token sync and React, Preact and Vue entries.",
+      "Built-in Vite + Tailwind v4 with Fast Refresh, CSS Modules and React, Preact and Vue entries.",
       "Build-time Rust OG images, responsive WebP/JPEG variants, WOFF2 font subsetting, static HTML export and Astro/EmDash integration.",
     ],
     links: [
@@ -139,13 +140,13 @@ const sections: FeatureSection[] = [
 ];
 
 const plainFeatureList = [
-  "SpacePress — Full-stack TypeScript & React toolkit that compiles to WordPress.",
-  "Runs everywhere PHP runs with no server-side JavaScript.",
+  `SpacePress — ${tagline}.`,
+  intro,
   ...sections.map((section) =>
     [
       section.title,
       ...section.bullets.map((item) => "• " + item),
-      ...section.links.map((link) => `${link.label} — https://spacepress.dev${link.href}`),
+      ...section.links.map((link) => `${link.label} — ${SITE_URL}${link.href}`),
     ].join("\n"),
   ),
 ].join("\n\n");

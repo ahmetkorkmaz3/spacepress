@@ -72,56 +72,59 @@ if ( 'c6b6c0b1f8b4b5c4748c' === ( wp_scripts()->registered['wp-block-editor']->v
 }
 
 // The boot module dependencies come from the committed module build.
-$asset_file = is_file( SP_ADMIN_PLUGIN_DIR . 'build/packages/boot/index.asset.php' )
-	? include SP_ADMIN_PLUGIN_DIR . 'build/packages/boot/index.asset.php'
-	: array(
-		'dependencies' => array(),
-		'version'      => SP_ADMIN_VERSION,
-	);
+$asset_file = sp_admin_boot_asset();
 
 // This script serves two purposes:
 // 1. It ensures all the globals that are made available to the modules are loaded.
 // 2. It initializes the boot module as an inline script.
 wp_register_script( 'spacepress-admin-prerequisites', '', $asset_file['dependencies'], $asset_file['version'], true );
 
+// Inline JSON is printed inside <script> tags.
+$sp_admin_json = static fn ( $value ) => wp_json_encode( $value, JSON_HEX_TAG | JSON_UNESCAPED_SLASHES );
+
 // Share the filtered menu and boot context with the server-rendered home.
-$sp_admin_menu    = sp_admin_get_admin_menu_items();
-$sp_admin_context = sp_admin_get_boot_context();
+$sp_admin_routes       = sp_admin_get_admin_routes();
+$sp_admin_init_modules = sp_admin_get_init_modules();
+$sp_admin_widgets      = sp_admin_get_dashboard_widgets();
+$sp_admin_menu         = sp_admin_get_admin_menu_items();
+$sp_admin_context      = sp_admin_get_boot_context( $sp_admin_widgets );
 
 // Pass data to script module via global variables.
 wp_add_inline_script(
 	'spacepress-admin-prerequisites',
 	sprintf(
 		'import( "@spacepress-admin/boot" ).then( mod => mod.init( %s, %s, %s, %s, %s ) );',
-		wp_json_encode( sp_admin_get_admin_routes(), JSON_HEX_TAG | JSON_UNESCAPED_SLASHES ),
-		wp_json_encode( $sp_admin_menu, JSON_HEX_TAG | JSON_UNESCAPED_SLASHES ),
-		wp_json_encode( sp_admin_get_admin_meta_menu_items(), JSON_HEX_TAG | JSON_UNESCAPED_SLASHES ),
-		wp_json_encode( sp_admin_get_init_modules(), JSON_HEX_TAG | JSON_UNESCAPED_SLASHES ),
-		wp_json_encode( $sp_admin_context, JSON_HEX_TAG | JSON_UNESCAPED_SLASHES )
+		$sp_admin_json( $sp_admin_routes ),
+		$sp_admin_json( $sp_admin_menu ),
+		$sp_admin_json( sp_admin_get_admin_meta_menu_items() ),
+		$sp_admin_json( $sp_admin_init_modules ),
+		$sp_admin_json( $sp_admin_context )
 	)
 );
 
 /**
  * Context the page hands the app at boot. Plugins may add keys through the filter.
  *
+ * @param array|null $widgets Registered dashboard widgets, when the caller already has them.
  * @return array
  */
-function sp_admin_get_boot_context() {
+function sp_admin_get_boot_context( $widgets = null ) {
 	$embed   = sp_admin_embed_request();
-	$plugin  = class_exists( '\\SpacePress\\Wp\\Runtime' ) ? \SpacePress\Wp\Runtime::plugin() : null;
+	$plugin  = \SpacePress\Wp\Runtime::plugin();
 	$context = apply_filters(
 		'sp_admin_boot_context',
 		array_merge(
 			sp_admin_get_dashboard_context(),
 			array(
 				'logout_url'               => html_entity_decode( wp_logout_url() ),
-				'dashboard_widget_types'   => sp_admin_get_dashboard_widgets(),
+				'dashboard_widget_types'   => $widgets ?? sp_admin_get_dashboard_widgets(),
 				'dashboard_default_layout' => apply_filters( 'sp_admin_dashboard_widgets', array() ),
-				'declarative_widgets'      => function_exists( 'sp_admin_get_declarative_widgets' ) ? sp_admin_get_declarative_widgets() : array(),
-				'dashboards'               => function_exists( 'sp_admin_get_dashboards' ) ? sp_admin_get_dashboards() : array(),
-				'managed'                  => class_exists( '\\SpacePress\\Wp\\Runtime' ) && \SpacePress\Wp\Runtime::managed(),
-				'sealed'                   => null !== $plugin && $plugin->schema->sealed() !== null,
-				'has_store'                => null !== $plugin && $plugin->schema->commerce() !== null,
+				'declarative_widgets'      => sp_admin_get_declarative_widgets(),
+				'dashboards'               => sp_admin_get_dashboards(),
+				'managed'                  => \SpacePress\Wp\Runtime::managed(),
+				'sealed'                   => sp_admin_sealed(),
+				'has_store'                => null !== $plugin->schema->commerce(),
+				'has_app_data'             => null === $plugin->schema->app() || $plugin->schema->kinds() || $plugin->schema->globals(),
 				'identity_active'          => class_exists( '\\SpacePress\\Identity\\Plugin' ),
 				// Where this admin is mounted and where wp-admin is: a WordPress installed below the
 				// origin root (`/blog/`) routes and frames correctly only if the app learns both here.
@@ -175,7 +178,7 @@ foreach ( $sp_admin_plugin->schema->collections() as $name => $collection ) {
 		$sp_admin_native[ $name ] = array(
 			'postType' => $type->name,
 			'terms'    => $terms,
-			'path'     => '/' . ( $type->rest_namespace ?: 'wp/v2' ) . '/' . ( $type->rest_base ?: $type->name ), // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+			'path'     => rest_get_route_for_post_type_items( $type->name ),
 		);
 	}
 }
@@ -188,16 +191,14 @@ if ( null === $sp_admin_plugin->unavailable() && sp_admin_route_uses_schema( $sp
 	$sp_admin_schema = \SpacePress\Wp\Kinds::describe_admin( $sp_admin_plugin );
 }
 $sp_admin_bootstrap = array(
-	'native'         => $sp_admin_native,
-	'readable'       => $sp_admin_readable,
-	'role'           => $sp_admin_role,
-	'mount'          => sp_admin_url(),
-	// Gutenberg's homepage canvas follows Reading settings. It cannot render an app route.
-	'canPreviewHome' => wp_is_block_theme() && sp_admin_reading_relevant(),
+	'native'       => $sp_admin_native,
+	'readable'     => $sp_admin_readable,
+	'role'         => $sp_admin_role,
+	'mount'        => sp_admin_url(),
 	// The users collection in edit context omits every account the viewer cannot edit.
-	'canEditUsers'   => current_user_can( 'edit_users' ),
+	'canEditUsers' => current_user_can( 'edit_users' ),
 	// SpacePress's API (/wp-json/spacepress/v1): the admin's own reads and writes go through it, as every client's do.
-	'api'            => \SpacePress\Wp\Facade::url(),
+	'api'          => \SpacePress\Wp\Facade::url(),
 );
 // The host supplies navigation. Its embedded dashboard only displays widgets.
 if ( $sp_admin_context['embed'] ) {
@@ -220,10 +221,7 @@ if ( null !== $sp_admin_schema ) {
 }
 wp_add_inline_script(
 	'wp-api-fetch',
-	'window.spAdmin = ' . wp_json_encode(
-		$sp_admin_bootstrap,
-		JSON_HEX_TAG | JSON_UNESCAPED_SLASHES
-	) . ';',
+	'window.spAdmin = ' . $sp_admin_json( $sp_admin_bootstrap ) . ';',
 	'after'
 );
 
@@ -263,29 +261,11 @@ $sp_admin_preload_data = array_reduce(
 	array()
 );
 
-// Gutenberg reads the inspector title from the entity labels. Scope the
-// wording to the admin's preloaded copy, leaving core and REST clients alone.
-if ( in_array( '/design/navigation', array_column( $sp_admin_menu, 'to' ), true ) ) {
-	$sp_admin_part_path    = '/wp/v2/types/wp_template_part?context=edit';
-	$sp_admin_preload_data = rest_preload_api_request( $sp_admin_preload_data, $sp_admin_part_path );
-	$sp_admin_part_labels  = $sp_admin_preload_data[ $sp_admin_part_path ]['body']['labels'] ?? null;
-	if ( $sp_admin_part_labels ) {
-		$sp_admin_preload_data[ $sp_admin_part_path ]['body']['labels'] = array_replace(
-			(array) $sp_admin_part_labels,
-			array(
-				'name'          => __( 'Sections', 'spacepress-admin' ),
-				'singular_name' => __( 'Section', 'spacepress-admin' ),
-				'edit_item'     => __( 'Edit section', 'spacepress-admin' ),
-			)
-		);
-	}
-}
-
 wp_add_inline_script(
 	'wp-api-fetch',
 	sprintf(
 		'wp.apiFetch.use( wp.apiFetch.createPreloadingMiddleware( %s ) );',
-		wp_json_encode( $sp_admin_preload_data, JSON_HEX_TAG | JSON_UNESCAPED_SLASHES )
+		$sp_admin_json( $sp_admin_preload_data )
 	),
 	'after'
 );
@@ -303,7 +283,6 @@ $boot_dependencies = array(
 	),
 );
 
-$sp_admin_routes        = sp_admin_get_admin_routes();
 $sp_admin_matched_route = sp_admin_match_route( $sp_admin_routes, $sp_admin_initial_route['path'] );
 $sp_admin_matched_path  = is_array( $sp_admin_matched_route ) ? ( $sp_admin_matched_route['path'] ?? null ) : null;
 
@@ -325,7 +304,7 @@ foreach ( $sp_admin_routes as $route ) {
 }
 
 // Native widgets are lazy script modules and need entries in the import map.
-foreach ( sp_admin_get_dashboard_widgets() as $widget ) {
+foreach ( $sp_admin_widgets as $widget ) {
 	foreach ( array( 'render_module', 'widget_module' ) as $key ) {
 		if ( ! empty( $widget[ $key ] ) ) {
 			$boot_dependencies[] = array(
@@ -337,7 +316,7 @@ foreach ( sp_admin_get_dashboard_widgets() as $widget ) {
 }
 
 // Add all registered init modules as dependencies.
-foreach ( sp_admin_get_init_modules() as $init_module ) {
+foreach ( $sp_admin_init_modules as $init_module ) {
 	$boot_dependencies[] = array(
 		'import' => 'static',
 		'id'     => $init_module,

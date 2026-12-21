@@ -59,7 +59,7 @@ final class ImageCache {
 	/** @param list<string> $paths root-relative paths, or the whole-host marker */
 	public static function purge( array $paths ): void {
 		$all   = in_array( '/*', $paths, true );
-		$base  = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
+		$base  = \SpacePress\Wp\AppRouter::homePath();
 		$slots = array();
 		foreach ( $paths as $path ) {
 			if ( $all || ! str_starts_with( $path, $base . '/' ) || str_contains( $path, '?' ) ) {
@@ -125,18 +125,19 @@ final class ImageCache {
 		}
 		try {
 			if ( null !== $old && $old !== $image && Images::managed( $old ) && self::slot( $old ) === self::slot( $image ) ) {
-				Cache::record( $old, array() );
+				Cache::record( $old, array(), replacing: static fn () => self::retire( $old ) );
 			}
-			return Cache::record( $image, $reads, $also );
+			return Cache::record( $image, $reads, $also, replacing: static fn () => self::retire( $image ) );
 		} catch ( DbError ) {
 			return false;
 		}
 	}
 
 	/** @param callable(): ?string $generate */
-	public static function remember( string $image, string $revision, callable $generate ): ?string {
+	public static function remember( string $image, string $revision, callable $generate, int $ttl = DAY_IN_SECONDS ): ?string {
+		$ttl   = max( 0, min( $ttl, DAY_IN_SECONDS ) );
 		$store = Plugin::instance()?->app()->store;
-		if ( '' === $revision || ! $store instanceof CompositeStore || false === has_action( 'sp_purge_urls', array( self::class, 'purge' ) ) ) {
+		if ( '' === $revision || $ttl <= 0 || ! $store instanceof CompositeStore || false === has_action( 'sp_purge_urls', array( self::class, 'purge' ) ) ) {
 			return $generate();
 		}
 		$db   = $store->db;
@@ -147,7 +148,7 @@ final class ImageCache {
 			$bytes  = $generate();
 			return self::versions( $db, $slot ) === $before ? $bytes : null;
 		}
-		$key   = hash( 'sha256', json_encode( array( 'takumi-v1', home_url( '/' ), $image, $revision ), JSON_THROW_ON_ERROR ) );
+		$key   = hash( 'sha256', json_encode( array( 'takumi-v1', home_url( '/' ), $image, $revision, $ttl ), JSON_THROW_ON_ERROR ) );
 		$file  = $dir . '/' . substr( $slot, -2 ) . '.card';
 		[$hit] = self::read( $db, $slot, $file, $image, $key );
 		if ( null !== $hit ) {
@@ -155,9 +156,9 @@ final class ImageCache {
 		}
 		try {
 			return $db->locked(
-				'sp:image:' . substr( hash( 'sha256', DB_NAME . ':' . $db->prefix() . ':' . $slot ), 0, 40 ),
+				$db->siteLockName( 'sp:image:', $slot ),
 				10,
-				static function () use ( $image, $db, $slot, $file, $key, $generate ): ?string {
+				static function () use ( $image, $db, $slot, $file, $key, $ttl, $generate ): ?string {
 					[$hit, $before] = self::read( $db, $slot, $file, $image, $key );
 					if ( null !== $hit ) {
 						return $hit;
@@ -172,7 +173,7 @@ final class ImageCache {
 						return null;
 					}
 					if ( $recorded ) {
-						self::publish( $file, self::prefix( $image, $key, $current ) . pack( 'N', time() + DAY_IN_SECONDS ) . $bytes );
+						self::publish( $file, self::prefix( $image, $key, $current ) . pack( 'N', time() + $ttl ) . $bytes );
 					}
 					// Even a failed write must not return a result invalidated mid-render.
 					return self::versions( $db, $slot ) === $current ? $bytes : null;

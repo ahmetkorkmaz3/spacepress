@@ -45,6 +45,8 @@ final class ContentPages {
 	private static ?self $instance = null;
 	/** @var array<int, string> post id => route id, for this build's routes */
 	private ?array $byPost = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
+	/** {@see build()}: the pages are fixed for the instance. */
+	private ?string $build = null;
 
 	/** @param array<string, array{path: string, slug: string, title: string, description: ?string, status: string, digest: string, file?: string, sourceHash?: string, guarded?: bool, fixed?: array}> $pages */
 	private function __construct( private readonly Plugin $plugin, private readonly array $pages ) {
@@ -93,17 +95,14 @@ final class ContentPages {
 		}
 		$state = get_option( $this->option() );
 
-		return is_array( $state ) ? $state + array(
-			'builds' => array(),
-			'pages'  => array(),
-		) : array(
+		return ( is_array( $state ) ? $state : array() ) + array(
 			'builds' => array(),
 			'pages'  => array(),
 		);
 	}
 
 	private function build(): string {
-		return substr( hash( 'sha256', (string) wp_json_encode( $this->pages ) ), 0, 16 );
+		return $this->build ??= substr( hash( 'sha256', (string) wp_json_encode( $this->pages ) ), 0, 16 );
 	}
 
 	/** Stores this build's file versions now, for a managed build's initialize; nothing without content pages. */
@@ -121,10 +120,13 @@ final class ContentPages {
 	 */
 	public static function plan(): array {
 		$self = self::$instance;
-		if ( null === $self || in_array( $self->build(), $self->state( true )['builds'], true ) ) {
+		if ( null === $self ) {
 			return array();
 		}
 		$state = $self->state( true );
+		if ( in_array( $self->build(), $state['builds'], true ) ) {
+			return array();
+		}
 		$steps = array();
 		foreach ( $self->pages as $route => $page ) {
 			$entry = $state['pages'][ $route ] ?? null;
@@ -230,7 +232,7 @@ final class ContentPages {
 				'post_content' => $content,
 				'post_status'  => $page['status'],
 			);
-			$prev_rev = $post instanceof \WP_Post ? self::latest_revision_id( $post->ID ) : 0;
+			$prev_rev = $post instanceof \WP_Post ? RevisionVersions::latestId( $post->ID ) : 0;
 			$meta_in  = array( self::META => $route );
 			if ( '' !== $footnotes ) {
 				$meta_in['footnotes'] = $footnotes;
@@ -252,7 +254,7 @@ final class ContentPages {
 				}
 				// Keep any new post-update revision in sync with the updated footnotes meta without
 				// touching the pre-update revision saved before the change.
-				$latest_rev = self::latest_revision_id( $id );
+				$latest_rev = RevisionVersions::latestId( $id );
 				if ( $latest_rev > 0 && $latest_rev !== $prev_rev ) {
 					if ( '' !== $footnotes ) {
 						update_metadata( 'post', $latest_rev, 'footnotes', wp_slash( $footnotes ) );
@@ -337,20 +339,6 @@ final class ContentPages {
 		}
 
 		return (int) $id;
-	}
-
-	private static function latest_revision_id( int $post_id ): int {
-		$revs   = wp_get_post_revisions(
-			$post_id,
-			array(
-				'posts_per_page' => 1,
-				'orderby'        => 'ID',
-				'order'          => 'DESC',
-			)
-		);
-		$latest = reset( $revs );
-
-		return $latest instanceof \WP_Post ? (int) $latest->ID : 0;
 	}
 
 	/** What an editor can change: any difference from the stored value means the site edited it. */
@@ -441,7 +429,7 @@ final class ContentPages {
 		return array(
 			'postId'     => $post->ID,
 			'title'      => $post->post_title,
-			'modifiedAt' => str_replace( ' ', 'T', $post->post_modified_gmt ) . '.000Z',
+			'modifiedAt' => Facade::iso_gmt( $post->post_modified_gmt ),
 			'revisions'  => RevisionVersions::recent( $post ),
 		);
 	}
@@ -537,35 +525,27 @@ final class ContentPages {
 	/** The compiled component of a `page.md` route: the Page's title and content as WordPress renders them. */
 	public static function html( string $route ): Html {
 		$post = self::$instance?->visible( $route ) ?? Halt::notFound();
-		return self::page_html( $post );
+		$body = '' !== $post->post_password && ! self::editor( $post )
+			? '<p>' . esc_html__( 'This content is password protected.' ) . '</p>'
+			: self::content( $post );
+
+		return self::page_html( $post, $body );
 	}
 
-	/** The same document markup for a native Page using a compiled layout. */
-	public static function page_html( \WP_Post $post ): Html {
-		$title = '<h1 class="wp-block-post-title">' . Html::escape( $post->post_title ) . '</h1>';
-		if ( '' !== $post->post_password && ! self::editor( $post ) ) {
-			return Html::raw( $title . '<div class="entry-content wp-block-post-content"><p>' . esc_html__( 'This content is password protected.' ) . '</p></div>' );
-		}
+	/** Native routes are request-private, so WordPress can honor the visitor's password cookie. */
+	public static function native_html( \WP_Post $post ): Html {
+		return self::page_html( $post, post_password_required( $post ) ? get_the_password_form( $post ) : self::content( $post ) );
+	}
 
-		return Html::raw( $title . '<div class="entry-content wp-block-post-content">' . self::content( $post ) . '</div>' );
+	private static function page_html( \WP_Post $post, string $body ): Html {
+		$title = '<h1 class="wp-block-post-title">' . Html::escape( $post->post_title ) . '</h1>';
+
+		return Html::raw( $title . '<div class="entry-content wp-block-post-content">' . $body . '</div>' );
 	}
 
 	/** `the_content` for the Page, with the post set up as on its own WordPress template. */
 	private static function content( \WP_Post $subject ): string {
-		global $post;
-		$previous = $post ?? null;
-		$post     = $subject;
-		setup_postdata( $subject );
-		try {
-			return (string) apply_filters( 'the_content', $subject->post_content );
-		} finally {
-			$post = $previous;
-			if ( $previous instanceof \WP_Post ) {
-				setup_postdata( $previous );
-			} else {
-				wp_reset_postdata();
-			}
-		}
+		return Markdown::withPost( $subject, static fn (): string => (string) apply_filters( 'the_content', $subject->post_content ) );
 	}
 
 	/**
@@ -622,8 +602,7 @@ final class ContentPages {
 		);
 		// Core found the Page by its slug (`/colophon`): if one of the app's own page routes
 		// serves that path, the path is that route's, whatever Page core resolved it to.
-		$base = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
-		$path = '' !== $base && str_starts_with( $have, $base ) ? ( substr( $have, strlen( $base ) ) ?: '/' ) : $have; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
+		$path = MarkdownTwins::relative( $have );
 		if ( array() === $own && \SpacePress\Commerce\Module::routePath( $this->plugin, $path ) !== $path ) {
 			return;
 		}

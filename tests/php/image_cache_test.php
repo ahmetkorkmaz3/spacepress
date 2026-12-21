@@ -272,4 +272,73 @@ eq( 'the shared result stays warm', $fetch( '' )[1], $winner );
 foreach ( $requests as $ch ) {
 	curl_multi_remove_handle( $multi, $ch );
 }
+
+// Bounded TTL (`maxAge`) caches cards on private disk and expires cleanly when past its timestamp.
+$ttl_renders = 0;
+$ttl_image   = '/__sp/og/docs/getting-started/image';
+/** The TTL card through the cache: a render (counted) gives $bytes. */
+$remember    = static function ( string $bytes, int $ttl ) use ( &$ttl_renders, $ttl_image ): ?string {
+	return \SpacePress\Render\ImageCache::remember(
+		$ttl_image,
+		'rev-ttl-1',
+		static function () use ( &$ttl_renders, $bytes ): ?string {
+			++$ttl_renders;
+			return $bytes;
+		},
+		$ttl
+	);
+};
+$ttl_bytes = $remember( $black, 3600 );
+eq( 'ttl card renders once on cold miss', array( $ttl_renders, $ttl_bytes ), array( 1, $black ) );
+$ttl_hit = $remember( $white, 3600 );
+eq( 'ttl card serves from private disk cache within maxAge', array( $ttl_renders, $ttl_hit ), array( 1, $black ) );
+$offset = strlen( $ttl_image ) + 1 + 64;
+foreach ( glob( $wp->dir . '/private/images/site-*/*.card' ) ?: array() as $card_file ) {
+	$raw = file_get_contents( $card_file );
+	if ( is_string( $raw ) && str_starts_with( $raw, $ttl_image . "\n" ) ) {
+		file_put_contents( $card_file, substr( $raw, 0, $offset ) . pack( 'N', time() - 1 ) . substr( $raw, $offset + 4 ) );
+	}
+}
+$ttl_expired = $remember( $white, 3600 );
+eq( 'expired ttl card re-renders after maxAge', array( $ttl_renders, $ttl_expired ), array( 2, $white ) );
+$ttl_zero = $remember( $black, 0 );
+eq( 'zero ttl bypasses private disk cache', array( $ttl_renders, $ttl_zero ), array( 3, $black ) );
+
+// ImageAssets::fonts_revision() changes when font stamps change and stays empty when no fonts are active.
+eq( 'empty font list yields empty revision suffix', \SpacePress\Wp\ImageAssets::fonts_revision( array() ), '' );
+$rev_a = \SpacePress\Wp\ImageAssets::fonts_revision(
+	array( array( 'path' => '/fonts/brand.woff2', 'family' => 'Brand', 'weight' => 600.0, 'stamp' => '100:1000' ) )
+);
+$rev_b = \SpacePress\Wp\ImageAssets::fonts_revision(
+	array( array( 'path' => '/fonts/brand.woff2', 'family' => 'Brand', 'weight' => 600.0, 'stamp' => '100:2000' ) )
+);
+check( 'font revision has :fonts- prefix', str_starts_with( $rev_a, ':fonts-' ) );
+check( 'font revision changes when stamp changes', $rev_a !== $rev_b );
+
+// A card loads only the fonts of families its markup names, within the per-render byte budget.
+$font_dir = sys_get_temp_dir() . '/sp-card-fonts-' . bin2hex( random_bytes( 4 ) );
+mkdir( $font_dir );
+$candidates = array();
+foreach ( array( 'Brand', 'Brand', 'Other', 'Code' ) as $i => $family ) {
+	file_put_contents( "$font_dir/$i.woff2", str_repeat( 'x', 64 ) );
+	$candidates[] = array(
+		'path'   => "$font_dir/$i.woff2",
+		'family' => $family,
+		'stamp'  => (string) $i,
+	);
+}
+$card_fonts = static function ( string $html ) use ( $candidates ): array {
+	$spec = \SpacePress\Wp\ImageAssets::spec( \SpacePress\Wp\Runtime::plugin(), $html, $candidates );
+	return array_map( static fn ( array $f ): string => basename( $f['path'] ), $spec['fonts'] ?? array() );
+};
+eq( 'a card naming one family loads only its faces', $card_fonts( '<div style="width:100%;font-family:\'Brand\', Inter"><span>Hi</span></div>' ), array( '0.woff2', '1.woff2' ) );
+eq( 'nested font-family declarations count', $card_fonts( '<div style="color:red; font-family: Brand"><span style="font-family:&quot;Code&quot;,monospace">x</span></div>' ), array( '0.woff2', '1.woff2', '3.woff2' ) );
+eq( 'the font shorthand names a family too', $card_fonts( '<div style="font: 700 64px Code, monospace">Hi</div>' ), array( '3.woff2' ) );
+eq( 'a family whose name contains another loads only itself', $card_fonts( '<div style="font-family:\'Brand Display\', Other">Hi</div>' ), array( '2.woff2' ) );
+eq( 'a digit in a family name is not a font size', $card_fonts( '<div style="font-family:\'Brand 2 Code\'">Hi</div>' ), array() );
+eq( 'a comma inside a quoted name is part of the name', $card_fonts( '<div style="font-family:&quot;Brand, Display&quot;, Code">Hi</div>' ), array( '3.woff2' ) );
+eq( 'a card naming no bundled family loads none', $card_fonts( '<div style="font-family:Inter">Hi</div>' ), array() );
+array_map( 'unlink', glob( "$font_dir/*" ) );
+rmdir( $font_dir );
+
 finish( 'image_cache' );

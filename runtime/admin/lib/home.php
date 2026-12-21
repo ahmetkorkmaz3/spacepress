@@ -19,9 +19,8 @@ function sp_admin_home_labels(): array {
 }
 
 /** Return a create shortcut only for a visible collection the viewer can write to. */
-function sp_admin_collection_action( string $name, string $path, string $label ): ?array {
+function sp_admin_collection_action( string $name, string $path, string $label, ?\SpacePress\Viewer $viewer ): ?array {
 	$collection = \SpacePress\Wp\Runtime::plugin()->schema->collections()[ $name ] ?? null;
-	$viewer     = \SpacePress\Wp\CoreAccess::viewer();
 	if ( ! $collection || ! $viewer || ! empty( $collection['commerce'] ) || ! empty( $collection['auth'] ) || ! empty( $collection['ui']['hidden'] ) ) {
 		return null;
 	}
@@ -51,6 +50,15 @@ function sp_admin_collection_action( string $name, string $path, string $label )
 	);
 }
 
+/** Build the same shortcut for the first page and for existing content. */
+function sp_admin_native_action( WP_Post_Type $type ): array {
+	return array(
+		'path'  => '/types/' . $type->name . '/new',
+		/* translators: %s: Singular content type label. */
+		'label' => sprintf( __( 'New %s', 'spacepress-admin' ), $type->labels->singular_name ),
+	);
+}
+
 /**
  * Use the final menu so plugins can remove links and SpacePress-owned post
  * types, hidden collections and disabled frontend features stay out of Home.
@@ -61,6 +69,7 @@ function sp_admin_collection_action( string $name, string $path, string $label )
 function sp_admin_home_data( array $menu ) {
 	$items   = array();
 	$actions = array();
+	$viewer  = false;
 	foreach ( $menu as $entry ) {
 		$path = $entry['to'] ?? '';
 		if ( ! is_string( $path ) || empty( $entry['label'] ) ) {
@@ -73,23 +82,20 @@ function sp_admin_home_data( array $menu ) {
 			}
 			$section = 'content';
 			if ( current_user_can( $type->cap->create_posts ) ) {
-				$target             = '/types/' . $type->name . '/new';
-				$actions[ $target ] = array(
-					'path'  => $target,
-					/* translators: %s: Singular content type label. */
-					'label' => sprintf( __( 'New %s', 'spacepress-admin' ), $type->labels->singular_name ),
-				);
+				$action                     = sp_admin_native_action( $type );
+				$actions[ $action['path'] ] = $action;
 			}
 		} elseif ( str_starts_with( $path, '/collections/' ) ) {
 			$section = 'collections';
-			$action  = sp_admin_collection_action( rawurldecode( substr( $path, strlen( '/collections/' ) ) ), $path, $entry['label'] );
+			if ( false === $viewer ) {
+				$viewer = \SpacePress\Wp\CoreAccess::viewer();
+			}
+			$action = sp_admin_collection_action( rawurldecode( substr( $path, strlen( '/collections/' ) ) ), $path, $entry['label'], $viewer );
 			if ( $action ) {
 				$actions[ $action['path'] ] = $action;
 			}
 		} elseif ( '/media' === $path && current_user_can( 'upload_files' ) ) {
 			$section = 'content';
-		} elseif ( in_array( $path, array( '/design/styles', '/design/navigation' ), true ) ) {
-			$section = 'design';
 		} elseif ( str_starts_with( $path, '/globals/' ) || in_array( $path, array( '/settings/general', '/settings/reading', '/users' ), true ) ) {
 			$section = 'manage';
 		} else {
@@ -100,6 +106,29 @@ function sp_admin_home_data( array $menu ) {
 			'label'   => (string) $entry['label'],
 			'section' => $section,
 		);
+	}
+	// Public route identities stay out of Pages. Open the same editor as the site toolbar.
+	$router = \SpacePress\Wp\AppRouter::instance();
+	if ( $router && null === \SpacePress\Wp\AgentScope::current() && current_user_can( 'edit_pages' ) ) {
+		foreach ( \SpacePress\Wp\Runtime::plugin()->schema->app()['editableTsx'] ?? array() as $page ) {
+			$path = $page['path'];
+			if ( null === $router->editable_tsx_route( $path ) ) {
+				continue;
+			}
+			$items[] = array(
+				'path'    => '/edit-page' . $path,
+				/* translators: %s: Path of a public page. */
+				'label'   => '/' === $path ? __( 'Edit homepage', 'spacepress-admin' ) : sprintf( __( 'Edit %s', 'spacepress-admin' ), $path ),
+				'section' => 'content',
+			);
+		}
+	}
+	// Hiding an empty Pages list must leave editors a way to create the first page.
+	if ( ! isset( $actions['/types/page/new'] ) && ! sp_admin_pages_relevant() && null === \SpacePress\Wp\Runtime::plugin()->schema->frontend() ) {
+		$page = sp_admin_native_post_types()['page'] ?? null;
+		if ( $page && current_user_can( $page->cap->create_posts ) ) {
+			$actions[] = sp_admin_native_action( $page );
+		}
 	}
 	$has_posts = isset( $items['/types/post'] ) || isset( $items['/types/post/list'] );
 	return array(
@@ -115,6 +144,17 @@ function sp_admin_home_data( array $menu ) {
  * @return array
  */
 function sp_admin_recent_posts() {
+	$user_id         = get_current_user_id();
+	$can_edit_others = current_user_can( 'edit_others_posts' );
+	$last_changed    = wp_cache_get_last_changed( 'posts' );
+	$user            = wp_get_current_user();
+	$caps_hash       = md5( (string) wp_json_encode( $user instanceof WP_User ? $user->allcaps : array() ) );
+	$cache_key       = "recent_posts:{$last_changed}:{$user_id}:" . ( $can_edit_others ? '1' : '0' ) . ":{$caps_hash}";
+	$cached          = wp_cache_get( $cache_key, 'sp_admin_home', false, $found );
+	if ( $found && is_array( $cached ) ) {
+		return $cached;
+	}
+
 	$args = array(
 		'post_type'              => 'post',
 		'post_status'            => array( 'publish', 'draft', 'pending', 'private', 'future' ),
@@ -127,8 +167,8 @@ function sp_admin_recent_posts() {
 		'update_post_meta_cache' => false,
 		'update_post_term_cache' => false,
 	);
-	if ( ! current_user_can( 'edit_others_posts' ) ) {
-		$args['author'] = get_current_user_id();
+	if ( ! $can_edit_others ) {
+		$args['author'] = $user_id;
 	}
 	$items = array();
 	foreach ( get_posts( $args ) as $post ) {
@@ -140,6 +180,7 @@ function sp_admin_recent_posts() {
 			);
 		}
 	}
+	wp_cache_set( $cache_key, $items, 'sp_admin_home', 300 );
 	return $items;
 }
 

@@ -24,6 +24,8 @@ export default function Events() {
 }
 ```
 
+An editor can [change this copy in Gutenberg](/docs/operations/admin#edit-a-react-page) and pull it back into `page.tsx` with `spacepress sync`. Add `export const editable = false` to keep this page entirely in code.
+
 Open `/events` and select the question to reveal the answer. The browser
 handles the disclosure. For client state, live data, or event handlers,
 add an interactive island.
@@ -47,10 +49,27 @@ Use `export const access = "authenticated"` to require sign-in.
 Import [per-route types](/docs/getting-started/project-structure#per-route-types-types)
 such as `PageProps` and `LayoutProps` from `"./$types"`.
 
-With `template = "theme"`, WordPress renders the TSX page in the block theme's
-**Page content** block (`<!-- wp:sp/page /-->`). Use the Site Editor to change
-the header, footer, or other blocks around it. Use `template = "blank"` when
-your layout supplies those elements.
+### Share a layout with Gutenberg
+
+Each `layout.tsx` wraps the files beneath it. The root `sp/app/layout.tsx` also
+wraps [pages created in WordPress](/docs/operations/admin#create-a-page-in-wordpress)
+and the default 404. A layout can be the only file in `sp/app/` if editors
+create all the pages in WordPress. Set a WordPress front page or add a
+`page.tsx` or `page.md` at the root to serve `/`.
+
+If the header and footer live in `sp/app/(site)/layout.tsx`, add
+`export const pageLayout = true` there. Gutenberg and visitors see the same
+root and group layouts. Only one layout can declare this default.
+
+Use CSS, Tailwind or `defineConfig({ style })` for site styles. When upgrading,
+`export const template = "blank"` still works and can be removed. For named
+templates, move the header and footer into `layout.tsx`, replace `<TemplatePart>`
+with React components and remove the template export.
+
+Move styles from `sp/theme.json` into code before publishing. The compiler
+leaves that file intact and no longer applies its styles. `spacepress styles pull`
+is retired. WordPress keeps its saved theme settings. Apps with React layouts
+use an internal WordPress theme for compatibility.
 
 ### Head tags with `metadata`
 
@@ -109,6 +128,14 @@ export const metadata = {
   details print only with the image.
 - `links` take `rel` and `href`, and optionally `type`, `hreflang`, `title`,
   `sizes`, `as` and `crossorigin` (`""` prints a bare `crossorigin`).
+- To choose a font to load early, set `preload: true` on a
+  [bundled font](#style), or add a font preload to `links` as shown above.
+  Without either, SpacePress preloads a font only when the page and its blocks
+  reference a single font file. Otherwise the browser selects the faces and
+  character ranges it needs.
+- To advertise your own RSS feed, add `{ rel: "alternate", href: "/news.xml", type: "application/rss+xml" }`
+  to `links`. This replaces the default posts feed link. The [feed URLs](#feeds)
+  and comments feed still work.
 - `jsonLd` is one JSON-LD document or a list of them. Each prints in its own
   `<script type="application/ld+json">`, with `<`, `>` and `&` escaped inside
   the JSON.
@@ -132,6 +159,39 @@ happen before the first paint.
 All of them print through WordPress's script and head APIs, so plugins that
 add nonces or manage scripts see them.
 
+## Run a browser module on a page
+
+Import a `.client.ts` or `.client.tsx` file for its side effects. Write the relative
+path with its extension. Put the import in a layout to share it across the pages
+that layout wraps.
+
+```tsx
+// sp/app/help/page.tsx
+import "./copy.client.ts";
+
+export default function Help() {
+  return <button data-copy="support@example.org">Copy email</button>;
+}
+```
+
+```ts
+// sp/app/help/copy.client.ts
+document.addEventListener("click", (event) => {
+  if (!(event.target instanceof Element)) return;
+  const text = event.target.closest<HTMLElement>("[data-copy]")?.dataset.copy;
+  if (text) void navigator.clipboard.writeText(text);
+});
+```
+
+SpacePress bundles the module, its dependencies and any CSS it imports. The
+page loads the generated script and styles without a `browser` setting or
+`metadata.scripts` entry. Install any npm packages the browser module imports.
+
+A module runs once per document. The listener above works after client navigation
+because it handles clicks on the document. For behavior that should start and stop
+with a component, render a `"use client"` component instead. Keep scripts that have
+to run before the first paint in the page's inline metadata.
+
 ## Built-in server components (`spacepress/app`)
 
 | Component | Purpose |
@@ -144,7 +204,6 @@ add nonces or manage scripts see them.
 | `<Comments>` | Show a WordPress comment thread. |
 | `<Pagination>`, `<Search>`, `<SearchResults>` | Browse lists and search results. |
 | `<LoginForm>` | Render a WordPress sign-in form. |
-| `<TemplatePart>` | Include part of the current theme. |
 | `<Live id="...">` | Mark a region for live updates. |
 
 ### Navigate with Link
@@ -780,7 +839,7 @@ the plugin and does not supply a public title.
 |---|---|
 | `title`, `description` | A page's `metadata` overrides these defaults. A layout's `title.template` only wraps page titles. They override WordPress's Site Title and Tagline while the build is active. Omit a field to keep its WordPress setting. |
 | `logo` | The site's mark for the WordPress logo, sign-in screen and host. |
-| `favicon` | Without it, the first of `favicon.ico`, `favicon.svg`, `favicon.png`, `public/favicon.*`, `sp/app/favicon.ico`, `sp/app/icon.svg`, `sp/app/icon.png`. WordPress uses its saved Site Icon if the build supplies none. |
+| `favicon` | Without it, the first of `favicon.ico`, `favicon.svg`, `favicon.png`, `public/favicon.*`, `sp/app/favicon.ico`, `sp/app/icon.svg`, `sp/app/icon.png`. WordPress uses its saved Site Icon if the build supplies none. A page whose `metadata.links` declare an `icon` or `apple-touch-icon` prints only its own; WordPress's sign-in screen, wp-admin and pages without icon links still show the site icon. An `.ico` or `.svg` favicon is printed as the 32×32 browser icon only, never as a touch icon or tile image, which need a PNG. |
 | `ogImage` | A file, an HTTPS URL or a route such as `/share/card` that returns an image on request. Without it, SpacePress looks for `opengraph-image.tsx`, then `opengraph-image.png`, `public/opengraph-image.png` or `public/og.png`. Without any of those, a site with a `title` gets a 1200×630 card the build draws in its style. |
 
 WordPress serves an image in `public/` at its root-relative URL (`/favicon.svg`), except a path WordPress answers itself,
@@ -835,16 +894,13 @@ export default function Card({ meta, style }: ImageProps) {
 At the app root, import `ImageProps` from `spacepress/app` or `./$types` and
 use it as the parameter type to opt into per-page rendering. You can rename
 the import and destructure the parameter. Without that type, the root file
-keeps its original role as a build-time site card. The original
-`sp/app/opengraph-image.dynamic.tsx` filename still works for per-page cards.
+keeps its original role as a build-time site card.
 
-To customize the image and its address for a route, add a closer template.
+To customize the image for a route or subtree, add a closer template.
 
 ```tsx
 // sp/app/notes/[slug]/opengraph-image.tsx
 import type { ImageProps } from "spacepress/app";
-
-export const imagePath = "/cards/:slug/image";
 
 export default function Card({ meta, params }: ImageProps<"notes/[slug]">) {
   return <div style={{ fontSize: 76 }}>{params.slug} · {meta.title}</div>;
@@ -852,12 +908,8 @@ export default function Card({ meta, params }: ImageProps<"notes/[slug]">) {
 ```
 
 For `/notes/first/`, both the Open Graph and Twitter tags now point to
-`/cards/first/image`. An explicit page or layout image still wins. Omit
-`imagePath` to use `/__sp/og/notes/first/image`. Custom paths belong to the
-page in the template's folder. Give them a literal prefix and use each
-`:parameter` once as a whole segment. Keep them separate from page and handler
-routes. Catch-all pages and slugs that would end the card URL with a file
-extension use the built-in address. This avoids host rules that make image
+`/__sp/og/notes/first/image`. An explicit page or layout image still wins.
+Keeping managed cards under `/__sp/og/` avoids host rules that make image
 files publicly cacheable for long periods.
 
 The component receives the canonical `path`, route `params`, public `meta`,
@@ -866,9 +918,10 @@ styles and import local PNG, SVG, JPEG or WebP assets for `img`. The renderer
 makes no network requests. It returns a 1200×630 PNG.
 
 SpacePress checks access before returning an image, including a cached one.
-It tracks the page and card reads separately. Changes to tracked data or the
-compiled template invalidate the card. Calls with untracked inputs such as
-`fetch` disable reuse. The image address stays stable. Clients can check the
+It tracks the page and card reads separately. Changes to tracked data, fonts,
+or the compiled template invalidate the card. Calls with untracked inputs such
+as `fetch` disable reuse unless the template exports `export const maxAge = 3600`
+(seconds, up to a day). The image address stays stable. Clients can check the
 `ETag` on a later request. Other sites may retain images they have downloaded.
 
 On a cache miss, SpacePress calls the native Takumi renderer. A cache hit
@@ -890,24 +943,69 @@ to either path.
 | `appearance` | `"light"` (the default), `"dark"`, or `"system"`, which follows the visitor's setting. A `.dark` or `.light` class forces one. |
 | `colors.light`, `colors.dark` | Any of the 19 roles: `background`, `foreground`, `card`, `cardForeground`, `popover`, `popoverForeground`, `primary`, `primaryForeground`, `secondary`, `secondaryForeground`, `muted`, `mutedForeground`, `accent`, `accentForeground`, `destructive`, `destructiveForeground`, `border`, `input`, `ring`. Unset roles come from SpacePress's neutral base. A `#hex` background set without its foreground gets white or near-black text, whichever reaches WCAG AA (4.5:1). |
 | `radius` | `none`, `sm`, `md`, `lg`, `xl`, `full`, or any length. |
-| `fonts` | `sans`, `heading` (defaults to `sans`), `mono`. |
+| `fonts` | `sans`, `heading` (defaults to `sans`), `mono`, and optional `bundle` (local `.woff2`/`.ttf`/`.otf` files or WordPress.com font CDN family names bundled at build time for pages, WordPress, and Takumi cards). See [bundled fonts](#bundled-fonts). |
 | `layout` | `contentWidth` and `wideWidth`. |
 | `tokens` | More CSS variables, the same in both modes. |
 
 `spacepress build` uses these settings in WordPress and in the stylesheets
 it generates.
 
-- **WordPress Global Styles.** A generated theme.json in the app plugin holds the palette, the font
-  families, the radius sizes and the layout widths. It is merged into the theme layer, so the public
-  site and the block editor canvas render with the same values, and the site owner can still change
-  them in the Styles screen. `sp/theme.json`, when you have one, is merged over it by preset slug:
-  your colors are added to the generated ones, and a color with the same slug replaces it.
+#### Bundled fonts
+
+```ts
+style: {
+  fonts: {
+    sans: "Inter, ui-sans-serif, system-ui, sans-serif",
+    mono: "'JetBrains Mono', ui-monospace, monospace",
+    bundle: [
+      { family: "Inter", src: "./fonts/inter-var.woff2", weight: "100 900", preload: true },
+      "JetBrains Mono",
+    ],
+  },
+},
+```
+
+An entry is a family name from WordPress.com's font CDN (`"JetBrains Mono"`),
+`{ family, weights?, style? }` for more weights from the CDN, or
+`{ family, src, weight?, style?, unicodeRange? }` for a file in the project. For a
+family split into subset files, give each file its `unicodeRange`, such as
+`"U+0000-00FF, U+0131"` for Latin and `"U+0100-02AF, U+1E00-1EFF"` for
+Latin Extended. A page then downloads a file only when its text needs it. The build
+downloads CDN fonts once and serves every face from the app plugin with
+`font-display: swap`. Pages never request another host. The bundle may hold up
+to 24 MiB, with at most 4 MiB a file. A page downloads only the faces its text
+uses.
+
+- **No layout shift on swap.** For each bundled family that `sans`, `heading` or
+  `mono` names, the build measures its
+  regular face and adds a `'<Family> Fallback'` face: Arial, Times New Roman or
+  Courier New (or their metric-compatible Liberation and Croscore fonts),
+  resized with `size-adjust`, `ascent-override`, `descent-override` and
+  `line-gap-override`. The generic family at the end of the stack picks which
+  one (`serif`, `monospace`, else sans). The build places it right after the
+  family in `sans`, `heading` and `mono`, so `--font-sans` reads
+  `Inter, 'Inter Fallback', ui-sans-serif, …`. This is the same calculation
+  as capsize, Next.js `next/font`, Nuxt Fonts and Astro. If a file can't be
+  read, the build prints a hint and the family loads without a fallback.
+- **`preload: true`** prints `<link rel="preload" as="font" crossorigin>` for
+  that face on every app page. For a CDN family split into character subsets,
+  only the Basic Latin subset is preloaded. A local entry is preloaded as you
+  set it. Preload only the one or two faces
+  that the first screen needs. With any `preload: true`, SpacePress stops
+  guessing a font to preload. A page's font preloads in `links` still print.
+- **Open Graph cards** load only the bundled faces, and fonts installed in the
+  WordPress Font Library, of families a card names in `font-family` or `font`.
+  Glyphs those fonts lack come from the renderer's built-in Inter, so name a
+  symbol or script font in the card's stack if the card needs it. For a family
+  split into character subsets, cards load the Basic Latin subset. The default
+  card uses `sans` and `heading`.
+
 - **CSS variables and Tailwind v4.** The site and the editor canvas get `--background`, `--primary`,
   `--radius`, `--font-sans`, `--font-heading`, `--font-mono` and the rest, with the dark variant.
   `sp/_generated/theme.css` maps them to Tailwind utilities (`bg-primary`, `text-muted-foreground`,
   `rounded-lg`, `font-heading`).
 - **Host tokens.** `sp/_generated/theme-tokens.css` (also shipped as the app plugin's
-  `sp/app/theme-tokens.css`) holds the same names with fixed values and no WordPress variables.
+  `sp/app/theme-tokens.css`) holds the same names with fixed values.
 
 The `style` entry of `spacepress-manifest.json` lists the colors, fonts, radius and the sheet's path,
 with `loginFonts` for the sign-in screen: a `https://fonts-api.wp.com/css2` stylesheet for each font
@@ -965,7 +1063,7 @@ Run `spacepress check --json` and inspect `routePlan` for each route's cache cla
 
 | Cache class | Meaning |
 |---|---|
-| `immutable` | A fixed route with literal markup and a blank template. |
+| `immutable` | A fixed route with literal markup and no editable fields or runtime reads. |
 | `anonymous-public` | A route with known data dependencies. |
 | `request-private` | A route that uses viewer state or has an `access` rule. |
 | `unknown` | The compiler could not establish the route's dependencies. |
@@ -974,7 +1072,7 @@ WordPress can make a response private at runtime. Examples include signed-in req
 
 For a fixed route with no query string, the compiler's purge map can cover the reads that the render made. Other shareable pages record their reads by URL, including query variants. Committed writes purge affected URLs and their Markdown twins.
 
-SpacePress automatically prebuilds eligible literal pages on apps without a WooCommerce store, locale routing, or compiled WordPress hooks. Set `export const prerender = false` to opt out. Set `export const prerender = true` to prebuild an eligible page explicitly.
+SpacePress renders editable TSX pages on request so saved changes can reach visitors immediately. It automatically prebuilds eligible code-only pages on apps without a WooCommerce store, locale routing, or compiled WordPress hooks. Set `export const prerender = false` to opt out. Set `export const prerender = true` to prebuild an eligible page explicitly.
 
 On WordPress, Action Scheduler runs `sp_prebuild` in the background. When
 a write invalidates a prebuilt page, WordPress renders it on request until

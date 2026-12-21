@@ -1,17 +1,5 @@
 import { test, expect, type FrameLocator, type Page } from '@playwright/test';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { adminAt, adminRoute, submitSignIn } from './sign-in';
-const harness = JSON.parse(
-	readFileSync(
-		process.env.SP_WP_HARNESS ??
-			fileURLToPath(
-				new URL('../../../../tests/wp/.harness.json', import.meta.url)
-			),
-		'utf8'
-	)
-);
-const site: string = harness.url;
+import { adminAt, adminRoute, authHeaders, harness, site, submitSignIn } from './sign-in';
 const subdir = new URL(site).pathname !== '/';
 async function login(page: Page, role: 'admin' | 'editor' | 'subscriber') {
 	await page.goto(`${site}/wp-admin/new/`);
@@ -280,7 +268,7 @@ if (!subdir) {
 	test('shared control colors and sizing reach nested themes, menus and dialogs', async ({ page, request }) => {
 		const title = `Theme journey ${Date.now()}`;
 		const event = await request.post(`${site}/wp-json/spacepress/v1/events`, {
-			headers: { Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}` },
+			headers: authHeaders('admin'),
 			data: { title },
 		});
 		expect(event.status(), await event.text()).toBe(201);
@@ -396,7 +384,7 @@ if (!subdir) {
 		const errors: string[] = [];
 		page.on('pageerror', (e) => errors.push(e.message));
 		const adminHeaders = {
-			Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}`,
+			...authHeaders('admin'),
 		};
 		const authorName = `Browser author ${Date.now()}`;
 		const author = await request.post(`${site}/wp-json/spacepress/v1/authors`, {
@@ -489,7 +477,7 @@ if (!subdir) {
 			path: test.info().outputPath('native-editor.png'),
 		});
 		const headers = {
-			Authorization: `Basic ${Buffer.from(`editor:${harness.users.editor.appPassword}`).toString('base64')}`,
+			...authHeaders('editor'),
 		};
 		const persisted = await request.get(`${site}/wp-json/spacepress/v1/posts/${id}`, {
 			headers,
@@ -596,7 +584,7 @@ if (!subdir) {
 		const errors: string[] = [];
 		page.on('pageerror', (e) => errors.push(e.message));
 		const adminHeaders = {
-			Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}`,
+			...authHeaders('admin'),
 		};
 		await login(page, 'admin');
 		// Invalid JSON is an unsaved draft even when core-data has no edits.
@@ -742,7 +730,7 @@ if (!subdir) {
 		const postTitle = `Read-only browser ${Date.now()}`;
 		const seeded = await request.post(`${site}/wp-json/spacepress/v1/posts`, {
 			headers: {
-				Authorization: `Basic ${Buffer.from(`editor:${harness.users.editor.appPassword}`).toString('base64')}`,
+				...authHeaders('editor'),
 			},
 			data: { title: postTitle, status: 'published' },
 		});
@@ -751,7 +739,7 @@ if (!subdir) {
 		const title = `Readable dossier ${Date.now()}`;
 		const dossier = await request.post(`${site}/wp-json/spacepress/v1/dossier`, {
 			headers: {
-				Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}`,
+				...authHeaders('admin'),
 			},
 			data: { title, body: '<p>Private original body</p>' },
 		});
@@ -759,7 +747,7 @@ if (!subdir) {
 		const dossierId = (await dossier.json()).data.id;
 		const claimTitle = `Readable foreign claim ${Date.now()}`;
 		const claim = await request.post(`${site}/wp-json/spacepress/v1/claims`, {
-			headers: { Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}` },
+			headers: authHeaders('admin'),
 			data: { title: claimTitle, ownerId: harness.users.admin.id, meta: {} },
 		});
 		expect(claim.status(), await claim.text()).toBe(201);
@@ -797,7 +785,7 @@ if (!subdir) {
 		await page.getByRole('button', { name: 'Save changes', exact: true }).click();
 		await expect(page.locator('.sp-ui-notice, .components-notice__content').getByText('Saved.', { exact: true })).toBeVisible();
 		const readback = await request.get(`${site}/wp-json/spacepress/v1/dossier/${dossierId}`, {
-			headers: { Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}` },
+			headers: authHeaders('admin'),
 		});
 		expect((await readback.json()).data).toMatchObject({ title: `${title} edited`, body: '<p>Private original body</p>' });
 		await page.goto(`${site}/wp-admin/new/collections/claims`);
@@ -810,13 +798,13 @@ if (!subdir) {
 		await expect(page.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue(claimTitle);
 		await page.screenshot({ path: test.info().outputPath('readable-rule-record.png'), animations: 'disabled' });
 		const denied = await request.patch(`${site}/wp-json/spacepress/v1/claims/${claimId}`, {
-			headers: { Authorization: `Basic ${Buffer.from(`editor:${harness.users.editor.appPassword}`).toString('base64')}` },
+			headers: authHeaders('editor'),
 			data: { title: 'Forbidden update' },
 		});
 		// Row-filtered updates conceal rows outside the caller's update scope.
 		expect(denied.status()).toBe(404);
 		const claimReadback = await request.get(`${site}/wp-json/spacepress/v1/claims/${claimId}`, {
-			headers: { Authorization: `Basic ${Buffer.from(`editor:${harness.users.editor.appPassword}`).toString('base64')}` },
+			headers: authHeaders('editor'),
 		});
 		expect(claimReadback.status()).toBe(200);
 		expect((await claimReadback.json()).data.title).toBe(claimTitle);
@@ -827,7 +815,7 @@ if (!subdir) {
 	}) => {
 		await login(page, 'editor');
 		const headers = {
-			Authorization: `Basic ${Buffer.from(`editor:${harness.users.editor.appPassword}`).toString('base64')}`,
+			...authHeaders('editor'),
 		};
 		// One to three readable globals are links directly under Site; a Globals group appears only for four or more.
 		await page
@@ -999,7 +987,7 @@ if (!subdir) {
 	});
 
 test('an editor sees a byline fallback for a draft whose writer is no longer assignable', async ({ page, request }) => {
-    const headers = { Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}` };
+    const headers = authHeaders('admin');
     const author = harness.users.subscriber.id;
     const title = `Restricted byline ${Date.now()}`;
     const draft = await request.post(`${site}/wp-json/wp/v2/posts`, {
@@ -1021,9 +1009,9 @@ test('an editor sees a byline fallback for a draft whose writer is no longer ass
     await expect(page.getByRole('row').filter({ hasText: title })).toContainText('Author unavailable');
 });
 
-test('editing a page from its layout preview shows the document and preserves the preview preference', async ({ page, request }) => {
+test('preview and edit the same page document in Gutenberg', async ({ page, request }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    const headers = { Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}` };
+    const headers = authHeaders('admin');
     const title = `Journal page ${Date.now()}`;
     const body = 'The harbor at sunrise';
     const created = await request.post(`${site}/wp-json/wp/v2/pages`, {
@@ -1051,11 +1039,8 @@ test('editing a page from its layout preview shows the document and preserves th
     const canvas = page.frameLocator('iframe[name="editor-canvas"]');
     const paragraph = canvas.locator('[data-type="core/paragraph"]').filter({ hasText: body });
     await expect(paragraph).toBeVisible();
-    await page.evaluate(`wp.data.dispatch('core/preferences').set('core', 'renderingModes', {
-        [wp.data.select('core').getCurrentTheme().stylesheet]: { page: 'template-locked' }
-    })`);
     const mode = () => page.evaluate<string>(`wp.data.select('core/editor').getRenderingMode()`);
-    await expect.poll(mode).toBe('template-locked');
+    await expect.poll(mode).toBe('post-only');
     await page.getByRole('row').filter({ hasText: title }).getByRole('button', { name: 'Edit', exact: true }).click();
     await expect(page).toHaveURL(adminAt(site, `/types/page/edit/${id}`));
     await expect.poll(mode).toBe('post-only');
@@ -1065,7 +1050,7 @@ test('editing a page from its layout preview shows the document and preserves th
     await page.getByRole('button', { name: 'Undo', exact: true }).click();
     await expect(paragraph).toBeVisible();
     await page.getByRole('link', { name: 'Go back', exact: true }).click();
-    await expect.poll(mode).toBe('template-locked');
+    await expect.poll(mode).toBe('post-only');
 
     await page.goto(`${site}/wp-admin/new/types/post/list/all`);
     const published = page.getByRole('tab', { name: 'Published', exact: true });
@@ -1085,7 +1070,7 @@ test('restored native WordPress routes persist settings and published content an
     test.setTimeout(180_000);
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
-    const headers = { Authorization: `Basic ${Buffer.from(`admin:${harness.users.admin.appPassword}`).toString('base64')}` };
+    const headers = authHeaders('admin');
     const title = `Native editor ${Date.now()}`;
     const created = await request.post(`${site}/wp-json/wp/v2/posts`, {
         headers, data: { title, content: '<p>Native WordPress public body</p>', status: 'publish' },
@@ -1148,9 +1133,6 @@ test('restored native WordPress routes persist settings and published content an
     await page.goto(`${site}/wp-admin/new/plugins/list/all`);
     await expect(page.getByRole('row').filter({ hasText: 'SpacePress Admin' })).toBeVisible();
     await page.screenshot({ path: test.info().outputPath('native-plugins.png') });
-    await page.goto(`${site}/wp-admin/new/design/themes`);
-    await expect(page).toHaveURL(adminAt(site, '/'));
-    await expect(page.getByRole('link', { name: 'Themes', exact: true })).toHaveCount(0);
     const home = page.getByRole('navigation', { name: 'SpacePress', exact: true });
     await page.goto(`${site}/wp-admin/new/`);
     await expect(home.getByRole('region', { name: 'Collections' }).getByRole('link', { name: 'Events', exact: true })).toBeVisible();
@@ -1159,31 +1141,12 @@ test('restored native WordPress routes persist settings and published content an
     await expect(createEvent).toHaveAttribute('href', /collections(?:%2F|\/)events(?:%2F|\/)-(?:%2F|\/)new/);
     await page.keyboard.press('Escape');
     await expect(createEvent).toBeHidden();
-    await expect(home.getByRole('link', { name: 'Styles', exact: true })).toBeInViewport();
+    await expect(page.getByRole('link', { name: 'Themes', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Styles', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Navigation', exact: true })).toHaveCount(0);
     await expect(page.getByRole('link', { name: 'Templates', exact: true })).toHaveCount(0);
     await page.screenshot({ path: test.info().outputPath('admin-home.png') });
-    await home.getByRole('link', { name: 'Styles', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Typography', exact: true })).toBeVisible();
-    await page.screenshot({ path: test.info().outputPath('native-design.png') });
-    await page.goto(`${site}/wp-admin/new/`);
-    await home.getByRole('link', { name: 'Navigation', exact: true }).click();
-    await expect(page.getByRole('region', { name: 'Editor content', exact: true })).toBeVisible();
-    await openInspector(page);
-    await expect(page.getByRole('tab', { name: 'Section', exact: true })).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByRole('heading', { name: 'Header · Section', exact: true })).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Go back', exact: true }))
-        .toHaveAttribute('href', /design(?:%2F|\/)navigation(?:%2F|\/)list$/);
     const canvas = page.frameLocator('iframe[name="editor-canvas"]');
-    const inspector = page.getByRole('region', { name: 'Editor settings', exact: true });
-    await canvas.locator('[data-type="core/navigation"]').focus();
-    await inspector.getByRole('tab', { name: 'Settings', exact: true }).click();
-    const overlayHelp = inspector.getByText(/^Collapses the navigation options/);
-    await page.emulateMedia({ colorScheme: 'dark' });
-    await expect(overlayHelp).toHaveCSS('color', 'rgb(188, 188, 188)');
-    await page.emulateMedia({ colorScheme: 'light' });
-    await expect(overlayHelp).toHaveCSS('color', 'rgb(96, 96, 96)');
-
-    await page.goto(`${site}/wp-admin/new/`);
     await home.getByRole('link', { name: title, exact: true }).click();
     await expect(page).toHaveURL(adminAt(site, `/types/post/edit/${post.id}`));
     await expect(page).toHaveTitle(/^Edit Post — /);
@@ -1313,24 +1276,18 @@ test('restored native WordPress routes persist settings and published content an
     await expect(host).toHaveTitle('admin');
     await host.close();
 
-    // A saved WordPress template URL still works without a menu entry.
-    await page.goto(`${site}/wp-admin/new/types/wp_template`);
-    await page.getByRole('link', { name: 'Single Posts', exact: true }).click();
-    await page.reload();
-    const credit = canvas.getByText('Written by', { exact: true });
-    await credit.click();
-    await credit.fill('Written for this test by');
-    const saveTemplate = page.getByRole('button', { name: 'Save', exact: true });
-    await expect(saveTemplate).toBeEnabled();
-    await page.getByRole('button', { name: 'Undo', exact: true }).click();
-    await expect(credit).toBeVisible();
+    await page.goto(`${site}/wp-admin/new/`);
+    await page.locator('.sp-home-header').getByRole('button', { name: 'Create', exact: true }).click();
+    await page.getByRole('link', { name: 'New Page', exact: true }).click();
+    await expect(canvas.getByRole('textbox', { name: 'Add title', exact: true })).toBeEditable();
 
-    // Classic Settings pages SpacePress Admin has no screen for are in its sidebar, framed at /classic/<slug>.
+    // Direct classic settings URLs still open in the frame.
     await page.goto(`${site}/wp-admin/new/`);
     const sidebar = page.locator('.spacepress-admin-sidebar__content');
     await expect(sidebar.getByRole('link', { name: 'Classic admin', exact: true })).toHaveCount(0);
     await sidebar.getByRole('link', { name: 'Settings', exact: true }).click();
-    await sidebar.getByRole('link', { name: 'Permalinks', exact: true }).click();
+    await expect(sidebar.getByRole('link', { name: 'Permalinks', exact: true })).toHaveCount(0);
+    await page.goto(`${site}/wp-admin/options-permalink.php`);
     await expect(page).toHaveURL(adminAt(site, `/classic/options-permalink.php`));
     await expect(page.frameLocator('iframe[title="Classic admin page"]').locator('#permalink_structure')).toBeVisible();
     await page.goto(`${site}/wp-admin/options-general.php`);
@@ -1338,7 +1295,7 @@ test('restored native WordPress routes persist settings and published content an
     await expect(page.frameLocator('iframe[title="Classic admin page"]').locator('#blogdescription')).toHaveValue(description);
     await page.screenshot({ path: test.info().outputPath('native-classic-admin.png') });
 
-    const subscriber = { Authorization: `Basic ${Buffer.from(`subscriber:${harness.users.subscriber.appPassword}`).toString('base64')}` };
+    const subscriber = authHeaders('subscriber');
     const denied = await request.post(`${site}/wp-json/wp/v2/settings`, { headers: subscriber, data: { description: 'Unauthorized' } });
     expect(denied.status()).toBe(403);
     const afterDenial = await request.get(`${site}/wp-json/wp/v2/settings`, { headers });

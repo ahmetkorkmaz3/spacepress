@@ -37,7 +37,6 @@ type CanvasExtraOptions = {
 };
 
 export type UrlCanvas = { url: string };
-export type FrontPageCanvas = CanvasExtraOptions;
 export type PostCanvas = {
 	/**
 	 * The post type of the post to edit.
@@ -53,7 +52,7 @@ export type PostCanvas = {
 	getTemplate?: () => Promise< Record< string, unknown >[] >;
 } & CanvasExtraOptions;
 
-export type RouteCanvas = UrlCanvas | FrontPageCanvas | PostCanvas | undefined;
+export type RouteCanvas = UrlCanvas | PostCanvas | undefined;
 
 export type IconType =
 	/**
@@ -170,6 +169,12 @@ export interface MenuItem {
 }
 
 export type { RegisteredDashboardWidgetType };
+
+/** Moves the sidebar to another menu level, animating in `direction`. */
+export type SidebarNavigate = ( args: {
+	id?: string;
+	direction: 'forward' | 'backward';
+} ) => void;
 
 /**
  * Nudge interface matching backend structure.
@@ -309,6 +314,7 @@ export interface DashboardContext {
 	managed?: boolean;
 	sealed?: boolean;
 	has_store?: boolean;
+	has_app_data?: boolean;
 	identity_active?: boolean;
 	/** `?embed=1`: framed by a host page, rendered without the sidebar. */
 	embed?: boolean;

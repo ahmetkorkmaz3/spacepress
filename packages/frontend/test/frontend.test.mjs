@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { buildFrontend, rebuildFrontend, serveFrontend } from '../src/index.mjs';
+import { serveWordPress } from './helpers.mjs';
+
+const command = fileURLToPath(new URL('../bin/spacepress-frontend.mjs', import.meta.url));
 
 async function fixture(t) {
   const project = await mkdtemp(fileURLToPath(new URL('../test/.frontend-', import.meta.url)));
@@ -133,7 +135,6 @@ test('a build stopped before it cleaned up does not block the next one', async (
   // Builds that start together over one stale lock: one runs at a time, and every build either
   // finishes or is refused while another runs. None removes a lock another one holds.
   await writeFile(lock, `${exited.pid}\n`);
-  const command = fileURLToPath(new URL('../bin/spacepress-frontend.mjs', import.meta.url));
   const results = await Promise.all(Array.from({ length: 4 }, async () => {
     const child = spawn(process.execPath, [command, root], { stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
@@ -147,6 +148,37 @@ test('a build stopped before it cleaned up does not block the next one', async (
   }
   await assert.rejects(readFile(lock), { code: 'ENOENT' });
   assert.deepEqual((await readdir(generated)).sort(), ['.spacepress-assets-build-ghi789', 'frontend.ts']);
+});
+
+test('page imports preserve Node entries and their framework options across edits', async (t) => {
+  const root = await fixture(t);
+  const file = (name, contents) => writeFile(path.join(root, 'browser', name), contents);
+  await file('App.vue', '<template><strong>Original</strong></template>');
+  await file('site.ts', 'import App from "./App.vue"; globalThis.app = App;');
+  await file('shared.client.ts', 'globalThis.shared = true;');
+  await file('other.client.ts', 'globalThis.other = true;');
+  const entries = { site: 'browser/site.ts', shared: 'browser/shared.client.ts' };
+  const initial = await buildFrontend({ root, entries, frameworks: { vue: true } });
+  await file('App.vue', '<template><strong>Edited</strong></template>');
+  const automatic = (entries) => buildFrontend({ root, entries, pageImports: true });
+  const first = await automatic({ page: 'browser/shared.client.ts', other: 'browser/other.client.ts' });
+  assert.notDeepEqual(first.site.scripts, initial.site.scripts);
+  assert.deepEqual(first.page, first.shared);
+  const next = await automatic({ page: 'browser/shared.client.ts' });
+  assert.deepEqual(Object.keys(next).sort(), ['page', 'shared', 'site']);
+  await assert.rejects(readFile(path.join(root, 'public', first.other.scripts[0])), { code: 'ENOENT' });
+  const restored = await automatic({});
+  assert.deepEqual(Object.keys(restored).sort(), ['shared', 'site']);
+  assert.equal(await rebuildFrontend({ root }), true);
+  const record = JSON.parse(await readFile(path.join(root, '.sp/frontend-dev.json'), 'utf8'));
+  assert.deepEqual(Object.keys(record.entries).sort(), ['shared', 'site']);
+  assert.equal(record.frameworks.vue, true);
+
+  const configured = await buildFrontend({
+    root, entries: { primary: 'browser/other.client.ts' }, pageImports: true, configured: true,
+  });
+  assert.deepEqual(Object.keys(configured), ['primary']);
+  assert.deepEqual(await automatic({}), {});
 });
 
 test('a recorded entry whose source is gone is not built again', async (t) => {
@@ -194,7 +226,6 @@ test('CLI and API infer configured app directory when dir is omitted, and honor 
     path.join(root, 'spacepress.config.ts'),
     '// dir: "commented"\nimport { defineConfig } from "spacepress";\nexport default defineConfig({ name: "cms", "dir": "cms" });\n',
   );
-  const command = fileURLToPath(new URL('../bin/spacepress-frontend.mjs', import.meta.url));
   execFileSync(process.execPath, [command, root]);
   assert.match(await readFile(path.join(root, 'cms/_generated/frontend.ts'), 'utf8'), /\/spacepress-assets\/entrypoints\/main-/);
   await assert.rejects(readFile(path.join(root, 'sp/_generated/frontend.ts')), { code: 'ENOENT' });
@@ -235,6 +266,14 @@ test('dir "." anchors Vite fs.deny to root/dist without blocking node_modules/*/
   });
   t.after(() => dev.close());
 
+  const launcher = dev.paths.main;
+  assert.equal((await fetch(launcher)).status, 200);
+  dev.update({});
+  assert.deepEqual(dev.paths, {});
+  assert.equal((await fetch(launcher)).status, 404);
+  dev.update({ next: { source: 'browser/index.ts' } });
+  assert.equal((await fetch(dev.paths.next)).status, 200);
+
   const fsUrl = (rel) => {
     const normalized = path.join(root, rel).split(path.sep).join('/');
     return `http://127.0.0.1:${dev.port}/__sp_vite/@fs${normalized.startsWith('/') ? '' : '/'}${normalized}`;
@@ -248,6 +287,47 @@ test('dir "." anchors Vite fs.deny to root/dist without blocking node_modules/*/
 });
 
 test('serves frontend assets only on the route that uses them', { skip: !process.env.SP_BIN }, async (t) => {
+  await t.test('page imports share layout modules and keep function metadata', async (t) => {
+    const root = await fixture(t);
+    const file = (name, content) => writeFile(path.join(root, name), content);
+    await file('spacepress.config.ts', 'import { defineConfig } from "spacepress"; export default defineConfig({ name: "page-imports" });');
+    await mkdir(path.join(root, 'sp/app/(site)'));
+    await file('sp/app/(site)/layout.tsx', `
+      import type { LayoutProps } from "spacepress/app";
+      import "./shared.client.ts";
+      export default function Layout({ children }: LayoutProps) { return <>{children}</>; }
+    `);
+    await file('sp/app/(site)/page.tsx', `
+      import "./shared.client.ts";
+      import "./home.client.ts";
+      export function metadata() { return { description: "From the page" }; }
+      export default function Page() { return <h1>Home</h1>; }
+    `);
+    await file('sp/app/(site)/shared.client.ts', 'document.documentElement.dataset.shared = "yes";');
+    await file('sp/app/(site)/home.client.ts', 'import "./home.css"; document.title = "Home";');
+    await file('sp/app/(site)/home.css', 'h1 { color: teal; }');
+    await mkdir(path.join(root, 'sp/app/plain'));
+    await file('sp/app/plain/page.tsx', 'export default function Plain() { return <h1>Plain</h1>; }');
+    execFileSync(process.env.SP_BIN, ['build', root]);
+    const url = await serveWordPress(t, root);
+    const home = await fetch(url);
+    assert.equal(home.status, 200);
+    const html = await home.text();
+    assert.match(html, /name="description" content="From the page"/);
+    const launchers = [...html.matchAll(/src=["']([^"']+\/spacepress-assets\/entrypoints\/[^"']+)["']/g)].map((match) => match[1]);
+    assert.deepEqual(launchers.map((url) => path.basename(url).split('-')[0]), ['shared', 'home']);
+    const links = [...html.matchAll(/href=["']([^"']+\/spacepress-assets\/assets\/[^"']+)["']/g)].map((match) => match[1]);
+    assert.equal(links.filter((href) => href.endsWith('.css')).length, 1);
+    assert.equal(links.filter((href) => href.endsWith('.js')).length, 2);
+    for (const asset of [...launchers, ...links]) {
+      assert.match(asset, /\/wp-content\/plugins\/spacepress-app-page-imports\/public\//);
+      assert.equal((await fetch(asset)).status, 200, asset);
+    }
+    const plain = await fetch(new URL('/plain/', url));
+    assert.equal(plain.status, 200);
+    assert.doesNotMatch(await plain.text(), /\/spacepress-assets\//);
+  });
+
   const root = await fixture(t);
   const file = (name, content) => writeFile(path.join(root, name), content);
   await file('spacepress.config.ts', 'import { defineConfig } from "spacepress"; export default defineConfig({ name: "frontend-test" });');
@@ -278,7 +358,6 @@ test('serves frontend assets only on the route that uses them', { skip: !process
   await symlink(fileURLToPath(new URL('../', import.meta.url)), path.join(root, 'node_modules/@spacepress/frontend'), 'junction');
   await file('browser/index.ts', 'import "./site.css"; document.title = "Browser entry";');
 
-  const command = fileURLToPath(new URL('../bin/spacepress-frontend.mjs', import.meta.url));
   execFileSync(process.execPath, [command, root]);
   execFileSync(process.env.SP_BIN, ['build', root]);
   const pageFile = 'sp/app/(site)/page.tsx';
@@ -291,19 +370,7 @@ test('serves frontend assets only on the route that uses them', { skip: !process
     () => execFileSync(process.env.SP_BIN, ['compile-sources', capture, path.join(root, 'incomplete'), root + '/missing-assets'], { stdio: 'pipe' }),
     /frontend stylesheet .* is missing from public/,
   );
-  const runner = fileURLToPath(new URL('../../../tests/php/wp.php', import.meta.url));
-  const child = spawn('php', [runner, 'serve', path.join(root, 'sp/dist/wp-content')], {
-    env: { ...process.env, SP_WP_THEMES: '1' },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  t.after(() => child.kill('SIGTERM'));
-  const reader = createInterface({ input: child.stdout });
-  const [line] = await Promise.race([
-    once(reader, 'line'),
-    once(child, 'exit').then(([code]) => { throw new Error(`WordPress fixture exited with ${code}`); }),
-  ]);
-  reader.close();
-  const { url } = JSON.parse(line);
+  const url = await serveWordPress(t, root);
   const page = await fetch(url);
   assert.equal(page.status, 200);
   const html = await page.text();

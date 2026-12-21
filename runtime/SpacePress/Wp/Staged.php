@@ -52,13 +52,31 @@ final class Staged {
 	private const PREVIEW_MAX_TTL = 86400;
 
 	private static bool $registered = false;
+	/** @var array<string, true> post types with staged versions enabled */
+	private static array $enabled_types = array();
+	/** @var list<int> post IDs seen on the latest matching `the_posts` call, prefetched lazily on first `restLinks()` */
+	private static array $pending_link_ids = array();
+	/** @var array<int, list<int>> parent post ID => hidden retired staged revision IDs */
+	private static array $hidden_revisions = array();
+	/** @var array<int, ?int> parent post ID => latest non-staged, non-autosave revision ID */
+	private static array $latest_revisions = array();
+	private static int $links_gen          = -1;
+	/** @var array<string, bool> per-request memo for `CoreAccess::hasAny($collection, 'update', $viewer)` */
+	private static array $has_any_cache = array();
+	private static int $has_any_gen     = -1;
 
 	public static function register( Plugin $plugin ): void {
+		self::$enabled_types = array();
 		foreach ( $plugin->schema->collections() as $spec ) {
 			if ( self::enabled( $spec ) ) {
+				$post_type                         = (string) $spec['wp']['postType'];
+				self::$enabled_types[ $post_type ] = true;
 				// After core added its links and CoreAccess stripped the response.
-				add_filter( 'rest_prepare_' . $spec['wp']['postType'], array( self::class, 'restLinks' ), PHP_INT_MAX, 2 );
+				add_filter( 'rest_prepare_' . $post_type, array( self::class, 'restLinks' ), PHP_INT_MAX, 2 );
 			}
+		}
+		if ( array() !== self::$enabled_types ) {
+			add_filter( 'the_posts', array( self::class, 'captureLinkBatch' ), 10, 2 );
 		}
 		add_action( self::CRON, array( self::class, 'due' ), 10, 1 );
 		// Internal, as core's `auto-draft`: a query for `any` status (get_children's default) skips it.
@@ -420,15 +438,16 @@ final class Staged {
 				$id             = (int) $pk;
 				$rid            = $state['id'];
 				$patch          = self::patch( $spec, $collection, $state, $live, $viewer );
-				$previous       = $db->actor();
-				$db->setActor( $viewer?->user );
-				try {
-					$row = $db->update( $collection, $patch, array( $spec['primaryKey'] => $id ), true, $viewer )[0]
-					?? throw self::missing( $spec, $collection, $pk ); // the update rule, given the staged data, doesn't cover the row
-					self::rest_hooks( $spec, $id, $patch );
-				} finally {
-					$db->setActor( $previous );
-				}
+				$row            = $db->asActor(
+					$viewer?->user,
+					static function () use ( $db, $collection, $patch, $spec, $id, $pk, $viewer ): array {
+						$row = $db->update( $collection, $patch, array( $spec['primaryKey'] => $id ), true, $viewer )[0]
+						?? throw self::missing( $spec, $collection, $pk ); // the update rule, given the staged data, doesn't cover the row
+						self::rest_hooks( $spec, $id, $patch );
+
+						return $row;
+					}
+				);
 				self::retire( $posts, $id, $rid, 'promoted', $viewer );
 				clean_post_cache( $id );
 
@@ -459,14 +478,7 @@ final class Staged {
 				[$live, $state] = self::open_for_write( $db, $posts, $spec, $collection, $pk, $viewer, $rev, $takeover );
 				$id             = (int) $pk;
 				$rid            = $state['id'];
-				$meta           = array_diff_key(
-					$state['meta'],
-					array(
-						'promoteAt' => true,
-						'promoteBy' => true,
-						'error'     => true,
-					)
-				);
+				$meta           = self::unscheduled( $state['meta'] );
 				if ( null !== $time ) {
 					if ( null !== $viewer ) {
 						if ( ! $db->permits( $collection, 'update', $id, $viewer, $state['values'] ) ) {
@@ -568,9 +580,9 @@ final class Staged {
 	 * @return array{int, mixed} status and `data`
 	 */
 	public static function route( string $collection, int|string $pk, string $method, array $rest, array $query, array $body ): array {
-		$viewer = CoreAccess::viewer() ?? throw new HttpError( 403, 'suspended', 'This account is suspended' );
+		$viewer = CoreAccess::requireViewer();
 		// Rows in the API's wire form (`{}` in a json() value stays an object), as its item reads.
-		$wire   = static fn ( array $row ): array => PostMeta::values( $collection, $row, array_map( 'strval', array_keys( $row ) ) );
+		$wire   = static fn ( array $row ): array => PostMeta::row( $collection, $row );
 		$staged = static fn ( array $view ): array => array( 'row' => $wire( $view['row'] ) ) + $view;
 		switch ( implode( '/', $rest ) ) {
 			case '':
@@ -647,7 +659,7 @@ final class Staged {
 		$usage   = new HttpError( 400, 'invalid_command', 'Usage: wp spacepress staged list [<kind>] | show|compare|promote|discard <kind> <id> | stage <kind> <id> <json> (each write takes --rev=<token>; promote takes --at=<ISO time> or --cancel)' );
 		$command = $args[0] ?? '';
 		if ( 'list' === $command ) {
-			$plugin = Plugin::instance() ?? throw new \LogicException( 'No SpacePress app' );
+			$plugin = Plugin::required();
 			$out    = array();
 			foreach ( isset( $args[1] ) ? array( $args[1] ) : array_keys( array_filter( $plugin->schema->collections(), self::enabled( ... ) ) ) as $collection ) {
 				[, $posts, $spec] = self::kind( (string) $collection );
@@ -797,6 +809,85 @@ final class Staged {
 		}
 	}
 
+	/** Record post IDs from a list query so `restLinks()` batch-prefetches staged revisions once per page. */
+	public static function captureLinkBatch( mixed $posts, mixed $query = null ): mixed { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match Staged camelCase public API.
+		if ( ! is_array( $posts ) || count( $posts ) <= 1 || count( $posts ) > 100 || ! $query instanceof \WP_Query ) {
+			return $posts;
+		}
+		$type = $query->get( 'post_type' );
+		if ( is_array( $type ) && 1 === count( $type ) ) {
+			$type = reset( $type );
+		}
+		if ( ! is_string( $type ) || ! isset( self::$enabled_types[ $type ] ) ) {
+			return $posts;
+		}
+		$ids = array();
+		foreach ( $posts as $post ) {
+			if ( $post instanceof \WP_Post && isset( self::$enabled_types[ $post->post_type ] ) ) {
+				$ids[] = (int) $post->ID;
+			}
+		}
+		if ( count( $ids ) > 1 ) {
+			$gen = CoreAccess::generation();
+			if ( self::$links_gen !== $gen ) {
+				self::$hidden_revisions = array();
+				self::$latest_revisions = array();
+				self::$links_gen        = $gen;
+			}
+			self::$pending_link_ids = array_values( array_unique( $ids ) );
+		}
+
+		return $posts;
+	}
+
+	/**
+	 * Batch-prefetch hidden staged revision IDs (and latest non-staged revision IDs for parents that
+	 * have any) for all posts in the current REST list page.
+	 *
+	 * @param list<int> $ids
+	 */
+	private static function prefetch_link_revisions( CompositeStore $store, array $ids ): void {
+		$wpdb         = $store->db->wpdb();
+		$placeholders = implode( ', ', array_fill( 0, count( $ids ), '?' ) );
+		$rows         = $store->db->run(
+			"SELECT r.post_parent, r.ID FROM `{$wpdb->posts}` r JOIN `{$wpdb->postmeta}` m ON m.post_id = r.ID AND m.meta_key = ? WHERE r.post_parent IN ($placeholders) AND r.post_type = 'revision' AND r.post_status = 'inherit'",
+			array( self::META, ...$ids ),
+		);
+		$by_parent    = array_fill_keys( $ids, array() );
+		$all_hidden   = array();
+		foreach ( $rows as $row ) {
+			$parent                 = (int) $row['post_parent'];
+			$rid                    = (int) $row['ID'];
+			$by_parent[ $parent ][] = $rid;
+			$all_hidden[]           = $rid;
+		}
+		$with_hidden = array();
+		foreach ( $by_parent as $parent => $hidden ) {
+			self::$hidden_revisions[ $parent ] = $hidden;
+			if ( array() !== $hidden ) {
+				$with_hidden[] = $parent;
+			}
+		}
+		if ( array() === $with_hidden ) {
+			return;
+		}
+		$parent_in = implode( ', ', array_fill( 0, count( $with_hidden ), '?' ) );
+		$hidden_in = implode( ', ', array_fill( 0, count( $all_hidden ), '?' ) );
+		$latest    = $store->db->run(
+			"SELECT post_parent, ID FROM `{$wpdb->posts}` WHERE post_parent IN ($parent_in) AND post_type = 'revision' AND post_status = 'inherit' AND post_name NOT LIKE CONCAT(post_parent, '-autosave%') AND ID NOT IN ($hidden_in) ORDER BY post_parent ASC, post_date DESC, ID DESC",
+			array( ...$with_hidden, ...$all_hidden ),
+		);
+		foreach ( $with_hidden as $parent ) {
+			self::$latest_revisions[ $parent ] = null;
+		}
+		foreach ( $latest as $row ) {
+			$parent = (int) $row['post_parent'];
+			if ( null === self::$latest_revisions[ $parent ] ) {
+				self::$latest_revisions[ $parent ] = (int) $row['ID'];
+			}
+		}
+	}
+
 	/**
 	 * Core's REST links count every revision of a post and name the newest one, for every reader.
 	 * Staged revisions, current or retired, are left out of both, so a reader can't tell that one
@@ -809,19 +900,37 @@ final class Staged {
 		if ( ! $store instanceof CompositeStore ) {
 			return $response;
 		}
+		$gen = CoreAccess::generation();
+		if ( self::$links_gen !== $gen ) {
+			self::$hidden_revisions = array();
+			self::$latest_revisions = array();
+			self::$pending_link_ids = array();
+			self::$links_gen        = $gen;
+		}
+		if ( array() !== self::$pending_link_ids && in_array( (int) $post->ID, self::$pending_link_ids, true ) ) {
+			$batch                  = array_values( array_filter( self::$pending_link_ids, static fn ( int $id ): bool => ! array_key_exists( $id, self::$hidden_revisions ) ) );
+			self::$pending_link_ids = array();
+			if ( array() !== $batch ) {
+				self::prefetch_link_revisions( $store, $batch );
+			}
+		}
 		// Retired staged revisions keep their `_sp_staged` record. None was a version readers saw.
 		// Core counts only `inherit` revisions, which already excludes the current staged version.
-		$wpdb   = $store->db->wpdb();
-		$hidden = array_map(
-			'intval',
-			array_column(
-				$store->db->run(
-					"SELECT r.ID FROM `{$wpdb->posts}` r JOIN `{$wpdb->postmeta}` m ON m.post_id = r.ID AND m.meta_key = ? WHERE r.post_parent = ? AND r.post_type = 'revision' AND r.post_status = 'inherit'",
-					array( self::META, $post->ID ),
-				),
-				'ID'
-			)
-		);
+		$wpdb = $store->db->wpdb();
+		if ( array_key_exists( (int) $post->ID, self::$hidden_revisions ) ) {
+			$hidden = self::$hidden_revisions[ (int) $post->ID ];
+		} else {
+			$hidden = array_map(
+				'intval',
+				array_column(
+					$store->db->run(
+						"SELECT r.ID FROM `{$wpdb->posts}` r JOIN `{$wpdb->postmeta}` m ON m.post_id = r.ID AND m.meta_key = ? WHERE r.post_parent = ? AND r.post_type = 'revision' AND r.post_status = 'inherit'",
+						array( self::META, $post->ID ),
+					),
+					'ID'
+				)
+			);
+		}
 		if ( array() === $hidden ) {
 			return $response;
 		}
@@ -829,11 +938,15 @@ final class Staged {
 		$response->remove_link( 'version-history' );
 		$response->remove_link( 'predecessor-version' );
 		$response->add_link( 'version-history', (string) $history['href'], array( 'count' => $count ) );
-		$latest = $store->db->run(
-			"SELECT ID FROM `{$wpdb->posts}` WHERE post_parent = ? AND post_type = 'revision' AND post_status = 'inherit' AND post_name NOT LIKE ?"
-			. ' AND ID NOT IN (' . implode( ', ', array_fill( 0, count( $hidden ), '?' ) ) . ') ORDER BY post_date DESC, ID DESC LIMIT 1',
-			array( $post->ID, '%autosave%', ...$hidden ),
-		)[0]['ID'] ?? null;
+		if ( array_key_exists( (int) $post->ID, self::$latest_revisions ) ) {
+			$latest = self::$latest_revisions[ (int) $post->ID ];
+		} else {
+			$latest = $store->db->run(
+				"SELECT ID FROM `{$wpdb->posts}` WHERE post_parent = ? AND post_type = 'revision' AND post_status = 'inherit' AND post_name NOT LIKE ?"
+				. ' AND ID NOT IN (' . implode( ', ', array_fill( 0, count( $hidden ), '?' ) ) . ') ORDER BY post_date DESC, ID DESC LIMIT 1',
+				array( $post->ID, $wpdb->esc_like( "{$post->ID}-autosave" ) . '%', ...$hidden ),
+			)[0]['ID'] ?? null;
+		}
 		if ( null !== $latest ) {
 			$response->add_link( 'predecessor-version', (string) $history['href'] . '/' . (int) $latest, array( 'id' => (int) $latest ) );
 		}
@@ -886,6 +999,8 @@ final class Staged {
 		[$id, $rid, $prefix] = array( $claim['id'], $claim['revision'], (string) $spec['wp']['metaPrefix'] );
 		$columns             = array_map( 'strval', array_keys( $spec['columns'] ) );
 		usort( $columns, static fn ( string $a, string $b ): int => strlen( $b ) <=> strlen( $a ) );
+		$masked = array_flip( $masked );
+		$fields = array_flip( $fields );
 		// A field's meta lives under `<prefix><field>`, SCF's reference under `_<prefix><field>`, and a
 		// structured field's parts under `<prefix><field>_…`: the longest field name that fits owns the key.
 		add_filter(
@@ -898,8 +1013,8 @@ final class Staged {
 				foreach ( $columns as $column ) {
 					if ( $name === $column || str_starts_with( $name, $column . '_' ) ) {
 						return match ( true ) {
-							in_array( $column, $masked, true ) => array( '' ),
-							in_array( $column, $fields, true ) => get_metadata( 'post', $rid, $key, false ),
+							isset( $masked[ $column ] ) => array( '' ),
+							isset( $fields[ $column ] ) => get_metadata( 'post', $rid, $key, false ),
 							default => $value,
 						};
 					}
@@ -949,18 +1064,18 @@ final class Staged {
 			return $tools;
 		}
 
+		$ops = array();
+		foreach ( \SpacePress\Wp\Abilities\Register::operations() as $op ) {
+			$ops[ str_replace( '/', '-', $op['name'] ) ] ??= $op;
+		}
+
 		return array_values(
 			array_filter(
 				$tools,
-				static function ( mixed $tool ): bool {
+				static function ( mixed $tool ) use ( $ops ): bool {
 					$name = is_object( $tool ) && method_exists( $tool, 'getName' ) ? (string) $tool->getName() : '';
-					foreach ( \SpacePress\Wp\Abilities\Register::operations() as $op ) {
-						if ( str_replace( '/', '-', $op['name'] ) === $name ) {
-							return self::offered( $op['name'] );
-						}
-					}
 
-					return true;
+					return ! isset( $ops[ $name ] ) || self::offered_op( $ops[ $name ] );
 				}
 			)
 		);
@@ -969,41 +1084,58 @@ final class Staged {
 	/** Is ability $name one this caller is offered: not staged, or on a kind whose update rule may allow them something? */
 	private static function offered( string $name ): bool {
 		foreach ( \SpacePress\Wp\Abilities\Register::operations() as $op ) {
-			if ( $op['name'] !== $name ) {
-				continue;
+			if ( $op['name'] === $name ) {
+				return self::offered_op( $op );
 			}
-			if ( ! in_array( $op['op'], array( 'stage', 'stage-block', 'stage-markdown', 'staged-get', 'staged-compare', 'staged-promote', 'staged-discard', 'staged-preview', 'attest' ), true ) ) {
-				return true;
-			}
-			$plugin     = Plugin::instance();
-			$collection = (string) ( $op['spacepress']['collection'] ?? '' );
-			$viewer     = CoreAccess::viewer();
-			if ( null === $plugin || null === $viewer || null === $viewer->user || ! $plugin->schema->hasCollection( $collection ) ) {
-				return false;
-			}
-			$plugin->app(); // rule functions live in the app's functions.php
-			$spec = $plugin->schema->collection( $collection );
-			$rule = \SpacePress\Access::collectionRules( $spec )['update'];
-			if ( isset( $rule['contributor'] ) && ! Access::editor( $viewer ) ) {
-				return Access::contributes( $rule, $viewer ) && in_array( $op['op'], array( 'stage', 'stage-block', 'stage-markdown', 'staged-get', 'staged-compare' ), true );
-			}
-			try {
-				$r = $plugin->db()->current( static fn () => \SpacePress\Access::evaluate( $rule, $viewer, 'update', null, $spec['columns'], $collection ) );
-			} catch ( \Throwable ) {
-				return true; // a rule that needs the write's data to answer: offered, and each run decides
-			}
-			// Offered when the rule allows outright, or its filter covers at least one row now.
-			return true === $r || ( is_array( $r ) && CoreAccess::hasAny( $collection, 'update', $viewer ) );
 		}
 
 		return true;
+	}
+
+	/** {@see offered()} for one ability operation. */
+	private static function offered_op( array $op ): bool {
+		if ( ! in_array( $op['op'], array( 'stage', 'stage-block', 'stage-markdown', 'staged-get', 'staged-compare', 'staged-promote', 'staged-discard', 'staged-preview', 'attest' ), true ) ) {
+			return true;
+		}
+		$plugin     = Plugin::instance();
+		$collection = (string) ( $op['spacepress']['collection'] ?? '' );
+		$viewer     = CoreAccess::viewer();
+		if ( null === $plugin || null === $viewer || null === $viewer->user || ! $plugin->schema->hasCollection( $collection ) ) {
+			return false;
+		}
+		$plugin->app(); // rule functions live in the app's functions.php
+		$spec = $plugin->schema->collection( $collection );
+		$rule = \SpacePress\Access::collectionRules( $spec )['update'];
+		if ( isset( $rule['contributor'] ) && ! Access::editor( $viewer ) ) {
+			return Access::contributes( $rule, $viewer ) && in_array( $op['op'], array( 'stage', 'stage-block', 'stage-markdown', 'staged-get', 'staged-compare' ), true );
+		}
+		try {
+			$r = $plugin->db()->current( static fn () => \SpacePress\Access::evaluate( $rule, $viewer, 'update', null, $spec['columns'], $collection ) );
+		} catch ( \Throwable ) {
+			return true; // a rule that needs the write's data to answer: offered, and each run decides
+		}
+		// Offered when the rule allows outright, or its filter covers at least one row now.
+		if ( true === $r ) {
+			return true;
+		}
+		if ( ! is_array( $r ) ) {
+			return false;
+		}
+		$gen = CoreAccess::generation();
+		if ( self::$has_any_gen !== $gen ) {
+			self::$has_any_cache = array();
+			self::$has_any_gen   = $gen;
+		}
+		$key = $collection . ':' . serialize( $viewer->user );
+
+		return self::$has_any_cache[ $key ] ??= CoreAccess::hasAny( $collection, 'update', $viewer );
 	}
 
 	// ================================================================ internals
 
 	/** @return array{Db, WpPostStore, array} */
 	private static function kind( string $collection ): array {
-		$plugin = Plugin::instance() ?? throw new \LogicException( 'No SpacePress app' );
+		$plugin = Plugin::required();
 		$db     = $plugin->db();
 		$store  = $db->store();
 		$spec   = $plugin->schema->hasCollection( $collection ) ? $plugin->schema->collection( $collection ) : null;
@@ -1269,14 +1401,7 @@ final class Staged {
 					'at' => gmdate( 'Y-m-d\TH:i:s.000\Z', self::now() ),
 				),
 			)
-			+ array_diff_key(
-				$meta,
-				array(
-					'promoteAt' => true,
-					'promoteBy' => true,
-					'error'     => true,
-				)
-			)
+			+ self::unscheduled( $meta )
 		);
 		$posts->stagedRetire( $id, $rid );
 	}
@@ -1290,6 +1415,18 @@ final class Staged {
 	private static function write_meta( int $rid, array $meta ): void {
 		Plugin::instance()?->connection()->touchPost( $rid );
 		update_metadata( 'post', $rid, self::META, wp_slash( (string) Js::jsonStringify( $meta ) ) );
+	}
+
+	/** A staged version's meta without its schedule (`promoteAt`, `promoteBy`) and its last failure. */
+	private static function unscheduled( array $meta ): array {
+		return array_diff_key(
+			$meta,
+			array(
+				'promoteAt' => true,
+				'promoteBy' => true,
+				'error'     => true,
+			)
+		);
 	}
 
 	/** One cron event per staged revision: at `promoteAt`, or none. */
@@ -1326,7 +1463,7 @@ final class Staged {
 		if ( '' === $payload || ! hash_equals( self::sign( $payload ), $signature ) ) {
 			return null;
 		}
-		$claim = json_decode( (string) base64_decode( strtr( $payload, '-_', '+/' ), true ), true );
+		$claim = json_decode( (string) \SpacePress\Base64Url::decode( $payload ), true );
 		if ( ! is_array( $claim ) || count( $claim ) !== 4 || ! is_string( $claim[0] ) || ! is_int( $claim[1] ) || ! is_int( $claim[2] ) || ! is_int( $claim[3] ) || $claim[3] < self::now() ) {
 			return null;
 		}
@@ -1384,6 +1521,6 @@ final class Staged {
 	}
 
 	private static function base64( string $bytes ): string {
-		return rtrim( strtr( base64_encode( $bytes ), '+/', '-_' ), '=' );
+		return \SpacePress\Base64Url::encode( $bytes );
 	}
 }

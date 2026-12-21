@@ -102,6 +102,15 @@ fn not_found() -> std::io::Error {
 }
 
 impl Memory {
+    /// Why a resolved path that holds no file can't be read: it is a directory, or nothing.
+    fn missing(&self, key: &Path) -> std::io::Error {
+        if self.dir_at(key) {
+            std::io::Error::new(std::io::ErrorKind::IsADirectory, "Is a directory (os error 21)")
+        } else {
+            not_found()
+        }
+    }
+
     fn build_dirs<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> BTreeMap<PathBuf, BTreeSet<PathBuf>> {
         let mut dirs: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
         for path in paths {
@@ -209,13 +218,7 @@ impl Fs for Memory {
             return String::from_utf8(bytes.clone())
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e));
         }
-        if self.dir_at(&key) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::IsADirectory,
-                "Is a directory (os error 21)",
-            ));
-        }
-        Err(not_found())
+        Err(self.missing(&key))
     }
 
     fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
@@ -226,13 +229,7 @@ impl Fs for Memory {
         if let Some(source) = self.files.get(&key) {
             return Ok(source.as_bytes().to_vec());
         }
-        if self.dir_at(&key) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::IsADirectory,
-                "Is a directory (os error 21)",
-            ));
-        }
-        Err(not_found())
+        Err(self.missing(&key))
     }
     fn is_file(&self, path: &Path) -> bool {
         self.resolve(path).is_some_and(|key| self.file_at(&key))
@@ -328,7 +325,20 @@ fn compile_request(request: Request) -> String {
         // This writes the app plugin: a stylesheet the frontend build has not built yet is refused.
         Ok(program) => crate::assets::require_frontend_styles(&program, |_| true)
             .map_err(|d| vec![d])
-            .and_then(|()| pipeline::build(&project, &program, previous, |_| None)),
+            .and_then(|()| pipeline::build(&project, &program, previous, |_| None))
+            .and_then(|built| {
+                if !program.browser_imports.routes.is_empty() {
+                    let packaged: BTreeMap<_, _> = public.iter().map(|(name, bytes)| (name.as_str(), bytes)).collect();
+                    crate::assets::validate_browser_files(
+                        &program,
+                        &built.schema,
+                        |record| packaged.get(record).map(|bytes| bytes.to_vec()),
+                        |file| packaged.contains_key(file),
+                    )
+                    .map_err(|d| vec![d])?;
+                }
+                Ok(built)
+            }),
     };
     let mut snapshot = None;
     let (diagnostics, output) = match built {
@@ -393,13 +403,6 @@ fn compile_request(request: Request) -> String {
                     .flat_map(|app| &app.routes)
                     .filter(|r| r.handler.is_some())
                     .map(|r| r.pattern.clone())
-                    .chain(
-                        built
-                            .schema
-                            .app
-                            .iter()
-                            .flat_map(|app| app.image_paths.values().cloned()),
-                    )
                     .collect(),
                 sp_plugins: crate::app_plugin::sp_plugins(&built.schema),
                 app_plugin,
@@ -479,8 +482,16 @@ pub fn operation(operation: &str, request: &str) -> String {
                 fs
             };
             match operation {
+                "sources" if request["planFrontend"] == true => Ok(loader::frontend_plan(fs, &project).unwrap_or_else(
+                    |diagnostics| serde_json::json!({"check":diag::envelope(&diagnostics, &project), "output":null}),
+                )),
                 "sources" => {
-                    match crate::bundle::capture(fs, &project, request["packages"].as_bool().unwrap_or(true)) {
+                    match crate::bundle::capture_for_host(
+                        fs,
+                        &project,
+                        request["packages"].as_bool().unwrap_or(true),
+                        request["discoverBrowser"] == true,
+                    ) {
                         Ok(output) => Ok(serde_json::to_value(output).unwrap()),
                         Err(diagnostics) => {
                             Ok(serde_json::json!({"check":diag::envelope(&diagnostics, &project), "output":null}))
@@ -489,42 +500,43 @@ pub fn operation(operation: &str, request: &str) -> String {
                 }
                 "check" => {
                     let root = fs.canonicalize(&project).map_err(|e| e.to_string())?;
-                    let built = loader::load_from(fs.clone(), &root.join("spacepress.config.ts")).and_then(|program| {
-                        let scoped = program.project.scoped(&*fs);
-                        pipeline::build_with_options(
-                            &root,
-                            &program,
-                            || {
-                                if !program.layout.is_root() && fs.exists(&root.join(program.layout.old_ledger())) {
-                                    return Err(pipeline::moved_ledger_for(&program.layout));
-                                }
-                                let dir = root.join(program.layout.migrations());
-                                let mut entries = Vec::new();
-                                if fs.is_dir(&dir) {
-                                    for path in scoped
-                                        .read_dir(&dir)
-                                        .map_err(|e| diag::Diag::new(diag::Span::NONE, e.to_string()))?
-                                    {
-                                        if fs.is_dir(&path) {
-                                            let id =
-                                                path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                                            let text = scoped
-                                                .read_to_string(&path.join("ops.json"))
-                                                .map_err(|e| diag::Diag::new(diag::Span::NONE, e.to_string()))?;
-                                            let ops: serde_json::Value = serde_json::from_str(&text)
-                                                .map_err(|e| diag::Diag::new(diag::Span::NONE, e.to_string()))?;
-                                            entries.push((id, ops));
+                    let built =
+                        loader::load_for_check(fs.clone(), &root.join(crate::layout::CONFIG)).and_then(|program| {
+                            let scoped = program.project.scoped(&*fs);
+                            pipeline::build_with_options(
+                                &root,
+                                &program,
+                                || {
+                                    if !program.layout.is_root() && fs.exists(&root.join(program.layout.old_ledger())) {
+                                        return Err(pipeline::moved_ledger_for(&program.layout));
+                                    }
+                                    let dir = root.join(program.layout.migrations());
+                                    let mut entries = Vec::new();
+                                    if fs.is_dir(&dir) {
+                                        for path in scoped
+                                            .read_dir(&dir)
+                                            .map_err(|e| diag::Diag::new(diag::Span::NONE, e.to_string()))?
+                                        {
+                                            if fs.is_dir(&path) {
+                                                let id =
+                                                    path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                                                let text = scoped
+                                                    .read_to_string(&path.join("ops.json"))
+                                                    .map_err(|e| diag::Diag::new(diag::Span::NONE, e.to_string()))?;
+                                                let ops: serde_json::Value = serde_json::from_str(&text)
+                                                    .map_err(|e| diag::Diag::new(diag::Span::NONE, e.to_string()))?;
+                                                entries.push((id, ops));
+                                            }
                                         }
                                     }
-                                }
-                                let mut previous = pipeline::Previous::from_entries(entries)?;
-                                previous.frozen = request["frozen"].as_bool().unwrap_or(false);
-                                Ok(previous)
-                            },
-                            |_| None,
-                            pipeline::BuildOptions { emit: false },
-                        )
-                    });
+                                    let mut previous = pipeline::Previous::from_entries(entries)?;
+                                    previous.frozen = request["frozen"].as_bool().unwrap_or(false);
+                                    Ok(previous)
+                                },
+                                |_| None,
+                                pipeline::BuildOptions { emit: false },
+                            )
+                        });
                     let check = match built {
                         Ok(built) => diag::envelope(&[], &root).with_indexes(&built.snapshot),
                         Err(diagnostics) => {
@@ -706,9 +718,8 @@ mod tests {
         let map = plugin["spacepress-app-packaged/sp/app/public-files.json"]
             .as_str()
             .unwrap();
-        use sha2::Digest;
-        let version = crate::hex(&sha2::Sha256::digest(source)[..6]);
-        let svg_version = crate::hex(&sha2::Sha256::digest("<svg/>")[..6]);
+        let version = crate::short_hash(source);
+        let svg_version = crate::short_hash("<svg/>");
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(map).unwrap(),
             serde_json::json!({
@@ -918,6 +929,118 @@ export const badGlobals = query({ access: "anyone" }, async () => {
                 .any(|m| m.contains("`db.globals`") && m.contains("db.<global>.get()")),
             "expected db.globals replacement in {messages:#?}"
         );
+    }
+
+    #[test]
+    fn browser_entry_discovery_is_separate_from_publishable_capture() {
+        let mut files = serde_json::json!({
+            "spacepress.config.ts": "export default { name: \"example\" };",
+            "sp/app/page.tsx": r#"import "./head.client.ts"; export default function Page(){return <main>Hello</main>}"#,
+            "sp/app/head.client.ts": "document.title = 'hello';",
+        });
+        let capture = |files: &serde_json::Value, discover: bool| -> serde_json::Value {
+            let request = serde_json::json!({"project": "/example", "files":files, "discoverBrowser":discover});
+            serde_json::from_str(&operation("sources", &request.to_string())).unwrap()
+        };
+        let plan = capture(&files, true);
+        let entries = plan["browserImports"].as_object().expect("browser entries");
+        let (name, source) = entries.iter().next().unwrap();
+        assert_eq!(source, "sp/app/head.client.ts");
+        let mut mixed = files.clone();
+        mixed["spacepress.config.ts"] = r#"export default { name:"example", browser: true };"#.into();
+        mixed["browser/index.ts"] = "document.title = 'configured';".into();
+        let request = serde_json::json!({"project":"/example", "files":mixed, "planFrontend":true});
+        let plan: serde_json::Value = serde_json::from_str(&operation("sources", &request.to_string())).unwrap();
+        assert_eq!(plan["pageImports"]["configured"], true);
+        assert_eq!(
+            plan["pageImports"]["entries"],
+            serde_json::json!({"main":"browser/index.ts", (name):source})
+        );
+        assert!(
+            capture(&files, false)["check"]["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Missing generated frontend")
+        );
+        files["sp/_generated/frontend.ts"] = "export const frontend = {};".into();
+        let check = serde_json::json!({"project":"/example", "files":files});
+        let checked: serde_json::Value = serde_json::from_str(&operation("check", &check.to_string())).unwrap();
+        assert_eq!(checked["check"]["ok"], true);
+        assert!(capture(&files, true)["browserImports"].is_object());
+        assert!(
+            capture(&files, false)["check"]["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("missing browser entry")
+        );
+        let url = "/spacepress-assets/entrypoints/head-123.js";
+        let metadata = serde_json::json!({ (name): {"scripts":[url], "links":[]} });
+        files["sp/_generated/frontend.ts"] = format!("export const frontend = {metadata};").into();
+        files[format!("public{url}")] = "document.title='hello'".into();
+        let record = "public/spacepress-assets/.spacepress-immutable.json";
+        assert!(
+            capture(&files, false)["check"]["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(".spacepress-immutable.json")
+        );
+        files[record] = serde_json::json!({"version":1,"files":[]}).to_string().into();
+        assert!(
+            capture(&files, false)["check"]["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(url)
+        );
+        files[record] = serde_json::json!({"version":1,"files":["entrypoints/head-123.js","assets/lazy.js"]})
+            .to_string()
+            .into();
+        assert!(
+            capture(&files, false)["check"]["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("assets/lazy.js")
+        );
+        let lazy = "public/spacepress-assets/assets/lazy.js";
+        files[lazy] = "export default 42;".into();
+        let mut malformed = files.clone();
+        malformed[record] = serde_json::json!({"version":1,"files":["entrypoints/head-123.js",7]})
+            .to_string()
+            .into();
+        assert_eq!(capture(&malformed, false)["check"]["ok"], false);
+        let captured = capture(&files, false);
+        assert_eq!(
+            captured["publicFiles"],
+            serde_json::json!([record, lazy, format!("public{url}")])
+        );
+        let bundle: serde_json::Value = serde_json::from_str(captured["app"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            bundle["files"]["sp/_generated/frontend.ts"],
+            files["sp/_generated/frontend.ts"]
+        );
+        assert!(bundle["files"]["sp/app/head.client.ts"].is_null());
+
+        let package = |files: &serde_json::Value, binary: serde_json::Value| -> serde_json::Value {
+            let request = serde_json::json!({"name":"example","files":files,"binary":binary});
+            serde_json::from_str(&compile(&request.to_string())).unwrap()
+        };
+        let launcher = format!("public{url}");
+        let plugin = format!("spacepress-app-example/{launcher}");
+        assert_eq!(
+            package(&files, serde_json::json!({}))["output"]["appPlugin"][&plugin],
+            files[&launcher]
+        );
+        let source = files.as_object_mut().unwrap().remove(&launcher).unwrap();
+        let alias = format!("./{launcher}");
+        files[&alias] = source;
+        let text = package(&files, serde_json::json!({}));
+        files.as_object_mut().unwrap().remove(&alias);
+        let binary = package(&files, serde_json::json!({(alias):"AQID"}));
+        let packaged = package(&files, serde_json::json!({(launcher):"/w=="}));
+        assert_eq!(packaged["output"]["appPluginBinary"][&plugin], "/w==");
+        for response in [text, binary] {
+            assert_eq!(response["check"]["ok"], false);
+            assert!(response["output"].is_null());
+        }
     }
 
     #[test]

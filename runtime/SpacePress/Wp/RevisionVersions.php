@@ -20,10 +20,28 @@ final class RevisionVersions {
 			return;
 		}
 		$type = get_post_type( $post_id );
-		if ( 'page' === $type || ( $type && null !== CoreAccess::collection( $type ) ) ) {
+		if ( 'page' === $type || EditableTsx::POST_TYPE === $type || ( $type && null !== CoreAccess::collection( $type ) ) ) {
 			// update_post_meta redirects writes on revisions to their parent.
 			add_metadata( 'post', $revision, self::KEY, $version, true );
 		}
+	}
+
+	/** The newest revision of $post_id (0 when it has none or revisions aren't loaded). */
+	public static function latestId( int $post_id ): int { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Match SpacePress camelCase public API.
+		if ( $post_id <= 0 || ! function_exists( 'wp_get_post_revisions' ) ) {
+			return 0;
+		}
+		$revs   = wp_get_post_revisions(
+			$post_id,
+			array(
+				'posts_per_page' => 1,
+				'orderby'        => 'ID',
+				'order'          => 'DESC',
+			)
+		);
+		$latest = reset( $revs );
+
+		return $latest instanceof \WP_Post ? (int) $latest->ID : 0;
 	}
 
 	/** Exclude private autosaves before limiting. Never load revision bodies or field values. */
@@ -40,14 +58,14 @@ final class RevisionVersions {
 				AND p.post_name NOT LIKE %s ORDER BY p.post_date DESC, p.ID DESC LIMIT 5",
 				self::KEY,
 				$post->ID,
-				'%' . $wpdb->esc_like( "$post->ID-autosave" ) . '%'
+				$wpdb->esc_like( "$post->ID-autosave" ) . '%'
 			)
 		);
 		$dates = array();
 		foreach ( $rows as $row ) {
 			$item = array(
 				'id'   => (int) $row->ID,
-				'date' => str_replace( ' ', 'T', $row->post_date_gmt ) . '.000Z',
+				'date' => Facade::iso_gmt( (string) $row->post_date_gmt ),
 			);
 			if ( null !== $row->version_id ) {
 				$item['versionId'] = $row->version_id;

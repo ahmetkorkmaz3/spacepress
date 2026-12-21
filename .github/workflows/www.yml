@@ -1,0 +1,45 @@
+name: Website
+
+# Fast pure-Node checks for docs package and generated website metadata.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - 'www/content/**'
+      - 'www/scripts/**'
+      - 'www/sp/data/**'
+      - 'packages/docs/**'
+      - '.github/workflows/www.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'www/content/**'
+      - 'www/scripts/**'
+      - 'www/sp/data/**'
+      - 'packages/docs/**'
+      - '.github/workflows/www.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: www-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  www:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+      - name: Check docs package and generated site metadata
+        run: |
+          set -euo pipefail
+          npm test --prefix packages/docs
+          node www/scripts/sources.mjs
+          node --input-type=module -e 'import { generateAiAssets } from "./www/scripts/generate-ai-assets.mjs"; await generateAiAssets();'

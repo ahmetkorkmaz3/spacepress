@@ -40,25 +40,26 @@ function sp_admin_readable_globals( ?array $destinations = null ) {
  * @return bool
  */
 function sp_admin_media_relevant() {
-	$plugin = \SpacePress\Wp\Runtime::plugin();
-	foreach ( $plugin->schema->collections() as $collection ) {
-		if ( isset( $collection['wp']['postType'] ) ) {
-			return true;
-		}
-		foreach ( (array) ( $collection['columns'] ?? array() ) as $col ) {
-			if ( in_array( $col['type'] ?? '', array( 'media', 'mediaList' ), true ) ) {
+	$plugin    = \SpacePress\Wp\Runtime::plugin();
+	$has_media = static function ( $fields ) {
+		foreach ( (array) $fields as $field ) {
+			if ( in_array( $field['type'] ?? '', array( 'media', 'mediaList' ), true ) ) {
 				return true;
 			}
+		}
+		return false;
+	};
+	foreach ( $plugin->schema->collections() as $collection ) {
+		if ( isset( $collection['wp']['postType'] ) || $has_media( $collection['columns'] ?? array() ) ) {
+			return true;
 		}
 	}
 	foreach ( $plugin->schema->globals() as $global ) {
-		foreach ( (array) ( $global['fields'] ?? array() ) as $col ) {
-			if ( in_array( $col['type'] ?? '', array( 'media', 'mediaList' ), true ) ) {
-				return true;
-			}
+		if ( $has_media( $global['fields'] ?? array() ) ) {
+			return true;
 		}
 	}
-	if ( function_exists( 'sp_admin_pages_relevant' ) && sp_admin_pages_relevant() ) {
+	if ( sp_admin_pages_relevant() ) {
 		return true;
 	}
 	$counts = wp_count_posts( 'attachment' );
@@ -134,23 +135,9 @@ add_action(
 		}
 
 		// Globals: hide when none exist; promote directly into Site when 1–3, or group as dropdown for 4+.
-		$globals = sp_admin_readable_globals( $destinations );
-		if ( count( $globals ) > 0 && count( $globals ) <= 3 ) {
-			$g_pos = 510;
-			foreach ( $globals as $name => $global ) {
-				$ui = is_array( $global['ui'] ?? null ) ? $global['ui'] : array();
-				sp_admin_register_menu_item(
-					'global-' . $name,
-					array(
-						'to'       => '/globals/' . rawurlencode( $name ),
-						'label'    => $global['label'] ?? $name,
-						'icon'     => $ui['icon'] ?? null,
-						'section'  => ! empty( $ui['group'] ) ? (string) $ui['group'] : 'site',
-						'position' => $g_pos++,
-					)
-				);
-			}
-		} elseif ( count( $globals ) > 3 ) {
+		$globals  = sp_admin_readable_globals( $destinations );
+		$dropdown = count( $globals ) > 3;
+		if ( $dropdown ) {
 			sp_admin_register_menu_item(
 				'globals',
 				array(
@@ -161,17 +148,24 @@ add_action(
 					'position'    => 510,
 				)
 			);
-			foreach ( $globals as $name => $global ) {
-				sp_admin_register_menu_item(
-					'global-' . $name,
-					array(
-						'to'     => '/globals/' . rawurlencode( $name ),
-						'icon'   => $global['ui']['icon'] ?? null,
-						'label'  => $global['label'] ?? $name,
-						'parent' => 'globals',
-					)
-				);
-			}
+		}
+		$g_pos = 510;
+		foreach ( $globals as $name => $global ) {
+			$ui   = is_array( $global['ui'] ?? null ) ? $global['ui'] : array();
+			$item = array(
+				'to'    => '/globals/' . rawurlencode( $name ),
+				'label' => $global['label'] ?? $name,
+				'icon'  => $ui['icon'] ?? null,
+			);
+			sp_admin_register_menu_item(
+				'global-' . $name,
+				$item + ( $dropdown
+					? array( 'parent' => 'globals' )
+					: array(
+						'section'  => ! empty( $ui['group'] ) ? (string) $ui['group'] : 'site',
+						'position' => $g_pos++,
+					) )
+			);
 		}
 
 		// Classic wp-admin on its own is only for self-hosted Developer Mode (never on SpaceFast/managed).
@@ -197,12 +191,29 @@ add_action(
  * @return bool
  */
 function sp_admin_comments_relevant() {
-	foreach ( \SpacePress\Wp\Runtime::plugin()->schema->collections() as $collection ) {
-		if ( true === ( $collection['comments'] ?? false ) ) {
-			return true;
-		}
+	$schema = \SpacePress\Wp\Runtime::plugin()->schema;
+	if ( $schema->has_comments() ) {
+		return true;
 	}
-	return (int) wp_count_comments()->total_comments > 0;
+	if ( null === $schema->app() ) {
+		return (int) wp_count_comments()->total_comments > 0;
+	}
+	// The installer comment is not a moderation queue. A real or pending comment always counts.
+	$comments = get_comments(
+		array(
+			'status'                    => array( 'approve', 'hold', 'spam' ),
+			'number'                    => 2,
+			'orderby'                   => 'none',
+			'update_comment_meta_cache' => false,
+		)
+	);
+	if ( 1 !== count( $comments ) ) {
+		return ! empty( $comments );
+	}
+	$first = $comments[0];
+	return 1 !== (int) $first->comment_ID || 1 !== (int) $first->comment_post_ID || '1' !== $first->comment_approved
+		|| 'wapuu@wordpress.example' !== $first->comment_author_email
+		|| __( 'A WordPress Commenter' ) !== $first->comment_author;
 }
 
 /**
@@ -229,15 +240,10 @@ function sp_admin_hosted_jetpack_item( string $slug ): bool {
  * @param array       $skip   Parent-menu slugs SpacePress Admin shows natively or hides.
  */
 function sp_admin_register_classic_children( $id, $label, $icon, $parent, $skip = array() ) {
-	global $submenu;
-	$children = array();
-	foreach ( (array) ( $submenu[ $parent ] ?? array() ) as $item ) {
-		if ( empty( $item[0] ) || empty( $item[2] ) || sp_admin_hosted_jetpack_item( $item[2] ) || in_array( $item[2], $skip, true ) || str_starts_with( $item[2], 'spacepress-screen-' )
-			|| ( ! empty( $item[1] ) && ! current_user_can( $item[1] ) ) ) {
-			continue;
-		}
-		$children[] = $item;
-	}
+	$children = array_filter(
+		sp_admin_visible_classic_submenu( $parent, $skip ),
+		static fn ( $item ) => ! empty( $item[2] ) && ! str_starts_with( $item[2], 'spacepress-screen-' )
+	);
 	if ( array() === $children ) {
 		return;
 	}
@@ -256,11 +262,37 @@ function sp_admin_register_classic_children( $id, $label, $icon, $parent, $skip 
 			$id . '-' . sanitize_key( $item[2] ),
 			array(
 				'to'     => sp_admin_get_menu_to_from_slug( $item[2], $parent ),
-				'label'  => trim( wp_strip_all_tags( preg_replace( '/<span.*/s', '', $item[0] ) ) ),
+				'label'  => sp_admin_classic_menu_label( $item[0] ),
 				'parent' => $id,
 			)
 		);
 	}
+}
+
+/**
+ * The entries of a classic wp-admin submenu this user may open, without the hidden ones.
+ *
+ * @param string $parent_file wp-admin parent file.
+ * @param array  $skip        Slugs SpacePress Admin shows natively or hides.
+ * @return array
+ */
+function sp_admin_visible_classic_submenu( $parent_file, $skip = array() ) {
+	global $submenu;
+	return array_filter(
+		(array) ( $submenu[ $parent_file ] ?? array() ),
+		static fn ( $item ) => ! empty( $item[0] )
+			&& ( empty( $item[1] ) || current_user_can( $item[1] ) )
+			&& ! in_array( $item[2], $skip, true ) && ! sp_admin_hosted_jetpack_item( (string) $item[2] )
+	);
+}
+
+/**
+ * A classic menu title as a plain label, without its count badges (`<span class="update-plugins">`).
+ *
+ * @param string $title Menu title HTML.
+ */
+function sp_admin_classic_menu_label( $title ): string {
+	return trim( wp_strip_all_tags( preg_replace( '/<span.*/s', '', $title ) ) );
 }
 
 // SpacePress collections already have access-aware entries. Keep native WordPress types alongside them.

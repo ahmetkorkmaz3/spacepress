@@ -3,6 +3,7 @@
 //! `wasm` hands it sources from a browser.
 
 mod app;
+pub(crate) use app::stem;
 pub(crate) mod exports;
 mod route_plan;
 use crate::diag::{Diag, Span};
@@ -53,11 +54,7 @@ pub struct Built {
     pub wordpress_uses: Vec<compile::WordPressUse>,
     /// With `runtimeSchema`: which fields the project's source names (`sp/app/references.php`).
     pub references: Option<serde_json::Value>,
-    /// `sp/theme.json`, when the project has one: shipped as the app plugin's `sp/app/theme.json`.
-    /// With `defineConfig({ style })` the runtime applies `crate::theme::PRESET_SHIPPED` in its place.
-    pub theme: Option<serde_json::Value>,
-    /// `sp/_generated/theme.css`: Tailwind v4 tokens on WordPress's preset
-    /// variables ([`crate::theme`]).
+    /// `sp/_generated/theme.css`: Tailwind v4 tokens for `defineConfig({ style })` ([`crate::theme`]).
     pub theme_css: String,
     /// Resolved project directory layout (`defineConfig({ dir })`, default `"sp"`).
     pub layout: crate::layout::Layout,
@@ -169,30 +166,16 @@ pub(crate) fn build_with_options(
     }
     let mut diagnostics: Vec<Diag> = Vec::new();
     let mut ev = eval::Evaluator::new(program);
-    let config = match ev.run() {
-        Ok(config) => {
-            diagnostics.extend(
-                ev.take_diagnostics()
-                    .into_iter()
-                    .map(|d| d.phase(diag::Code::Evaluation)),
-            );
-            config
-        }
+    let config = ev.run();
+    drain_eval(&mut ev, &mut diagnostics);
+    let config = match config {
+        Ok(config) => config,
         Err(d) => {
-            diagnostics.extend(
-                ev.take_diagnostics()
-                    .into_iter()
-                    .map(|d| d.phase(diag::Code::Evaluation)),
-            );
             diagnostics.push(d.phase(diag::Code::Evaluation));
             return Err(diagnostics);
         }
     };
-    let config_span = Span {
-        file: program.modules[program.entry].file,
-        start: 0,
-        end: 0,
-    };
+    let config_span = module_start(program, program.entry);
     exports::register(program, &mut ev, &config, &mut diagnostics);
     let runtime_lock = match crate::runtime_schema::declare(program, &mut ev, &config) {
         Ok(lock) => lock,
@@ -228,11 +211,7 @@ pub(crate) fn build_with_options(
         }
     }
     let blocks = components(program, &mut ev, &mut ext, &mut diagnostics);
-    diagnostics.extend(
-        ev.take_diagnostics()
-            .into_iter()
-            .map(|d| d.phase(diag::Code::Evaluation)),
-    );
+    drain_eval(&mut ev, &mut diagnostics);
     app::materialize_builtins(program, &mut ext);
     if let Err(d) = app::apply_permalinks(&mut ext, config_span) {
         diagnostics.push(d.phase(diag::Code::Schema));
@@ -248,8 +227,7 @@ pub(crate) fn build_with_options(
         diagnostics.push(d);
     }
     // Resolve field maps and handler annotations before admin screens, handlers and the client read inputs.
-    // The thread can already have cached column addresses from an earlier build.
-    crate::types::JSON_TYPES.with(|types| types.borrow_mut().clear());
+    // `BuildTypes::enter` above started this build with no cached column addresses.
     let (inputs, input_errors) = {
         let mut c = compile::Compiler::new(&ext.schema, &mut ev, &ext, program);
         c.infer_inputs(&ext.roots)
@@ -294,13 +272,26 @@ pub(crate) fn build_with_options(
         }
     };
     let catalog = crate::wordpress::abilities::Catalog::new(&ext.schema, &lock);
-    let theme = match read_theme(program) {
-        Ok(theme) => theme,
-        Err(d) => {
-            diagnostics.push(d);
-            return Err(diagnostics);
+    let legacy_theme = program.layout.rel("theme.json");
+    if program.fs.exists(&program.root.join(&legacy_theme)) {
+        ext.hints.push(format!(
+            "{legacy_theme} no longer applies. Move its styles to CSS or defineConfig({{ style }})."
+        ));
+    }
+    if let Err(d) = resolve_fonts(program, root, &mut ext, options.emit) {
+        diagnostics.push(d);
+    }
+    // Each bundled family's metric-matched fallback goes right after it in the style's stacks, so
+    // `--font-sans` and the rest swap without a layout shift.
+    let fallbacks: Vec<String> = crate::fonts::fallback_faces(&ext.schema.bundled_fonts, ext.schema.style.as_ref())
+        .into_iter()
+        .map(|(family, _)| family)
+        .collect();
+    if let Some(style) = ext.schema.style.as_mut() {
+        for stack in [&mut style.sans, &mut style.heading, &mut style.mono] {
+            *stack = crate::fonts::with_fallbacks(stack, &fallbacks);
         }
-    };
+    }
     if let Err(d) = resolve_meta(program, root, &mut ext, options.emit) {
         diagnostics.push(d);
     }
@@ -385,12 +376,20 @@ pub(crate) fn build_with_options(
         let app = crate::wordpress::abilities::kebab(&ext.schema.name);
         let mut actions = Vec::new();
         for ((slot, name), root) in slots.iter().zip(&roots) {
-            if let Some(plugin) = root.plugin {
-                handlers.push((plugin, name.clone(), reach(name)));
+            let action = match slot {
+                Slot::ActionHandler { action } => Some(action),
+                _ => None,
+            };
+            if root.plugin.is_none() && action.is_none() {
+                continue;
             }
-            if let Slot::ActionHandler { action } = slot {
+            let reached = reach(name);
+            if let Some(plugin) = root.plugin {
+                handlers.push((plugin, name.clone(), reached.clone()));
+            }
+            if let Some(action) = action {
                 let ability = format!("{app}/{}", crate::wordpress::abilities::kebab(action));
-                actions.push((action.clone(), ability, reach(name)));
+                actions.push((action.clone(), ability, reached));
             }
         }
         // An action is personal when its code reads orders or calls an ability that needs the grant,
@@ -426,10 +425,7 @@ pub(crate) fn build_with_options(
         for ((_, hosts), function) in settled.hosts.iter().zip(&c.host_functions) {
             let value = match hosts {
                 None => "null".to_string(),
-                Some(hosts) => format!(
-                    "[{}]",
-                    hosts.iter().map(|h| compile::php_str(h)).collect::<Vec<_>>().join(", ")
-                ),
+                Some(hosts) => format!("[{}]", crate::schema_php::php_strs(hosts)),
             };
             c.output
                 .push_str(&format!("/**\n * Return the plugin's permitted outbound HTTP hosts.\n *\n * @return string[]|null\n */\nfunction {function}(): ?array {{\n\treturn {value};\n}}\n\n"));
@@ -512,10 +508,6 @@ pub(crate) fn build_with_options(
                 continue;
             }
         };
-        let digest = |bytes: &str| {
-            use sha2::{Digest, Sha256};
-            crate::hex(&Sha256::digest(bytes.as_bytes())[..6])
-        };
         let stem = analysis
             .namespace
             .rsplit('/')
@@ -525,7 +517,7 @@ pub(crate) fn build_with_options(
         let (shipped, file) = if options.emit {
             // Named by the bytes the app plugin serves, which are immutable under that name.
             let shipped = crate::minify::store(&source);
-            let file = format!("{stem}.{}.js", digest(&shipped));
+            let file = format!("{stem}.{}.js", crate::short_hash(&shipped));
             (shipped, file)
         } else {
             (String::new(), format!("{stem}.js"))
@@ -534,7 +526,7 @@ pub(crate) fn build_with_options(
             Ok(entry) => entry.map(|source| {
                 if options.emit {
                     let js = crate::minify::store(&source);
-                    (format!("{stem}-entry.{}.js", digest(&js)), js)
+                    (format!("{stem}-entry.{}.js", crate::short_hash(&js)), js)
                 } else {
                     (format!("{stem}-entry.js"), String::new())
                 }
@@ -590,8 +582,7 @@ pub(crate) fn build_with_options(
         match crate::content_blocks::block(&schema.name, &component, &props, span) {
             Ok(mut block) => {
                 block.react_island = react_island_by_component.get(&component).cloned();
-                block.styles = crate::assets::stylesheets(program, &[module]);
-                block.preloads = crate::assets::preloads(program, &[module]);
+                (block.styles, block.preloads) = crate::assets::styles_and_preloads(program, &[module]);
                 if let Some(fspan) = func_span {
                     block_closures.insert(fspan, block.name.clone());
                 }
@@ -704,7 +695,7 @@ pub(crate) fn build_with_options(
     }
     drop(previous);
     let unsupported_plugins = ext.plugins.as_ref().map(wp_plugins::unsupported).unwrap_or_default();
-    let (
+    let Emitted {
         client_files,
         api_js,
         api_d_ts,
@@ -715,7 +706,7 @@ pub(crate) fn build_with_options(
         references,
         theme_css,
         lint_warnings,
-    ) = if options.emit {
+    } = if options.emit {
         // Each action's Ability publishes its result type as an output schema (spec §3a).
         for (name, ty) in &action_results {
             if let Some(action) = schema.actions.get_mut(name) {
@@ -736,27 +727,15 @@ pub(crate) fn build_with_options(
         if uses_wordpress {
             gen_ts += &crate::wordpress::abilities::gen_ts(&catalog);
         }
-        let routes_ts = crate::app::routes_d_ts(
-            &program.app,
-            &schema
-                .collections
-                .values()
-                .filter_map(|c| c.url.clone().map(|u| (c.key.clone(), u)))
-                .collect::<Vec<_>>(),
-        );
+        let routes_ts = crate::app::routes_d_ts(&program.app, &[]);
         let route_type_files = crate::app::route_type_files(&program.app, &program.layout);
         let references = schema
             .runtime_schema
             .is_some()
             .then(|| crate::runtime_schema::references_with_layout(&schema, &program.root, &program.layout));
-        // Tailwind's names come from both layers, the project's file over the generated one, as WordPress merges them.
-        let layered = crate::theme::combine(schema.style.as_ref().map(crate::theme::theme_json), theme.clone());
-        let theme_css = crate::theme::tokens(
-            layered.as_ref().unwrap_or(&serde_json::Value::Null),
-            schema.style.as_ref(),
-        );
+        let theme_css = crate::theme::tokens(schema.style.as_ref());
         let lint_warnings = crate::lint::check_project_with_layout(root, &program.layout);
-        (
+        Emitted {
             client_files,
             api_js,
             api_d_ts,
@@ -767,23 +746,11 @@ pub(crate) fn build_with_options(
             references,
             theme_css,
             lint_warnings,
-        )
+        }
     } else {
-        (
-            Vec::new(),
-            String::new(),
-            String::new(),
-            serde_json::Value::Null,
-            String::new(),
-            None,
-            Vec::new(),
-            None,
-            String::new(),
-            Vec::new(),
-        )
+        Emitted::default()
     };
     Ok(Built {
-        theme,
         theme_css,
         layout: program.layout.clone(),
         #[cfg(feature = "typecheck")]
@@ -801,6 +768,12 @@ pub(crate) fn build_with_options(
                 };
                 (path.to_owned(), runtime)
             })
+            .chain(program.browser_imports.entries.values().map(|file| {
+                (
+                    std::path::PathBuf::from(file),
+                    crate::typecheck::BrowserRuntime::PageEntry,
+                )
+            }))
             .collect(),
         references,
         plugins: ext.plugins,
@@ -826,6 +799,21 @@ pub(crate) fn build_with_options(
         plugin_report: settled.report,
         wordpress_uses,
     })
+}
+
+/// What a build writes beside the plugin, made only with [`BuildOptions::emit`] (see [`Built`]).
+#[derive(Default)]
+struct Emitted {
+    client_files: Vec<(String, Vec<u8>)>,
+    api_js: String,
+    api_d_ts: String,
+    openapi: serde_json::Value,
+    gen_ts: String,
+    routes_ts: Option<String>,
+    route_type_files: Vec<(String, String)>,
+    references: Option<serde_json::Value>,
+    theme_css: String,
+    lint_warnings: Vec<crate::lint::Warning>,
 }
 
 /// Resolves registered `export const blocks` component references (imported closures or string
@@ -902,9 +890,8 @@ fn resolve_collection_templates(
         }
     }
 
-    let blocks = schema.blocks.clone();
     let mut by_tag: std::collections::HashMap<&str, Vec<(&str, &str)>> = std::collections::HashMap::new();
-    for b in &blocks {
+    for b in &schema.blocks {
         by_tag
             .entry(b.tag.as_str())
             .or_default()
@@ -916,6 +903,55 @@ fn resolve_collection_templates(
         };
         let span = template_spans.get(&coll.table).copied().unwrap_or(Span::NONE);
         resolve_entries(entries, &by_tag, template_closures, block_closures, span, diagnostics);
+    }
+}
+
+/// The start of `module`'s file, for a diagnostic about the module as a whole.
+pub(crate) fn module_start(program: &loader::Program, module: usize) -> Span {
+    Span {
+        file: program.modules[module].file,
+        start: 0,
+        end: 0,
+    }
+}
+
+/// Moves the evaluator's collected diagnostics into `diagnostics`, as evaluation errors.
+pub(super) fn drain_eval(ev: &mut eval::Evaluator, diagnostics: &mut Vec<Diag>) {
+    diagnostics.extend(
+        ev.take_diagnostics()
+            .into_iter()
+            .map(|d| d.phase(diag::Code::Evaluation)),
+    );
+}
+
+/// Runs `module` for its exports. When it throws, the evaluator's diagnostics and the error go
+/// to `diagnostics` and there are no exports; on success the caller drains them when it chooses.
+pub(super) fn run_module(
+    ev: &mut eval::Evaluator,
+    module: usize,
+    diagnostics: &mut Vec<Diag>,
+) -> Option<indexmap::IndexMap<String, crate::value::Value>> {
+    match ev.run_module(module) {
+        Ok(exports) => Some(exports),
+        Err(d) => {
+            drain_eval(ev, diagnostics);
+            diagnostics.push(d.phase(diag::Code::Evaluation));
+            None
+        }
+    }
+}
+
+/// A compiled component root for the export `export` of the component file at `path`; the PHP
+/// function name comes from both, so it stays stable while neither changes.
+fn component_root(path: &str, export: &str, closure: &std::rc::Rc<crate::value::Closure>) -> extract::Root {
+    let stem = path.trim_end_matches(".tsx");
+    extract::Root {
+        closure: closure.clone(),
+        slot: Slot::Component {
+            name: format!("{path}#{export}"),
+        },
+        name: format!("component__{}__{export}", extract::slugify_name(stem).replace('-', "_")),
+        plugin: None,
     }
 }
 
@@ -945,18 +981,6 @@ fn components(
     diagnostics: &mut Vec<Diag>,
 ) -> Vec<BlockRoot> {
     use crate::value::Value;
-    let run = |ev: &mut eval::Evaluator, module: usize, diagnostics: &mut Vec<Diag>| match ev.run_module(module) {
-        Ok(exports) => Some(exports),
-        Err(d) => {
-            diagnostics.extend(
-                ev.take_diagnostics()
-                    .into_iter()
-                    .map(|d| d.phase(diag::Code::Evaluation)),
-            );
-            diagnostics.push(d.phase(diag::Code::Evaluation));
-            None
-        }
-    };
     let mut blocks = Vec::new();
     let tags = crate::content_blocks::page_tags(program);
     let mut candidates = Vec::new();
@@ -965,14 +989,10 @@ fn components(
     let mut client_roots = Vec::new();
     let mut server_roots = Vec::new();
     for (path, module) in &program.components {
-        let Some(exports) = run(ev, *module, diagnostics) else {
+        let Some(exports) = run_module(ev, *module, diagnostics) else {
             continue;
         };
-        let span = Span {
-            file: program.modules[*module].file,
-            start: 0,
-            end: 0,
-        };
+        let span = module_start(program, *module);
         if let Some(listed) = exports.get("blocks") {
             let names = match listed {
                 Value::Array(a) => a
@@ -994,7 +1014,10 @@ fn components(
                 );
             }
             for name in names.into_iter().flatten() {
-                let Some(Value::Closure(closure)) = exports.get(&name) else {
+                let Some(Value::Closure(closure)) = exports
+                    .get(&name)
+                    .filter(|_| name.starts_with(|c: char| c.is_ascii_uppercase()))
+                else {
                     diagnostics.push(
                         Diag::new(
                             span,
@@ -1005,17 +1028,6 @@ fn components(
                     );
                     continue;
                 };
-                if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
-                    diagnostics.push(
-                        Diag::new(
-                            span,
-                            format!("`blocks` names `{name}`, which {path} doesn't export as a component"),
-                        )
-                        .help("list components this file exports, by their capitalized name")
-                        .phase(diag::Code::Schema),
-                    );
-                    continue;
-                }
                 let func_span = Some((closure.func.span.file, closure.func.span.start, closure.func.span.end));
                 blocks.push(BlockRoot {
                     component: format!("{path}#{name}"),
@@ -1046,20 +1058,12 @@ fn components(
             if tags.contains(name) && !exports.contains_key("blocks") && closure.func.module == *module {
                 candidates.push((name.to_owned(), path, closure.clone()));
             }
-            let stem = path.trim_end_matches(".tsx");
             let roots = if program.modules[*module].is_browser_component() {
                 &mut client_roots
             } else {
                 &mut server_roots
             };
-            roots.push(extract::Root {
-                closure: closure.clone(),
-                slot: Slot::Component {
-                    name: format!("{path}#{name}"),
-                },
-                name: format!("component__{}__{name}", extract::slugify_name(stem).replace('-', "_")),
-                plugin: None,
-            });
+            roots.push(component_root(path, name, closure));
         }
     }
     let explicit: std::collections::HashSet<_> = blocks.iter().map(|block| block.tag.clone()).collect();
@@ -1122,7 +1126,7 @@ fn components(
             && !listed.contains(&m.id)
             && crate::plugins::package_root(program, &m.path).is_some_and(|root| Some(&root) != app.as_ref())
     }) {
-        let Some(exports) = run(ev, module.id, diagnostics) else {
+        let Some(exports) = run_module(ev, module.id, diagnostics) else {
             continue;
         };
         // Named by package, not by where it's installed: a hoisted package sits outside the project.
@@ -1148,28 +1152,16 @@ fn components(
             if !component || !compiled.insert(span_key(&closure.func)) {
                 continue;
             }
-            let stem = path.trim_end_matches(".tsx");
-            client_roots.push(extract::Root {
-                closure: closure.clone(),
-                slot: Slot::Component {
-                    name: format!("{path}#{export}"),
-                },
-                name: format!("component__{}__{export}", extract::slugify_name(stem).replace('-', "_")),
-                plugin: None,
-            });
+            client_roots.push(component_root(&path, export, closure));
         }
     }
     // Templates compile before the handlers that render them, so `mail.render()` finds their props.
     let mut email_roots = Vec::new();
     for (path, module) in &program.emails {
-        let Some(exports) = run(ev, *module, diagnostics) else {
+        let Some(exports) = run_module(ev, *module, diagnostics) else {
             continue;
         };
-        let span = Span {
-            file: program.modules[*module].file,
-            start: 0,
-            end: 0,
-        };
+        let span = module_start(program, *module);
         let Some(Value::Closure(closure)) = exports.get("default") else {
             diagnostics.push(
                 Diag::new(span, format!("{path} needs a default component"))
@@ -1202,16 +1194,21 @@ fn components(
     blocks
 }
 
-/// The committed plugin grant, read like the other compiler inputs; absent until the first build.
-fn read_plugin_lock(program: &loader::Program, path: &Path, lock_rel: &str) -> Result<Option<serde_json::Value>, Diag> {
+/// A compiler input that may be absent (a lock, `theme.json`), read through the project root so it
+/// stays inside the project. `None` when nothing is at `path`.
+pub(crate) fn read_optional(program: &loader::Program, path: &Path) -> std::io::Result<Option<String>> {
     if !program.fs.exists(path) {
         return Ok(None);
     }
+    program.project.read_to_string(&*program.fs, path).map(Some)
+}
+
+/// The committed plugin grant, read like the other compiler inputs; absent until the first build.
+fn read_plugin_lock(program: &loader::Program, path: &Path, lock_rel: &str) -> Result<Option<serde_json::Value>, Diag> {
     let bad = |e: String| Diag::new(Span::NONE, format!("{lock_rel}: {e}")).code(diag::Code::PluginCapability);
-    let text = program
-        .project
-        .read_to_string(&*program.fs, path)
-        .map_err(|e| bad(e.to_string()))?;
+    let Some(text) = read_optional(program, path).map_err(|e| bad(e.to_string()))? else {
+        return Ok(None);
+    };
     serde_json::from_str(&text).map(Some).map_err(|e| bad(e.to_string()))
 }
 
@@ -1220,15 +1217,11 @@ fn read_plugin_lock(program: &loader::Program, path: &Path, lock_rel: &str) -> R
 /// browser read the same lock the command line does. Absent means no locked abilities.
 fn read_lock(program: &loader::Program) -> Result<Vec<crate::wordpress::abilities::Locked>, Diag> {
     let lock_rel = program.layout.abilities_lock();
-    let path = program.root.join(&lock_rel);
-    let path = path.as_path();
-    if !program.fs.exists(path) {
-        return Ok(Vec::new());
-    }
-    let text = program
-        .project
-        .read_to_string(&*program.fs, path)
+    let text = read_optional(program, &program.root.join(&lock_rel))
         .map_err(|e| Diag::new(Span::NONE, format!("can't read {lock_rel}: {e}")))?;
+    let Some(text) = text else {
+        return Ok(Vec::new());
+    };
     crate::wordpress::abilities::parse_lock(&text).map_err(|m| Diag::new(Span::NONE, m).phase(diag::Code::Import))
 }
 
@@ -1267,11 +1260,25 @@ fn resolve_meta(program: &loader::Program, root: &Path, ext: &mut extract::Extra
             .unwrap_or_else(|| crate::style::Config::default().resolve());
         let source = |rel: &str| read(rel).and_then(|bytes| String::from_utf8(bytes).ok());
         if emit {
-            if let Some(png) = crate::og::card(&meta, &style, &dir, source)
+            let custom_fonts: Vec<crate::og::CustomFont<'_>> = crate::fonts::card_candidates(&ext.schema.bundled_fonts)
+                .filter_map(|font| {
+                    let bytes = ext.schema.assets.get(&font.file)?.as_slice();
+                    let weight = font
+                        .weight
+                        .as_deref()
+                        .and_then(|w| (!w.contains(' ')).then(|| w.parse::<f32>().ok()).flatten());
+                    Some(crate::og::CustomFont {
+                        family: Some(font.family.as_str()),
+                        weight,
+                        style: Some(font.style.as_str()),
+                        bytes,
+                    })
+                })
+                .collect();
+            if let Some(png) = crate::og::card_with_fonts(&meta, &style, &dir, &custom_fonts, source)
                 .map_err(|e| Diag::new(span, e).phase(diag::Code::Schema))?
             {
-                use sha2::Digest;
-                let file = format!("meta-og-{}.png", crate::hex(&sha2::Sha256::digest(&png)[..6]));
+                let file = format!("meta-og-{}.png", crate::short_hash(&png));
                 meta.og_image = Some(crate::meta::Image::Asset { file, bytes: png });
             }
         } else {
@@ -1293,31 +1300,143 @@ fn resolve_meta(program: &loader::Program, root: &Path, ext: &mut extract::Extra
     Ok(())
 }
 
-/// `<dir>/theme.json` beside the program's `spacepress.config.ts`, read like the abilities lock so the
-/// command line, the browser and a hosted source bundle see the same file. Absent means no styles of
-/// the project's own.
-fn read_theme(program: &loader::Program) -> Result<Option<serde_json::Value>, Diag> {
-    let theme_rel = program.layout.theme_file();
-    let path = program.root.join(&theme_rel);
-    if !program.fs.exists(&path) {
-        return Ok(None);
+/// Resolves local font files (`style.fonts.bundle`) plus any WordPress.com CDN families
+/// declared in `style.fonts.bundle` into `schema.assets` and `schema.bundled_fonts`.
+fn resolve_fonts(program: &loader::Program, root: &Path, ext: &mut extract::Extracted, emit: bool) -> Result<(), Diag> {
+    let config_specs = ext
+        .schema
+        .style
+        .as_ref()
+        .map(|s| s.font_bundle.clone())
+        .unwrap_or_default();
+    if config_specs.is_empty() {
+        return Ok(());
     }
-    let text = program
-        .project
-        .read_to_string(&*program.fs, &path)
-        .map_err(|e| Diag::new(Span::NONE, format!("can't read {theme_rel}: {e}")).phase(diag::Code::Import))?;
-    crate::theme::parse(&text)
-        .map(Some)
-        .map_err(|m| Diag::new(Span::NONE, m).phase(diag::Code::Schema))
+    let mut resolved = Vec::new();
+    let mut total_bytes = 0usize;
+    for spec in &config_specs {
+        let crate::style::FontSourceSpec::File {
+            src,
+            weight,
+            unicode_range,
+        } = &spec.source
+        else {
+            continue;
+        };
+        let path = root.join(src);
+        let bytes = program.project.read(&*program.fs, &path).map_err(|e| {
+            Diag::new(Span::NONE, format!("bundled font `{src}` couldn't be read: {e}")).phase(diag::Code::Schema)
+        })?;
+        if bytes.is_empty() || bytes.len() > crate::fonts::MAX_FONT_FILE_BYTES {
+            return Err(Diag::new(
+                Span::NONE,
+                format!("bundled font `{src}` is empty or exceeds the 4 MiB per-file limit"),
+            )
+            .phase(diag::Code::Schema));
+        }
+        total_bytes += bytes.len();
+        if total_bytes > crate::fonts::MAX_TOTAL_FONT_BYTES {
+            return Err(over_font_budget());
+        }
+        let ext_name = src
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .unwrap_or_else(|| "woff2".into());
+        resolved.push(crate::fonts::ResolvedFontFace {
+            family: spec.family.clone(),
+            weight: weight.clone(),
+            style: spec.style.clone(),
+            unicode_range: unicode_range.clone(),
+            ext: ext_name,
+            bytes,
+            preload: spec.preload,
+        });
+    }
+    #[cfg(feature = "cli")]
+    if emit {
+        let wpcom = crate::fonts::fetch_wpcom_fonts(&config_specs)
+            .map_err(|e| Diag::new(Span::NONE, e).phase(diag::Code::Schema))?;
+        for face in wpcom {
+            total_bytes += face.bytes.len();
+            if total_bytes > crate::fonts::MAX_TOTAL_FONT_BYTES {
+                return Err(over_font_budget());
+            }
+            resolved.push(face);
+        }
+    }
+    #[cfg(not(feature = "cli"))]
+    if emit
+        && config_specs
+            .iter()
+            .any(|s| matches!(s.source, crate::style::FontSourceSpec::WpCom { .. }))
+    {
+        return Err(Diag::new(
+            Span::NONE,
+            "WordPress.com CDN entries in `style.fonts.bundle` require the native SpacePress CLI; use a local font file (`{ family, src }`) in WASM or host builds",
+        )
+        .phase(diag::Code::Schema));
+    }
+
+    for face in resolved {
+        let (file, hash) = crate::fonts::asset_filename(&face.family, &face.bytes, &face.ext);
+        // Its family's fallback face is sized from these. A face that doesn't parse still ships.
+        let metrics = match crate::fonts::metrics::read(&face.bytes) {
+            Ok(metrics) => Some(metrics),
+            Err(why) => {
+                let hint = format!(
+                    "bundled font `{}` ({file}) has no fallback face: {why}; the page may shift when it loads",
+                    face.family
+                );
+                if !ext.hints.contains(&hint) {
+                    ext.hints.push(hint);
+                }
+                None
+            }
+        };
+        ext.schema.assets.entry(file.clone()).or_insert(face.bytes);
+        let entry = crate::fonts::BundledFont {
+            family: face.family,
+            weight: face.weight,
+            style: face.style,
+            unicode_range: face.unicode_range,
+            file,
+            hash,
+            preload: face.preload,
+            metrics,
+        };
+        match ext.schema.bundled_fonts.iter_mut().find(|f| {
+            f.file == entry.file
+                && f.family == entry.family
+                && f.weight == entry.weight
+                && f.style == entry.style
+                && f.unicode_range == entry.unicode_range
+        }) {
+            // Preload a duplicate face when either entry requests it.
+            Some(existing) => existing.preload |= entry.preload,
+            None => ext.schema.bundled_fonts.push(entry),
+        }
+    }
+    Ok(())
+}
+
+fn over_font_budget() -> Diag {
+    Diag::new(
+        Span::NONE,
+        format!(
+            "bundled fonts exceed the {} MiB budget; bundle WOFF2 files, fewer weights, or a variable font",
+            crate::fonts::MAX_TOTAL_FONT_BYTES / (1024 * 1024)
+        ),
+    )
+    .phase(diag::Code::Schema)
 }
 
 impl Built {
-    /// The site's light palette: `defineConfig({ style })`'s with `sp/theme.json`'s colors over it.
+    /// The site's active palette from `defineConfig({ style })`.
     pub fn light_palette(&self) -> crate::style::Colors {
         self.schema
             .style
             .as_ref()
-            .map(|style| crate::theme::site_palette(style, self.theme.as_ref()))
+            .map(|style| crate::theme::base_colors(style).clone())
             .unwrap_or_default()
     }
 

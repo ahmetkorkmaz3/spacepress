@@ -85,10 +85,9 @@ The PHP runtime under `runtime/` is packaged separately and downloaded on demand
 ## The commands
 
 `spacepress help` prints every command, grouped. **Build** commands (`dev`, `build`,
-`check`, `frontend`, `add`, `doctor`, `init`, `mcp`, `sync`, `abilities pull`, `styles pull`, `deploy`) run in the `spacepress`
+`check`, `frontend`, `add`, `doctor`, `init`, `mcp`, `sync`, `abilities pull`, `deploy`) run in the `spacepress`
 binary against the project's files (`abilities pull` reads a site's abilities
-into the committed `sp/_generated/abilities.json`; `styles pull` reads a site's Global Styles
-into `sp/theme.json`). **Site** commands (`migrate`, `seed`,
+into the committed `sp/_generated/abilities.json`). **Site** commands (`migrate`, `seed`,
 `jobs`, `run`, `identity`, …) are implemented once, as `wp spacepress <command>` in
 the `spacepress-runtime` plugin; `spacepress <command>` forwards to it unchanged, and
 `spacepress wp <args>` forwards any WP-CLI command. `--site` picks the site: absent,
@@ -239,7 +238,7 @@ that matches your CLI version.
 | `spacepress` | `packages/cli` | the Cargo version | the command; downloads the matching prebuilt compiler |
 | `create-spacepress` | `packages/create-spacepress` | the Cargo version | `npm create spacepress` |
 | `@spacepress/astro` | `packages/astro` | its own | the Astro content loaders |
-| `@spacepress/blocks` | `packages/blocks` | its own | TSX for Gutenberg content and block themes |
+| `@spacepress/blocks` | `packages/blocks` | its own | TSX for editable Gutenberg content |
 
 `packages/frontend` is not published: the binary embeds it (`src/frontend.rs`) and installs its
 locked dependencies once per machine into `~/.cache/sp/frontend/<hash>` (`SP_FRONTEND_CACHE`
@@ -257,7 +256,7 @@ both return the exact version shown in the target revision’s Quick Start.
 
 [`.github/workflows/release.yml`](.github/workflows/release.yml) runs on manual dispatch and on a
 pushed `v<Cargo version>` tag (PRs run the fast `scripts/release/*.test.mjs` unit tests in
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) instead of cross-compiling every platform).
+[`.github/workflows/types.yml`](.github/workflows/types.yml) instead of cross-compiling every platform).
 It builds seven native compiler archives (`spacepress-v<version>-<rust target>.tar.gz`, each with a `.sha256`)
 and `spacepress.wasm`, packs the CLI, starter and adapters and checks each tarball's file list
 (`scripts/release/pack-check.mjs`: required files present, no tests, fixtures, environment

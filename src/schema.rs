@@ -289,6 +289,15 @@ impl Column {
         }
     }
 
+    /// The implicit integer primary key, `id`.
+    pub fn primary_id() -> Column {
+        let mut id = Column::new("id", ColType::Integer);
+        id.primary_key = true;
+        id.auto_increment = true;
+        id.not_null = true;
+        id
+    }
+
     /// Physical SQL column name (from `.column(...)`, defaulting to the logical field name).
     pub fn physical_name(&self) -> &str {
         self.storage_name.as_deref().unwrap_or(&self.name)
@@ -305,6 +314,12 @@ impl Column {
                 .layouts
                 .as_ref()
                 .is_some_and(|ls| ls.values().any(|fs| fs.values().any(Column::translated)))
+    }
+
+    /// Generated per row (default now/fn, onUpdate) like createdAt/updatedAt, so a translation never
+    /// copies it. Mirrors the `$generated` test in runtime/SpacePress/Locale/Module.php::synced().
+    pub fn generated_per_row(&self) -> bool {
+        self.on_update.is_some() || matches!(self.default, Some(DefaultKind::Now | DefaultKind::Fn(_)))
     }
 
     /// The declaration model describes generated values, not nullable backing storage.
@@ -417,7 +432,38 @@ pub struct Api {
     pub delete: bool,
 }
 
+impl Api {
+    /// Every operation on, or every one off.
+    pub const fn all(on: bool) -> Self {
+        Self {
+            list: on,
+            get: on,
+            create: on,
+            update: on,
+            delete: on,
+        }
+    }
+
+    /// Turns operation `op` on or off; false when there is no such operation.
+    pub fn set(&mut self, op: &str, on: bool) -> bool {
+        match op {
+            "list" => self.list = on,
+            "get" => self.get = on,
+            "create" => self.create = on,
+            "update" => self.update = on,
+            "delete" => self.delete = on,
+            _ => return false,
+        }
+        true
+    }
+}
+
 pub const ROLES: [&str; 5] = ["guest", "subscriber", "author", "editor", "admin"];
+
+/// Whether a string rule names a role: `"anyone"`, `"authenticated"` or one of [`ROLES`].
+pub fn is_role(name: &str) -> bool {
+    matches!(name, "anyone" | "authenticated") || ROLES.contains(&name)
+}
 
 /// One access rule (§1.6), as schema.php stores it.
 #[derive(Debug, Clone, PartialEq)]
@@ -439,6 +485,13 @@ impl Access {
     }
     pub fn anyone() -> Access {
         Access::Role("anyone".into())
+    }
+    pub fn authenticated() -> Access {
+        Access::Role("authenticated".into())
+    }
+    /// Whether this rule always allows a guest (a coded rule may, but only these always do).
+    pub fn is_anyone(&self) -> bool {
+        matches!(self, Access::Allow(true)) || matches!(self, Access::Role(role) if role == "anyone")
     }
 }
 
@@ -609,6 +662,17 @@ pub fn taxonomy_name(table: &str) -> String {
 }
 
 impl Collection {
+    /// An SQL table whose writes go through the table controller.
+    pub fn has_table(&self) -> bool {
+        !self.editor && !self.auth && self.taxonomy.is_none()
+    }
+
+    /// Whether every row the API and abilities give out carries a `_rev` for optimistic concurrency
+    /// (`Wp\Abilities\Register`): post kinds with staged versions, and SQL tables with revisions.
+    pub fn carries_rev(&self) -> bool {
+        self.revisions && (self.editor && self.staged || self.has_table())
+    }
+
     /// WordPress's Query Loop needs a post type and an address for each item.
     pub fn loopable(&self) -> bool {
         self.editor && self.taxonomy.is_none() && self.commerce.is_none() && self.url.is_some()
@@ -817,7 +881,7 @@ pub struct Schema {
     pub seed: bool,
     /// The build ships the `spacepress-admin` plugin (the default); `defineConfig({ admin: false })` leaves it out.
     pub admin: bool,
-    /// `defineConfig({ frontend })` (spec §5); `None` is the default: the theme, or `sp/app`.
+    /// `defineConfig({ frontend })` (spec §5). `None` serves the site locally with `sp/app` and WordPress.
     pub frontend: Option<crate::kind_url::Frontend>,
     /// `defineConfig({ output })` (docs/decisions/2026-11-13-static-output.md): `Server` renders
     /// pages per request and prebuilds the ones that say `prerender = true`; `Static` prebuilds them all.
@@ -842,9 +906,10 @@ pub struct Schema {
     pub retention: Option<Retention>,
     /// Opt-in migration providers registered by plugins (`use: [destructiveMigrations()]`).
     pub migration_providers: Vec<MigrationProviderConfig>,
-    /// `defineConfig({ style })` resolved (`crate::style`): `None` when the config sets no style, and
-    /// the build ships only `sp/theme.json`, as before.
+    /// Resolved `defineConfig({ style })` (`crate::style`), or `None` when the config sets no style.
     pub style: Option<crate::style::Resolved>,
+    /// Bundled web fonts shipped in `sp/app/assets/` for CSS, WordPress and Takumi OG cards.
+    pub bundled_fonts: Vec<crate::fonts::BundledFont>,
     /// `defineConfig({ meta })` resolved (`crate::meta`), when set or discovered: the site's public
     /// title, description and images. Managed image copies are in `assets` too.
     pub meta: Option<crate::meta::Resolved>,
@@ -936,6 +1001,7 @@ impl Default for Schema {
             retention: None,
             migration_providers: Vec::new(),
             style: None,
+            bundled_fonts: Vec::new(),
             meta: None,
             permalinks: IndexMap::new(),
             license: None,
@@ -962,6 +1028,57 @@ impl Schema {
     /// `self.collections`. No-op if the app already defined or extended a kind with that key.
     /// Returns true if the kind is a built-in and now present in `self.collections`.
     pub fn ensure_builtin(&mut self, name: &str) -> bool {
+        // What the built-in kinds share: every API route on, nothing else of a kind's options.
+        fn builtin(
+            name: &str,
+            label: &str,
+            columns: IndexMap<String, Column>,
+            relations: IndexMap<String, Relation>,
+            access: IndexMap<String, Access>,
+        ) -> Collection {
+            Collection {
+                key: name.into(),
+                table: name.into(),
+                existing_table: None,
+                was: None,
+                label: label.into(),
+                editor: false,
+                drafts: false,
+                revisions: false,
+                soft_delete: false,
+                retention: None,
+                staged: false,
+                comments: false,
+                comment_policy: None,
+                title: None,
+                content: None,
+                slug: None,
+                excerpt: None,
+                feed: Feed::default(),
+                native: false,
+                columns,
+                relations,
+                hooks: IndexMap::new(),
+                before_create_fills: Vec::new(),
+                access,
+                api: Api::all(true),
+                uid: false,
+                sync: None,
+                seed_only: false,
+                template: None,
+                template_lock: None,
+                auth: false,
+                agents: true,
+                localized: false,
+                url: None,
+                hierarchical: false,
+                taxonomy: None,
+                commerce: None,
+                indexes: Vec::new(),
+                ui: None,
+                runtime_added: false,
+            }
+        }
         if !matches!(name, "posts" | "pages" | "users") {
             return false;
         }
@@ -969,11 +1086,7 @@ impl Schema {
             return true;
         }
         let mut columns = IndexMap::new();
-        let mut id = Column::new("id", ColType::Integer);
-        id.primary_key = true;
-        id.auto_increment = true;
-        id.not_null = true;
-        columns.insert("id".into(), id);
+        columns.insert("id".into(), Column::primary_id());
 
         if name == "users" {
             let mut email = Column::new("email", ColType::Email);
@@ -1006,52 +1119,8 @@ impl Schema {
             self.collections.insert(
                 "users".into(),
                 Collection {
-                    key: "users".into(),
-                    table: "users".into(),
-                    existing_table: None,
-                    was: None,
-                    label: "Users".into(),
-                    editor: false,
-                    drafts: false,
-                    revisions: false,
-                    soft_delete: false,
-                    retention: None,
-                    staged: false,
-                    comments: false,
-                    comment_policy: None,
-                    title: None,
-                    content: None,
-                    slug: None,
-                    excerpt: None,
-                    feed: Feed::default(),
-                    native: false,
-                    columns,
-                    relations: IndexMap::new(),
-                    hooks: IndexMap::new(),
-                    before_create_fills: Vec::new(),
-                    access,
-                    api: Api {
-                        list: true,
-                        get: true,
-                        create: true,
-                        update: true,
-                        delete: true,
-                    },
-                    uid: false,
-                    sync: None,
-                    seed_only: false,
-                    template: None,
-                    template_lock: None,
                     auth: true,
-                    agents: true,
-                    localized: false,
-                    url: None,
-                    hierarchical: false,
-                    taxonomy: None,
-                    commerce: None,
-                    indexes: Vec::new(),
-                    ui: None,
-                    runtime_added: false,
+                    ..builtin("users", "Users", columns, IndexMap::new(), access)
                 },
             );
             return true;
@@ -1166,16 +1235,10 @@ impl Schema {
         self.collections.insert(
             name.into(),
             Collection {
-                key: name.into(),
-                table: name.into(),
-                existing_table: None,
-                was: None,
-                label: if is_pages { "Pages".into() } else { "Posts".into() },
                 editor: true,
                 drafts: true,
                 revisions: true,
                 soft_delete: true,
-                retention: None,
                 staged: true,
                 comments: !is_pages,
                 comment_policy: (!is_pages).then(CommentPolicy::default),
@@ -1183,35 +1246,15 @@ impl Schema {
                 content: Some("content".into()),
                 slug: Some("slug".into()),
                 excerpt: Some("excerpt".into()),
-                feed: Feed::default(),
                 native: true,
-                columns,
-                relations,
-                hooks: IndexMap::new(),
-                before_create_fills: Vec::new(),
-                access,
-                api: Api {
-                    list: true,
-                    get: true,
-                    create: true,
-                    update: true,
-                    delete: true,
-                },
-                uid: false,
-                sync: None,
-                seed_only: false,
-                template: None,
-                template_lock: None,
-                auth: false,
-                agents: true,
-                localized: false,
-                url: None,
                 hierarchical: is_pages,
-                taxonomy: None,
-                commerce: None,
-                indexes: Vec::new(),
-                ui: None,
-                runtime_added: false,
+                ..builtin(
+                    name,
+                    if is_pages { "Pages" } else { "Posts" },
+                    columns,
+                    relations,
+                    access,
+                )
             },
         );
         true
@@ -1276,15 +1319,18 @@ impl Schema {
 pub fn title_case(name: &str) -> String {
     name.split(['_', '-'])
         .filter(|w| !w.is_empty())
-        .map(|w| {
-            let mut c = w.chars();
-            match c.next() {
-                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-                None => String::new(),
-            }
-        })
+        .map(upper_first)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// `s` with its first character in upper case (Unicode-aware).
+pub(crate) fn upper_first(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
 }
 
 /// A registry key has one deterministic storage/route identity. Split camel case,
@@ -1315,14 +1361,44 @@ pub struct App {
     pub not_found: Option<AppRoute>,
     /// `login.tsx`: wp-login.php's sign-in view, rendered in the root layout.
     pub login: Option<AppRoute>,
+    /// Layout chain that wraps native WordPress pages/singulars (`export const pageLayout = true`,
+    /// or `app/layout.tsx` by default).
+    pub page_layout: Option<AppPageLayout>,
     /// Route file (relative to `sp/`) → its compiled exports.
     pub files: IndexMap<String, AppFile>,
     /// Compiled component and helper changes must invalidate cached images even if the schema is unchanged.
     pub image_revision: Option<String>,
-    /// Source page pattern to its explicitly declared card pattern.
-    pub image_paths: std::collections::BTreeMap<String, String>,
     /// Content-owned pages (`page.md`), by URL path: what the site stores as a WordPress Page.
     pub content: IndexMap<String, crate::content_page::Page>,
+    /// Static `page.tsx` routes with extracted editable literals for Gutenberg + TSX sync writeback.
+    pub editable_tsx: IndexMap<String, crate::editable_tsx::EditableTsxPage>,
+}
+
+impl App {
+    /// Layouts and error boundaries used by both file routes and native WordPress pages.
+    pub(crate) fn layout_files(&self) -> std::collections::HashSet<&str> {
+        self.routes
+            .iter()
+            .chain(&self.not_found)
+            .chain(&self.login)
+            .flat_map(|route| route.layouts.iter().chain(&route.error))
+            .chain(
+                self.page_layout
+                    .iter()
+                    .flat_map(|page| page.layouts.iter().chain(&page.error)),
+            )
+            .map(String::as_str)
+            .collect()
+    }
+}
+
+/// The compiled layout chain used to render native WordPress pages inside the app's React layout.
+#[derive(Debug, Clone)]
+pub struct AppPageLayout {
+    pub layouts: Vec<String>,
+    pub error: Option<String>,
+    pub styles: Vec<String>,
+    pub preloads: Vec<crate::assets::FontPreload>,
 }
 
 #[derive(Debug, Clone)]
@@ -1337,7 +1413,7 @@ pub struct AppRoute {
     pub handler: Option<String>,
     pub layouts: Vec<String>,
     pub error: Option<String>,
-    /// The stylesheets the page and its layouts import, in link order (`assets::stylesheets`).
+    /// The stylesheets the page and its layouts import, in link order (`assets::styles_and_preloads`).
     pub styles: Vec<String>,
     /// `@font-face` fonts referenced by this route's stylesheets, emitted as `<link rel="preload">`.
     pub preloads: Vec<crate::assets::FontPreload>,
@@ -1347,11 +1423,17 @@ pub struct AppRoute {
     /// The kind whose `url` this page serves (spec §2.7), with each pattern placeholder's folder
     /// parameter: the page receives that kind's `item`, and a missing one is a 404.
     pub kind: Option<(String, Vec<(String, String)>)>,
+    /// Static `page.tsx` route with extracted editable literals (`App::editable_tsx`).
+    pub editable_tsx: bool,
 }
 
 impl AppRoute {
-    /// Only a stored Markdown page or a canonical item owns a route. Layouts and
-    /// arbitrary data dependencies never transfer ownership to the editor.
+    /// The pattern has no `:param` or `*rest` segment: the route serves one URL.
+    pub fn is_literal(&self) -> bool {
+        !self.pattern.split('/').any(|segment| segment.starts_with([':', '*']))
+    }
+
+    /// Only a stored Markdown page, canonical item, or editable static `page.tsx` owns a route.
     pub fn editing_owner(&self) -> &'static str {
         if self.page.is_none() || self.prerender {
             "code"
@@ -1359,6 +1441,8 @@ impl AppRoute {
             "page"
         } else if self.kind.is_some() {
             "item"
+        } else if self.editable_tsx {
+            "tsx"
         } else {
             "code"
         }
@@ -1443,10 +1527,14 @@ pub struct AppFile {
     /// A card runs independently of the page and keeps its own read set.
     pub image_private: bool,
     pub image_dependencies: Vec<RouteDependency>,
+    /// Optional explicit TTL in seconds (`export const maxAge = 3600`) for API-backed cards.
+    pub image_max_age: Option<u32>,
     /// The compiled default component.
     pub component: Option<String>,
     /// A literal metadata object, or `{ "fn": name }` for a function.
     pub metadata: Option<Json>,
+    /// Side-effect browser imports, appended after this file’s authored metadata.
+    pub browser: Vec<Json>,
     /// Read access for a page or layout (`export const guard`).
     pub guard: Option<Access>,
     pub search: Option<AppSearch>,
@@ -1461,12 +1549,13 @@ pub struct AppFile {
     pub prerender: Option<bool>,
     /// `export async function staticParams()`: the compiled function listing a dynamic page's params.
     pub static_params: Option<String>,
-    /// The block template the page renders in (`export const template = "blank"`, or a template
-    /// slug), on a page or layout. A layout that imports `<TemplatePart>` places the theme's parts
-    /// itself, so it is `"blank"` unless it says otherwise (docs/pages.md "Block templates").
-    pub template: Option<String>,
+    /// `export const pageLayout = true` on a `layout.tsx` marks it (with its ancestor layouts) as
+    /// the layout chain that wraps native WordPress pages.
+    pub page_layout: bool,
     /// `export const canonical = "<kind>" | false`: explicitly claims or opts out of canonical route binding for a kind.
     pub canonical: Option<Option<String>>,
+    /// `export const editable = true | false` on a `page.tsx` (defaults to automatic for static `page.tsx`).
+    pub editable: Option<bool>,
 }
 
 #[derive(Debug, Clone)]

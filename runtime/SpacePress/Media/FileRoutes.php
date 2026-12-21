@@ -29,22 +29,14 @@ final class FileRoutes {
 		}
 		if ( 2 === $n ) {
 			App::allow( $method, array( 'POST' ) );
-			$file = $files['file'] ?? null;
-			if ( ! is_array( $file ) || is_array( $file['error'] ?? null ) ) {
-				throw HttpError::invalidInput( 'Send the file as multipart/form-data field "file"', '/file' );
-			}
-			$err = (int) ( $file['error'] ?? UPLOAD_ERR_NO_FILE );
-			if ( $err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-				throw new HttpError( 413, 'payload_too_large', 'The upload is larger than this server accepts' );
-			}
-			if ( $err !== UPLOAD_ERR_OK ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-				throw HttpError::invalidInput( 'The upload failed (error ' . $err . ')', '/file' );
-			}
+			[$tmp, $filename] = Files::uploaded( $files );
+			$key              = is_string( $form['key'] ?? null ) && '' !== $form['key'] ? $form['key'] : null;
 
-			return array( 201, Files::upload( $bucket, (string) $file['tmp_name'], (string) ( $file['name'] ?? 'file' ), $viewer ) );
+			return array( 201, Files::upload( $bucket, $tmp, $filename, $viewer, key: $key ) );
 		}
 		if ( 3 === $n && 'upload' === $segments[2] ) {
 			App::allow( $method, array( 'POST', 'PUT' ) );
+
 			return 'POST' === $method ? SignedUpload::issue( $bucket, $body, $viewer ) : SignedUpload::put( $bucket, $query, $body, $viewer );
 		}
 		if ( ! preg_match( '/^\d{1,18}$/D', $segments[2] ) ) {

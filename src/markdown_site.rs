@@ -82,7 +82,7 @@ fn detect_within(fs: &dyn Fs, project: &Path) -> Result<Option<Site>, Diag> {
             .map_err(|e| Diag::new(Span::NONE, format!("can't read {}: {e}", sp.display())))?;
         let authored = entries.iter().any(|path| {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            !(name.starts_with('.') || matches!(name.as_ref(), "_generated" | "dist" | "theme.json"))
+            !(name.starts_with('.') || matches!(name.as_ref(), "_generated" | "dist"))
         });
         if authored {
             return Ok(None);
@@ -179,11 +179,7 @@ fn markdown_files(fs: &dyn Fs, project: &Path, dir: &Path, out: &mut Vec<(String
                 markdown_files(fs, project, &path, out)?;
             }
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) && fs.is_file(&path) {
-            let rel = path
-                .strip_prefix(project)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
+            let rel = crate::loader::slash_relative(project, &path);
             out.push((rel, path));
         }
     }
@@ -193,20 +189,7 @@ fn markdown_files(fs: &dyn Fs, project: &Path, dir: &Path, out: &mut Vec<(String
 /// A Diag at `line` of the Markdown file itself.
 fn at(real: &Path, text: &str, line: usize, message: impl Into<String>) -> Diag {
     let file = crate::diag::register_file(real, text);
-    let start = text
-        .split_inclusive('\n')
-        .take(line.saturating_sub(1))
-        .map(str::len)
-        .sum::<usize>() as u32;
-    Diag::new(
-        Span {
-            file,
-            start,
-            end: start,
-        },
-        message,
-    )
-    .code(Code::Schema)
+    Diag::new(crate::diag::line_span(file, text, line), message).code(Code::Schema)
 }
 
 fn read_page(fs: &dyn Fs, project: &Path, rel: String, real: PathBuf) -> Result<Page, Diag> {
@@ -332,16 +315,7 @@ fn local_target(project: &Path, page: &Page, url: &str) -> Option<PathBuf> {
     if path.is_empty() || path.starts_with('/') || path.contains(':') || path.contains('\\') {
         return None;
     }
-    let mut out = page.real.parent()?.to_path_buf();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                out.pop();
-            }
-            part => out.push(part),
-        }
-    }
+    let out = crate::loader::normalize_path(&page.real.parent()?.join(path));
     out.starts_with(project).then_some(out)
 }
 
@@ -368,11 +342,7 @@ fn rewrite_links(
         let new = if let Some(route) = routes.get(&target) {
             format!("{route}{suffix}")
         } else {
-            let rel = target
-                .strip_prefix(project)
-                .unwrap_or(&target)
-                .to_string_lossy()
-                .replace('\\', "/");
+            let rel = crate::loader::slash_relative(project, &target);
             let shippable = crate::assets::kind(&target) == Some(crate::assets::Kind::File)
                 && crate::assets::root_public_path(&rel)
                 && !fs.is_symlink(&target)
@@ -445,7 +415,7 @@ fn layout_tsx(pages: &[Page]) -> String {
         String::new()
     };
     format!(
-        "// Written by SpacePress for a folder of Markdown files; nothing on disk.\nimport {{ Link, type LayoutProps }} from \"spacepress/app\";\nimport \"./site.css\";\n\nexport const template = \"blank\";\n\nexport default function Site({{ children }}: LayoutProps) {{\n  return (\n    <div className=\"sp-md-site\">\n{nav}      <main>{{children}}</main>\n    </div>\n  );\n}}\n"
+        "// Written by SpacePress for a folder of Markdown files; nothing on disk.\nimport {{ Link, type LayoutProps }} from \"spacepress/app\";\nimport \"./site.css\";\n\nexport default function Site({{ children }}: LayoutProps) {{\n  return (\n    <div className=\"sp-md-site\">\n{nav}      <main>{{children}}</main>\n    </div>\n  );\n}}\n"
     )
 }
 

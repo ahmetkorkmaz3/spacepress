@@ -70,10 +70,34 @@ export interface StyleColors {
   ring: string;
 }
 
+/** A local font file or WordPress.com font CDN family bundled into the app for pages, WordPress and Open Graph cards. */
+export interface BundledFontFace {
+  /** CSS font family name (for WP.com CDN entries, must be a family served by `fonts-api.wp.com`). */
+  family: string;
+  /** Project-relative `.woff2`, `.ttf` or `.otf` file. Omit to bundle from WordPress.com's font CDN. */
+  src?: string;
+  /** Weights to bundle from WordPress.com's font CDN when `src` is omitted. Default `[400, 600, 700]`. */
+  weights?: number[];
+  /** Weight or range for a local `src` file (e.g. `400`, `"400 700"`). */
+  weight?: number | string;
+  /** `"normal"` (default) or `"italic"`. */
+  style?: "normal" | "italic";
+  /**
+   * For a local `src` file that holds one subset: the code points it covers, as CSS `unicode-range`
+   * (`"U+0000-00FF, U+0131"`). The browser downloads the file only for text that uses them.
+   */
+  unicodeRange?: string;
+  /**
+   * Preload this face on every app page (`<link rel="preload" as="font">`). Default `false`. Turn it on
+   * for the one or two faces above the fold; it replaces SpacePress's own guess.
+   */
+  preload?: boolean;
+}
+
 /**
  * `defineConfig({ style })`: the site's look as plain data. Start from a starter in `"spacepress/styles"`
  * (or a package's style) and spread what you change. Every value is one CSS value. The build generates
- * the site's theme.json, CSS variables, Tailwind tokens and host tokens from it.
+ * the site's CSS variables, Tailwind tokens and host tokens from it.
  */
 export interface StyleConfig {
   /** `"light"` (the default), `"dark"`, or `"system"`: follows the visitor's setting; `.dark`/`.light` force one. */
@@ -82,8 +106,8 @@ export interface StyleConfig {
   colors?: { light?: Partial<StyleColors>; dark?: Partial<StyleColors> };
   /** The base radius: a size name, or any length. Default `0.625rem`. */
   radius?: "none" | "sm" | "md" | "lg" | "xl" | "full" | (string & {});
-  /** Font stacks. `heading` defaults to `sans`. The sign-in screen loads a family only from WordPress.com's font CDN. */
-  fonts?: { sans?: string; heading?: string; mono?: string };
+  /** Font stacks and optional bundled fonts (local files or WordPress.com CDN families). `heading` defaults to `sans`. */
+  fonts?: { sans?: string; heading?: string; mono?: string; bundle?: (string | BundledFontFace)[] };
   /** Content and wide widths. Default `40rem` and `64rem`. */
   layout?: { contentWidth?: string; wideWidth?: string };
   /** More CSS variables, the same in both modes. Lowercase names. */
@@ -1810,8 +1834,9 @@ export interface ConfigInput<TLocales extends LocalesConfig = LocalesConfig> {
    */
   runtimeSchema?: boolean;
   /**
-   * Who renders the public site. Leave it out for the theme (or `sp/app` when it exists); `false`
-   * for backend only; an external site's `https://` address to point links, previews and feeds there.
+   * By default, SpacePress serves `sp/app` routes and WordPress pages on this site.
+   * Set `false` for backend only or supply an external site's `https://` address to point links,
+   * previews and feeds there.
    */
   frontend?: false | `https://${string}` | `http://localhost${string}` | `http://127.0.0.1${string}`;
   /**
@@ -1831,9 +1856,9 @@ export interface ConfigInput<TLocales extends LocalesConfig = LocalesConfig> {
   /** The site's public identity: title, description, logo, favicon, Open Graph image. */
   meta?: PublicMeta;
   /**
-   * The site's look, compiled at build time into WordPress Global Styles (the public site and the block
-   * editor canvas), Tailwind v4 tokens in `sp/_generated/theme.css`, and `sp/_generated/theme-tokens.css`
-   * for hosts. `sp/theme.json`, when it exists, still applies over it.
+   * The site's look, compiled at build time into runtime CSS custom properties,
+   * Tailwind v4 tokens in `sp/_generated/theme.css`, and `sp/_generated/theme-tokens.css`
+   * for hosts.
    */
   style?: StyleConfig;
   /**

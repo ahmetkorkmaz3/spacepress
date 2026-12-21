@@ -22,17 +22,14 @@ final class Applications {
 		if ( '' === $name || strlen( $name ) > 120 ) {
 			throw new Failure( 'invalid_name', 'Name the application (up to 120 characters).' );
 		}
-		$parts    = wp_parse_url( $redirect );
-		$expected = is_array( $parts )
-			? ( $parts['scheme'] ?? '' ) . '://' . ( $parts['host'] ?? '' ) . ( isset( $parts['port'] ) ? ':' . $parts['port'] : '' )
-			: '';
-		$local    =
+		$parts = wp_parse_url( $redirect );
+		$local =
 			defined( 'SP_IDENTITY_DEV_HTTP' ) &&
 			SP_IDENTITY_DEV_HTTP &&
 			in_array( $parts['host'] ?? '', array( 'localhost', '127.0.0.1', 'app.identity.localhost' ), true );
 		if (
 			! is_array( $parts ) ||
-			$origin !== $expected ||
+			OAuth::origin( $redirect ) !== $origin ||
 			isset( $parts['fragment'] ) ||
 			isset( $parts['user'] ) ||
 			str_contains( $redirect, '*' ) ||
@@ -40,7 +37,7 @@ final class Applications {
 		) {
 			throw new Failure( 'invalid_redirect', 'Register an exact HTTPS callback and its origin.' );
 		}
-		return $db->transaction(
+		$result = $db->transaction(
 			function () use ( $db, $id, $name, $redirect, $origin ) {
 				$existing = $db->row( "SELECT * FROM {$db->prefix}applications WHERE id=%s FOR UPDATE", $id );
 				if ( $existing ) {
@@ -66,5 +63,7 @@ final class Applications {
 				return array( 'id' => $id );
 			}
 		);
+		OAuth::invalidateAllowedOrigins( $db->prefix );
+		return $result;
 	}
 }

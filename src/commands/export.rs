@@ -29,7 +29,6 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitCode, Stdio};
 use std::sync::LazyLock;
-use std::time::Duration;
 
 /// The patterns the export runs over every page, compiled once.
 fn pattern(source: &str) -> regex::Regex {
@@ -87,7 +86,7 @@ fn parse(args: &[String]) -> Result<Flags, String> {
         match a.as_str() {
             "--out" => flags.out = Some(PathBuf::from(value("--out")?)),
             "--subset-fonts" => flags.subset_fonts = true,
-            "--site" => flags.site = Some(value("--site")?),
+            "--site" => flags.site = Some(value("--site")?.trim_end_matches('/').to_string()),
             "--base" => {
                 let base = value("--base")?;
                 let trimmed = base.trim_matches('/');
@@ -142,13 +141,7 @@ fn run(flags: Flags) -> Result<(), String> {
         .project
         .canonicalize()
         .map_err(|e| format!("{}: {e}", flags.project.display()))?;
-    let _frontend = crate::frontend::prepare_styles(&project).map_err(|ds| {
-        ds.iter()
-            .map(|d| crate::diag::render(d, &project).trim_end().to_string())
-            .collect::<Vec<_>>()
-            .join("\n")
-    })?;
-    let built = super::build::build_site(&project, super::build::frozen(false)).map_err(|ds| {
+    let (built, _frontend) = super::build::build_site(&project, super::build::frozen(false)).map_err(|ds| {
         ds.iter()
             .map(|d| crate::diag::render(d, &project).trim_end().to_string())
             .collect::<Vec<_>>()
@@ -172,7 +165,7 @@ fn run(flags: Flags) -> Result<(), String> {
     // The build the pages render from. Local: this checkout's, written as `spacepress build` writes it.
     let (site, credential, _local) = match &flags.site {
         Some(site) => {
-            let site = site.trim_end_matches('/').to_string();
+            let site = site.clone();
             let credential = super::remote::require(&site)
                 .map_err(|e| format!("{e}\n{USAGE}\n{}", super::remote::SIGN_IN))?
                 .credential;
@@ -326,6 +319,8 @@ fn has_style_policy(headers: &BTreeMap<String, String>) -> bool {
 struct Page {
     path: String,
     html: String,
+    /// The page asks robots not to index it: it stays out of the sitemap and llms.txt.
+    noindex: bool,
     has_style_policy: bool,
     markdown: Option<String>,
 }
@@ -359,7 +354,6 @@ struct Export<'a> {
     origin: String,
     home: String,
     flags: &'a Flags,
-    image_paths: Vec<String>,
     listing: &'a Value,
     name: String,
     /// Public actions by name: a client component may call them on `--site`.
@@ -378,19 +372,8 @@ impl<'a> Export<'a> {
                 "{site} says its pages are at {home}, another origin; export from the site's own address"
             ));
         }
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(120)))
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .build()
-            .into();
         Ok(Export {
-            agent,
-            image_paths: schema
-                .app
-                .iter()
-                .flat_map(|app| app.image_paths.values().cloned())
-                .collect(),
+            agent: crate::sync::client::agent(120),
             origin,
             home: home.path().trim_end_matches('/').to_string(),
             flags,
@@ -477,9 +460,11 @@ impl<'a> Export<'a> {
                 }
                 None => None,
             };
+            let html = String::from_utf8_lossy(&body).into_owned();
             pages.push(Page {
                 path,
-                html: String::from_utf8_lossy(&body).into_owned(),
+                noindex: robots_noindex(&html),
+                html,
                 has_style_policy: has_style_policy(&headers),
                 markdown,
             });
@@ -556,13 +541,10 @@ impl<'a> Export<'a> {
                     "{path}{query} answered {status}; the pages reference it, so the export needs it"
                 ));
             }
-            if managed_image(&path, &self.image_paths) && (body.len() > 4 * 1024 * 1024 || !crate::og::valid_png(&body))
-            {
+            if managed_image(&path) && (body.len() > 4 * 1024 * 1024 || !crate::og::valid_png(&body)) {
                 return Err(format!("{path}: expected a PNG no larger than 4 MiB"));
             }
-            let output = stage
-                .path()
-                .join(asset_file(&exported_asset(&path, &self.image_paths))?);
+            let output = stage.path().join(asset_file(&exported_asset(&path))?);
             let mut body = body;
             if path.ends_with(".css") || crate::assets::is_javascript(&path) {
                 let text = String::from_utf8_lossy(&body);
@@ -742,7 +724,7 @@ impl<'a> Export<'a> {
             let whole = m.get(0).expect("match");
             let name = m[1].to_ascii_lowercase();
             let value = m.get(3).or(m.get(4)).expect("value").as_str();
-            let decoded = value.replace("&#038;", "&").replace("&amp;", "&");
+            let decoded = unescape_amp(value);
             out.push_str(&html[last..whole.start()]);
             last = whole.end();
             let quote = if m.get(3).is_some() { '"' } else { '\'' };
@@ -756,15 +738,14 @@ impl<'a> Export<'a> {
             let file = path.rsplit('/').next().unwrap_or_default().contains('.')
                 && !path.ends_with(".md")
                 && !path.ends_with(".php");
-            let new = if name != "action" && managed_image(path, &self.image_paths) {
+            let new = if name != "action" && managed_image(path) {
                 self.image_url(assets, path, suffix)
             } else if file {
                 if name == "action" {
                     out.push_str(whole.as_str());
                     continue;
                 }
-                record_asset(assets, path, suffix);
-                format!("{}{path}{}", self.flags.base, version_suffix(suffix))
+                self.asset_url(assets, path, suffix)
             } else {
                 let target = path.trim_end_matches('/');
                 let target = if target.is_empty() { "/" } else { target };
@@ -785,12 +766,7 @@ impl<'a> Export<'a> {
                             .iter()
                             .any(|h| target == *h || target.starts_with(&format!("{h}/")))
                     {
-                        out.push_str(&format!(
-                            "{}={quote}{}{}{suffix}{quote}",
-                            &m[1],
-                            site.trim_end_matches('/'),
-                            target
-                        ));
+                        out.push_str(&format!("{}={quote}{site}{target}{suffix}{quote}", &m[1]));
                         continue;
                     }
                     refusals.push(format!(
@@ -818,14 +794,13 @@ impl<'a> Export<'a> {
                     .map(|candidate| {
                         let candidate = candidate.trim();
                         let (url, descriptor) = candidate.split_once(char::is_whitespace).unwrap_or((candidate, ""));
-                        match self.local_path(&url.replace("&#038;", "&").replace("&amp;", "&")) {
+                        match self.local_path(&unescape_amp(url)) {
                             Some(local) => {
                                 let (path, suffix) = split_suffix(&local);
-                                let url = if managed_image(path, &self.image_paths) {
+                                let url = if managed_image(path) {
                                     self.image_url(assets, path, suffix)
                                 } else {
-                                    record_asset(assets, path, suffix);
-                                    format!("{}{path}{}", self.flags.base, version_suffix(suffix))
+                                    self.asset_url(assets, path, suffix)
                                 };
                                 format!("{} {descriptor}", url.replace('&', "&amp;"))
                                     .trim_end()
@@ -840,11 +815,18 @@ impl<'a> Export<'a> {
             .into_owned()
     }
 
+    /// A plain file of the export, recorded for fetching: its URL under `--base`, with the kept
+    /// version suffix.
+    fn asset_url(&self, assets: &mut Assets, path: &str, suffix: &str) -> String {
+        record_asset(assets, path, suffix);
+        format!("{}{path}{}", self.flags.base, version_suffix(suffix))
+    }
+
     /// Fetch the live URL including its query. Only the exported URL gets the file extension and fragment.
     fn image_url(&self, assets: &mut Assets, path: &str, suffix: &str) -> String {
         let query = suffix.split('#').next().unwrap_or_default();
         assets.images.insert((path.to_owned(), query.to_owned()));
-        format!("{}{}{suffix}", self.flags.base, exported_asset(path, &self.image_paths))
+        format!("{}{}{suffix}", self.flags.base, exported_asset(path))
     }
 
     /// `<link rel="canonical">` and Open Graph and Twitter URLs name where the export is served:
@@ -866,13 +848,7 @@ impl<'a> Export<'a> {
             let Some(m) = content.captures(tag) else {
                 return tag.to_string();
             };
-            let value = m
-                .get(2)
-                .or(m.get(3))
-                .expect("value")
-                .as_str()
-                .replace("&#038;", "&")
-                .replace("&amp;", "&");
+            let value = unescape_amp(m.get(2).or(m.get(3)).expect("value").as_str());
             match (self.local_path(&value), &self.flags.site_url) {
                 (Some(local), Some(site)) => {
                     let target = if c[1].to_ascii_lowercase().contains(":image") {
@@ -914,8 +890,7 @@ impl<'a> Export<'a> {
                     for value in imports.values_mut() {
                         if let Some(local) = value.as_str().and_then(|u| self.local_path(u)) {
                             let (path, suffix) = split_suffix(&local);
-                            record_asset(assets, path, suffix);
-                            *value = Value::String(format!("{}{path}{}", self.flags.base, version_suffix(suffix)));
+                            *value = Value::String(self.asset_url(assets, path, suffix));
                         }
                     }
                 }
@@ -953,7 +928,7 @@ impl<'a> Export<'a> {
                 && let (Some(site), Some(root)) = (&self.flags.site, data.get("root").and_then(Value::as_str))
                 && let Some(local) = self.local_path(root)
             {
-                data["root"] = Value::String(format!("{}{local}", site.trim_end_matches('/')));
+                data["root"] = Value::String(format!("{site}{local}"));
                 changed = true;
             }
             if let Some(namespaces) = data.get_mut("config").and_then(Value::as_object_mut) {
@@ -970,7 +945,7 @@ impl<'a> Export<'a> {
                             Some(site) => {
                                 // Absolute on the hosted site, which answers it cross-origin (the API's CORS).
                                 if let Some(local) = url.as_str().and_then(|u| self.local_path(u)) {
-                                    *url = Value::String(format!("{}{}", site.trim_end_matches('/'), local));
+                                    *url = Value::String(format!("{site}{local}"));
                                     changed = true;
                                 }
                             }
@@ -1023,7 +998,7 @@ impl<'a> Export<'a> {
                 continue;
             };
             let (path, suffix) = split_suffix(&local);
-            if managed_image(path, &self.image_paths) {
+            if managed_image(path) {
                 out.push_str(&text[last..reference.start()]);
                 out.push_str(&self.image_url(assets, path, suffix));
                 last = reference.end();
@@ -1134,7 +1109,7 @@ impl<'a> Export<'a> {
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
         );
         for page in pages {
-            if robots_noindex(&page.html) {
+            if page.noindex {
                 continue;
             }
             out.push_str(&format!(
@@ -1151,10 +1126,7 @@ impl<'a> Export<'a> {
             "# {}\n\nEvery page has a Markdown version at its URL plus `.md`.\n\n## Pages\n\n",
             self.name
         );
-        for page in pages
-            .iter()
-            .filter(|p| p.markdown.is_some() && !robots_noindex(&p.html))
-        {
+        for page in pages.iter().filter(|p| p.markdown.is_some() && !p.noindex) {
             let title = page
                 .markdown
                 .as_deref()
@@ -1181,6 +1153,11 @@ fn robots_noindex(html: &str) -> bool {
 
 fn xml(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// An attribute value's `&amp;` and `&#038;` as `&`: how WordPress escapes a URL's query.
+fn unescape_amp(value: &str) -> String {
+    value.replace("&#038;", "&").replace("&amp;", "&")
 }
 
 /// `/a/b?x#y` → (`/a/b`, `?x#y`).
@@ -1252,14 +1229,12 @@ fn file_of(path: &str, extension: &str) -> Result<PathBuf, String> {
 
 // Live card URLs avoid host rules that make all PNGs immutable. The exported
 // file needs an extension so a static host can infer its media type.
-fn managed_image(path: &str, paths: &[String]) -> bool {
-    (path.starts_with("/__sp/og/") && path.ends_with("/image"))
-        || (!path.rsplit('/').next().unwrap_or("").contains('.')
-            && paths.iter().any(|pattern| crate::app::image_overlaps(pattern, path)))
+fn managed_image(path: &str) -> bool {
+    path.starts_with("/__sp/og/") && path.ends_with("/image")
 }
 
-fn exported_asset(path: &str, paths: &[String]) -> String {
-    if managed_image(path, paths) {
+fn exported_asset(path: &str) -> String {
+    if managed_image(path) {
         format!("{path}.png")
     } else {
         path.to_string()
@@ -1338,7 +1313,7 @@ fn output_dir(project: &Path, layout: &crate::layout::Layout, out: Option<&Path>
                 .filter(|n| *n != "." && *n != "..")
                 .ok_or("--out names a folder, like dist/static")?
                 .to_owned();
-            let parent = normalize_path(absolute.parent().ok_or("--out needs a parent folder")?);
+            let parent = crate::loader::normalize_path(absolute.parent().ok_or("--out needs a parent folder")?);
             let parent = parent.canonicalize().unwrap_or(parent);
             parent.join(name)
         }
@@ -1374,21 +1349,6 @@ fn output_dir(project: &Path, layout: &crate::layout::Layout, out: Option<&Path>
     Ok(out)
 }
 
-/// `a/./b/../c` without touching the disk (the folder may not exist yet).
-fn normalize_path(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
 /// JSON safe inside a `<script>` element, as WordPress writes it (`JSON_HEX_TAG | JSON_HEX_AMP`):
 /// editor text in state can never close the element.
 fn script_json(value: &Value) -> String {
@@ -1402,6 +1362,7 @@ fn script_json(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn page_paths_map_to_the_files_static_hosts_serve() {
@@ -1487,25 +1448,24 @@ mod tests {
                 ("/covers/news.png".into(), "?slug=two".into())
             ])
         );
-        assert_eq!(exported_asset("/__sp/og/image", &[]), "/__sp/og/image.png");
+        assert_eq!(exported_asset("/__sp/og/image"), "/__sp/og/image.png");
     }
 
     #[test]
     fn managed_card_references_match_the_exported_png() {
         let listing = serde_json::json!({"home":"https://render.test/site"});
         let flags = parse(&["--base".into(), "/docs".into()]).unwrap();
-        let mut export = Export::new(
+        let export = Export::new(
             "https://render.test",
             &flags,
             &crate::schema::Schema::default(),
             &listing,
         )
         .unwrap();
-        export.image_paths.push("/cards/:slug/image".into());
         let html = concat!(
             r#"<img src="/site/__sp/og/news/image" srcset="/site/__sp/og/news/image 1x, /site/ordinary.png 2x">"#,
-            r#"<link imagesrcset="https://render.test/site/cards/news/image?x=a&amp;y=b#preview 640w">"#,
-            r#"<style>.banner{background:url('/site/cards/news/image?x=two')}</style>"#,
+            r#"<link imagesrcset="https://render.test/site/__sp/og/news/image?x=a&amp;y=b#preview 640w">"#,
+            r#"<style>.banner{background:url('/site/__sp/og/news/image?x=two')}</style>"#,
         );
         let mut assets = Assets::default();
         let mut refusals = Vec::new();
@@ -1522,16 +1482,16 @@ mod tests {
             output,
             concat!(
                 r#"<img src="/docs/__sp/og/news/image.png" srcset="/docs/__sp/og/news/image.png 1x, /docs/ordinary.png 2x">"#,
-                r#"<link imagesrcset="/docs/cards/news/image.png?x=a&amp;y=b#preview 640w">"#,
-                r#"<style>.banner{background:url('/docs/cards/news/image.png?x=two')}</style>"#,
+                r#"<link imagesrcset="/docs/__sp/og/news/image.png?x=a&amp;y=b#preview 640w">"#,
+                r#"<style>.banner{background:url('/docs/__sp/og/news/image.png?x=two')}</style>"#,
             )
         );
         assert_eq!(
             assets.images,
             AssetRequests::from([
                 ("/__sp/og/news/image".into(), String::new()),
-                ("/cards/news/image".into(), "?x=a&y=b".into()),
-                ("/cards/news/image".into(), "?x=two".into()),
+                ("/__sp/og/news/image".into(), "?x=a&y=b".into()),
+                ("/__sp/og/news/image".into(), "?x=two".into()),
             ])
         );
         assert_eq!(assets.files, BTreeMap::from([("/ordinary.png".into(), String::new())]));
@@ -1539,8 +1499,8 @@ mod tests {
         let mut dependencies = Assets::default();
         let css = export.rewrite_styles(
             concat!(
-                "body{background:url( ../cards/news/image ),url(./bg.png),",
-                "url(https://external.test/cards/news/image),url(../cards/news/image?color=blue#full)}"
+                "body{background:url( ../__sp/og/news/image ),url(./bg.png),",
+                "url(https://external.test/__sp/og/news/image),url(../__sp/og/news/image?color=blue#full)}"
             ),
             "/styles/main.css",
             &mut dependencies,
@@ -1548,15 +1508,15 @@ mod tests {
         assert_eq!(
             css,
             concat!(
-                "body{background:url( /docs/cards/news/image.png ),url(./bg.png),",
-                "url(https://external.test/cards/news/image),url(/docs/cards/news/image.png?color=blue#full)}"
+                "body{background:url( /docs/__sp/og/news/image.png ),url(./bg.png),",
+                "url(https://external.test/__sp/og/news/image),url(/docs/__sp/og/news/image.png?color=blue#full)}"
             )
         );
         assert_eq!(
             dependencies.requests(),
             AssetRequests::from([
-                ("/cards/news/image".into(), String::new()),
-                ("/cards/news/image".into(), "?color=blue".into()),
+                ("/__sp/og/news/image".into(), String::new()),
+                ("/__sp/og/news/image".into(), "?color=blue".into()),
                 ("/styles/bg.png".into(), String::new()),
             ])
         );
@@ -1672,8 +1632,8 @@ mod tests {
                             r#"<link rel="stylesheet" href="/site/app.css">"#,
                         ),
                     ),
-                    "/site/app.css" => ("200 OK", "a{background:url(/site/cards/header/image)}"),
-                    "/site/__sp/og/image" | "/site/preview.jpg" | "/site/cards/header/image" => ("200 OK", ""),
+                    "/site/app.css" => ("200 OK", "a{background:url(/site/__sp/og/header/image)}"),
+                    "/site/__sp/og/image" | "/site/preview.jpg" | "/site/__sp/og/header/image" => ("200 OK", ""),
                     "/site/scripts/main.mjs" => ("200 OK", serve.as_str()),
                     "/site/scripts/config.mjs?build=blue" => ("200 OK", "export default 1;"),
                     "/site/scripts/config.mjs?build=green" if conflicting => ("200 OK", "export default 2;"),
@@ -1683,7 +1643,7 @@ mod tests {
                     _ => ("404 Not Found", ""),
                 };
                 let body = match target.as_str() {
-                    "/site/__sp/og/image" | "/site/cards/header/image" => card.as_slice(),
+                    "/site/__sp/og/image" | "/site/__sp/og/header/image" => card.as_slice(),
                     "/site/preview.jpg" => b"ordinary image",
                     _ => body.as_bytes(),
                 };
@@ -1706,8 +1666,7 @@ mod tests {
         ])
         .unwrap();
         let listing = serde_json::json!({"home": format!("{origin}/site"), "urls": [{"path": "/"}]});
-        let mut export = Export::new(&origin, &flags, &crate::schema::Schema::default(), &listing).unwrap();
-        export.image_paths.push("/cards/:slug/image".into());
+        let export = Export::new(&origin, &flags, &crate::schema::Schema::default(), &listing).unwrap();
         let temp = tempfile::tempdir().unwrap();
         let out = temp.path().join("out");
         let result = export.write(&out);
@@ -1734,10 +1693,10 @@ mod tests {
             "{html}"
         );
         assert_eq!(std::fs::read(out.join("__sp/og/image.png")).unwrap(), png);
-        assert_eq!(std::fs::read(out.join("cards/header/image.png")).unwrap(), png);
+        assert_eq!(std::fs::read(out.join("__sp/og/header/image.png")).unwrap(), png);
         assert_eq!(
             std::fs::read_to_string(out.join("app.css")).unwrap(),
-            "a{background:url(/docs/cards/header/image.png)}"
+            "a{background:url(/docs/__sp/og/header/image.png)}"
         );
         assert_eq!(std::fs::read(out.join("preview.jpg")).unwrap(), b"ordinary image");
         let main = std::fs::read_to_string(out.join("scripts/main.mjs")).unwrap();

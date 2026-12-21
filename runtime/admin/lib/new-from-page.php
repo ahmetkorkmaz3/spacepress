@@ -16,8 +16,7 @@ function sp_admin_can_copy_page( int $id ): bool {
 	if ( ! is_user_logged_in() || null !== AgentScope::current() || ! $source instanceof WP_Post
 		|| 'page' !== $source->post_type || ! in_array( $source->post_status, array( 'publish', 'draft' ), true )
 		|| '' !== $source->post_password || ! current_user_can( 'read_post', $id ) || ! current_user_can( 'edit_post', $id )
-		|| ! current_user_can( get_post_type_object( 'page' )->cap->create_posts ) || null !== CoreAccess::collection( 'page' )
-		|| ! method_exists( AppRouter::class, 'page_layout_key' ) ) {
+		|| ! current_user_can( get_post_type_object( 'page' )->cap->create_posts ) || null !== CoreAccess::collection( 'page' ) ) {
 		return false;
 	}
 	// Guarded app documents must never become public just by copying their blocks.
@@ -33,9 +32,22 @@ function sp_admin_copy_page( WP_REST_Request $request ): WP_REST_Response|WP_Err
 	if ( '' === $title || '' === $slug ) {
 		return new WP_Error( 'invalid_page', __( 'Enter a page title and a valid slug.', 'spacepress-admin' ), array( 'status' => 400 ) );
 	}
-	$router = AppRouter::instance();
-	if ( ( null !== $router && ! $router->allows_native_page( '/' . $slug ) )
-		|| wp_unique_post_slug( $slug, 0, 'publish', 'page', 0 ) !== $slug || get_page_by_path( $slug ) ) {
+	global $wpdb, $wp_rewrite;
+	$router          = AppRouter::instance();
+	$feeds           = is_array( $wp_rewrite->feeds ?? null ) ? $wp_rewrite->feeds : array();
+	$pagination_base = is_string( $wp_rewrite->pagination_base ?? null ) ? $wp_rewrite->pagination_base : 'page';
+	$quoted          = preg_quote( $pagination_base, '@' );
+	$slug_reserved   = in_array( $slug, $feeds, true )
+		|| 'embed' === $slug
+		|| 1 === preg_match( "@^({$quoted})?\d+$@", $slug )
+		|| (bool) apply_filters( 'wp_unique_post_slug_is_bad_hierarchical_slug', false, $slug, 'page', 0 );
+	$slug_taken      = $slug_reserved || null !== $wpdb->get_var(
+		$wpdb->prepare(
+			"SELECT ID FROM {$wpdb->posts} WHERE post_name = %s AND post_type IN ('page', 'attachment') AND post_parent = 0 AND post_status <> 'trash' LIMIT 1",
+			$slug
+		)
+	);
+	if ( ( null !== $router && ! $router->allows_native_page( '/' . $slug ) ) || $slug_taken ) {
 		return new WP_Error( 'page_slug_taken', __( 'This address is already in use. Choose another slug.', 'spacepress-admin' ), array( 'status' => 409 ) );
 	}
 

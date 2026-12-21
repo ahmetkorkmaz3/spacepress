@@ -13,10 +13,27 @@ pub use dynamic::render_image;
 
 use crate::meta::{Image, Resolved as Meta};
 use crate::style::Resolved as Style;
-use std::sync::OnceLock;
-use takumi::prelude::{FontResource, FontSource, Fonts, ImageSource, Node, OutputFormat, RenderOptions, Viewport};
+use std::sync::{Arc, OnceLock};
+use takumi::prelude::{
+    FontOverride, FontResource, FontSource, FontStyle, Fonts, GenericFamily, ImageSource, Node, OutputFormat,
+    RenderOptions, Viewport,
+};
 
 type Result<T> = std::result::Result<T, String>;
+
+/// A bundled or host-supplied font face passed to Takumi alongside the embedded Inter fallback.
+#[derive(Debug, Clone, Copy)]
+pub struct CustomFont<'a> {
+    pub family: Option<&'a str>,
+    pub weight: Option<f32>,
+    pub style: Option<&'a str>,
+    pub bytes: &'a [u8],
+}
+
+/// The container elements a card may use, besides `<img>`, at build time and at request time.
+const CARD_ELEMENTS: &[&str] = &[
+    "div", "span", "p", "h1", "h2", "h3", "h4", "h5", "h6", "section", "header", "footer", "main",
+];
 
 /// The card's size, the Open Graph image size most sites read.
 pub const WIDTH: u32 = 1200;
@@ -25,20 +42,44 @@ pub const HEIGHT: u32 = 630;
 const INTER_REGULAR: &[u8] = include_bytes!("og-fonts/Inter-Regular.woff2");
 const INTER_BOLD: &[u8] = include_bytes!("og-fonts/Inter-Bold.woff2");
 
+fn base_fonts() -> Result<Fonts> {
+    let mut fonts = Fonts::default();
+    for bytes in [INTER_REGULAR, INTER_BOLD] {
+        fonts
+            .register(FontResource::new(FontSource::from_static(bytes)).generic_family(GenericFamily::SANS_SERIF))
+            .map_err(|e| format!("the bundled Inter font doesn't load: {e}"))?;
+    }
+    Ok(fonts)
+}
+
 fn fonts() -> Result<&'static Fonts> {
     static FONTS: OnceLock<Result<Fonts>> = OnceLock::new();
-    FONTS
-        .get_or_init(|| {
-            let mut fonts = Fonts::default();
-            for bytes in [INTER_REGULAR, INTER_BOLD] {
-                fonts
-                    .register(FontResource::new(FontSource::from_static(bytes)))
-                    .map_err(|e| format!("the bundled Inter font doesn't load: {e}"))?;
-            }
-            Ok(fonts)
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+    FONTS.get_or_init(base_fonts).as_ref().map_err(Clone::clone)
+}
+
+pub(crate) fn fonts_with_custom(custom: &[CustomFont<'_>]) -> Result<Fonts> {
+    let mut fonts = base_fonts()?;
+    for face in custom {
+        let mut resource = FontResource::new(face.bytes);
+        if face.family.is_some() || face.weight.is_some() || face.style.is_some() {
+            let style = match face.style {
+                Some("italic") => Some(FontStyle::italic()),
+                Some("normal") => Some(FontStyle::normal()),
+                _ => None,
+            };
+            resource = resource.override_info(FontOverride {
+                family_name: face.family.map(Arc::<str>::from),
+                weight: face.weight,
+                style,
+                width: None,
+                axes: Vec::new(),
+            });
+        }
+        fonts
+            .register(resource)
+            .map_err(|e| format!("bundled font `{}` doesn't load: {e}", face.family.unwrap_or("face")))?;
+    }
+    Ok(fonts)
 }
 
 fn css(css: &str) -> Result<takumi::prelude::Style> {
@@ -46,8 +87,38 @@ fn css(css: &str) -> Result<takumi::prelude::Style> {
         .map_err(|e| format!("the card's style `{css}` isn't one takumi reads: {e}"))
 }
 
+/// Refuses card sizes outside what the request-time renderers accept.
+fn check_dimensions(width: u32, height: u32) -> Result<()> {
+    if !(16..=2048).contains(&width) || !(16..=2048).contains(&height) {
+        return Err("image dimensions must be between 16 and 2048".into());
+    }
+    Ok(())
+}
+
+/// Reads at most `limit` bytes; `None` when the input is longer than that.
+fn read_capped(input: impl std::io::Read, limit: u64) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    input.take(limit + 1).read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= limit).then_some(bytes))
+}
+
 fn png(node: Node, width: u32, height: u32, images: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>> {
     png_with_fonts(node, width, height, images, fonts()?)
+}
+
+fn png_with_custom(
+    node: Node,
+    width: u32,
+    height: u32,
+    images: Vec<(String, Vec<u8>)>,
+    custom: &[CustomFont<'_>],
+) -> Result<Vec<u8>> {
+    if custom.is_empty() {
+        return png(node, width, height, images);
+    }
+    let fonts = fonts_with_custom(custom)?;
+    png_with_fonts(node, width, height, images, &fonts)
 }
 
 /// Hosts can supply their existing font set without changing previously published cards.
@@ -102,11 +173,15 @@ fn drawable_logo(meta: &Meta) -> Option<(&str, &[u8])> {
 /// The default card for a site: its title (and description) on the style's background, with its
 /// logo when the logo is an image file in the build. A 1200×630 PNG.
 pub fn render_default_og_card(meta: &Meta, style: &Style) -> Result<Vec<u8>> {
-    let colors = if style.appearance == crate::style::Appearance::Dark {
-        &style.dark
-    } else {
-        &style.light
-    };
+    render_default_og_card_with_fonts(meta, style, &[])
+}
+
+pub fn render_default_og_card_with_fonts(
+    meta: &Meta,
+    style: &Style,
+    custom_fonts: &[CustomFont<'_>],
+) -> Result<Vec<u8>> {
+    let colors = style.colors();
     let background = color(&colors["background"], "#ffffff");
     let foreground = color(&colors["foreground"], "#0a0a0a");
     let muted = color(&colors["muted-foreground"], "#525252");
@@ -126,8 +201,18 @@ pub fn render_default_og_card(meta: &Meta, style: &Style) -> Result<Vec<u8>> {
         29..=56 => 72,
         _ => 56,
     };
+    let body_font = if custom_fonts.is_empty() {
+        "Inter".to_string()
+    } else {
+        format!("{}, Inter", style.sans)
+    };
+    let heading_font = if custom_fonts.is_empty() {
+        String::new()
+    } else {
+        format!(" font-family: {}, Inter;", style.heading)
+    };
     children.push(Node::text(title).with_style(css(&format!(
-        "font-size: {size}px; font-weight: 700; line-height: 1.1; letter-spacing: -0.02em; color: {foreground};"
+        "font-size: {size}px; font-weight: 700; line-height: 1.1; letter-spacing: -0.02em; color: {foreground};{heading_font}"
     ))?));
     if let Some(description) = &meta.description {
         children.push(Node::text(description.clone()).with_style(css(&format!(
@@ -136,9 +221,9 @@ pub fn render_default_og_card(meta: &Meta, style: &Style) -> Result<Vec<u8>> {
     }
     let card = Node::container(children).with_style(css(&format!(
         "display: flex; flex-direction: column; justify-content: center; width: 100%; height: 100%; \
-         padding: 80px 96px; background-color: {background}; border-bottom: 16px solid {primary}; font-family: Inter;"
+         padding: 80px 96px; background-color: {background}; border-bottom: 16px solid {primary}; font-family: {body_font};"
     ))?);
-    png(card, WIDTH, HEIGHT, images)
+    png_with_custom(card, WIDTH, HEIGHT, images, custom_fonts)
 }
 
 /// Renders a takumi node tree given as JSON to a PNG of `width`×`height`, with the bundled fonts.
@@ -149,8 +234,12 @@ pub fn render_og_node_tree(
     height: u32,
     images: Vec<(String, Vec<u8>)>,
 ) -> Result<Vec<u8>> {
-    let node: Node = serde_json::from_value(tree.clone()).map_err(|e| format!("this isn't a takumi node tree: {e}"))?;
-    png(node, width, height, images)
+    png(node(tree)?, width, height, images)
+}
+
+fn node(tree: &serde_json::Value) -> Result<Node> {
+    use serde::Deserialize;
+    Node::deserialize(tree).map_err(|e| format!("this isn't a takumi node tree: {e}"))
 }
 
 /// `opengraph-image.tsx`'s card as a takumi node tree. The file's default export returns JSX made of
@@ -189,11 +278,7 @@ pub fn opengraph_tree(source: &str, meta: &Meta, style: &Style) -> Result<serde_
             _ => String::new(),
         })
         .collect();
-    let colors = if style.appearance == crate::style::Appearance::Dark {
-        &style.dark
-    } else {
-        &style.light
-    };
+    let colors = style.colors();
     let scope = Scope {
         meta,
         style,
@@ -295,10 +380,7 @@ impl Scope<'_> {
             node.insert("src".into(), src.ok_or("opengraph-image.tsx: `<img>` needs a `src`")?);
             return Ok(serde_json::Value::Object(node));
         }
-        if !matches!(
-            tag,
-            "div" | "span" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "section" | "header" | "footer" | "main"
-        ) {
+        if !CARD_ELEMENTS.contains(&tag) {
             return Err(format!(
                 "opengraph-image.tsx can't draw `<{tag}>`; use div, span, p, h1–h6 or img"
             ));
@@ -491,6 +573,25 @@ fn site_card_source(dir: &str, read: impl Fn(&str) -> Option<String>) -> Option<
     (!crate::app::uses_image_props(&source)).then_some((app, source))
 }
 
+/// The project's `opengraph-image.tsx` card, if it has one, as a node tree with the image bytes
+/// it may draw (the logo, as `asset:<file>`).
+#[allow(clippy::type_complexity)]
+fn site_card(
+    meta: &Meta,
+    style: &Style,
+    dir: &str,
+    read: impl Fn(&str) -> Option<String>,
+) -> Result<Option<(serde_json::Value, Vec<(String, Vec<u8>)>)>> {
+    let Some((rel, source)) = site_card_source(dir, read) else {
+        return Ok(None);
+    };
+    let tree = opengraph_tree(&source, meta, style).map_err(|e| e.replacen("opengraph-image.tsx", &rel, 1))?;
+    let images = drawable_logo(meta)
+        .map(|(file, bytes)| vec![(format!("asset:{file}"), bytes.to_vec())])
+        .unwrap_or_default();
+    Ok(Some((tree, images)))
+}
+
 /// Validates `opengraph-image.tsx` (and reads it through `read` so source capture records it)
 /// and any drawable logo bytes without decoding fonts or rasterizing a PNG.
 pub(crate) fn validate_card(
@@ -499,12 +600,10 @@ pub(crate) fn validate_card(
     dir: &str,
     read: impl Fn(&str) -> Option<String>,
 ) -> Result<()> {
-    if let Some((rel, source)) = site_card_source(dir, read) {
-        let tree = opengraph_tree(&source, meta, style).map_err(|e| e.replacen("opengraph-image.tsx", &rel, 1))?;
-        let _: Node = serde_json::from_value(tree).map_err(|e| format!("this isn't a takumi node tree: {e}"))?;
-        if let Some((file, bytes)) = drawable_logo(meta) {
-            ImageSource::from_bytes(bytes)
-                .map_err(|e| format!("the card's image `asset:{file}` doesn't decode: {e}"))?;
+    if let Some((tree, images)) = site_card(meta, style, dir, read)? {
+        node(&tree)?;
+        for (src, bytes) in images {
+            ImageSource::from_bytes(&bytes).map_err(|e| format!("the card's image `{src}` doesn't decode: {e}"))?;
         }
         return Ok(());
     }
@@ -521,17 +620,99 @@ pub(crate) fn validate_card(
 /// with its meta and style, else the default card when `meta` has a title and no Open Graph image.
 /// `read` returns a project file's source by its project-relative path.
 pub fn card(meta: &Meta, style: &Style, dir: &str, read: impl Fn(&str) -> Option<String>) -> Result<Option<Vec<u8>>> {
-    if let Some((rel, source)) = site_card_source(dir, read) {
-        let tree = opengraph_tree(&source, meta, style).map_err(|e| e.replacen("opengraph-image.tsx", &rel, 1))?;
-        let images = drawable_logo(meta)
-            .map(|(file, bytes)| vec![(format!("asset:{file}"), bytes.to_vec())])
-            .unwrap_or_default();
-        return render_og_node_tree(&tree, WIDTH, HEIGHT, images).map(Some);
+    card_with_fonts(meta, style, dir, &[], read)
+}
+
+pub fn card_with_fonts(
+    meta: &Meta,
+    style: &Style,
+    dir: &str,
+    custom_fonts: &[CustomFont<'_>],
+    read: impl Fn(&str) -> Option<String>,
+) -> Result<Option<Vec<u8>>> {
+    if let Some((tree, images)) = site_card(meta, style, dir, read)? {
+        let mut stacks = Vec::new();
+        font_families(&tree, &mut stacks);
+        let fonts = named(custom_fonts, &stacks);
+        return png_with_custom(node(&tree)?, WIDTH, HEIGHT, images, &fonts).map(Some);
     }
     if meta.og_image.is_some() || meta.title.is_none() {
         return Ok(None);
     }
-    render_default_og_card(meta, style).map(Some)
+    // The default card sets its text in the sans and heading stacks.
+    let fonts = named(custom_fonts, &[style.sans.as_str(), style.heading.as_str()]);
+    render_default_og_card_with_fonts(meta, style, &fonts).map(Some)
+}
+
+/// Every `fontFamily` value in a card's node tree, and the family list of every `font` shorthand.
+fn font_families<'a>(tree: &'a serde_json::Value, out: &mut Vec<&'a str>) {
+    match tree {
+        serde_json::Value::Object(map) => {
+            for (key, value) in map {
+                match value {
+                    serde_json::Value::String(stack) if key == "fontFamily" => out.push(stack),
+                    serde_json::Value::String(font) if key == "font" => out.push(shorthand_families(font)),
+                    _ => font_families(value, out),
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|item| font_families(item, out)),
+        _ => {}
+    }
+}
+
+/// The faces of the families `stacks` (`font-family` or `font` values) name: the only bundled
+/// faces a card can draw with.
+fn named<'a>(fonts: &[CustomFont<'a>], stacks: &[&str]) -> Vec<CustomFont<'a>> {
+    let mut total = 0usize;
+    fonts
+        .iter()
+        .filter(|font| {
+            font.family.is_some_and(|family| {
+                stacks
+                    .iter()
+                    .any(|stack| crate::fonts::stack_families(stack).any(|name| name.eq_ignore_ascii_case(family)))
+            })
+        })
+        .filter(|font| {
+            let fits = total + font.bytes.len() <= crate::fonts::MAX_CARD_FONT_BYTES;
+            if fits {
+                total += font.bytes.len();
+            }
+            fits
+        })
+        .copied()
+        .collect()
+}
+
+/// The family list of a CSS `font` shorthand: what follows its size (`italic 700 64px/1.2 Brand,
+/// serif` → `Brand, serif`). Matches `SpacePress\Wp\ImageAssets::shorthand_families`.
+fn shorthand_families(font: &str) -> &str {
+    const SIZES: [&str; 10] = [
+        "xx-small",
+        "x-small",
+        "small",
+        "medium",
+        "large",
+        "x-large",
+        "xx-large",
+        "xxx-large",
+        "smaller",
+        "larger",
+    ];
+    let mut rest = font.trim_start();
+    while let Some(end) = rest.find(char::is_whitespace) {
+        let (token, after) = rest.split_at(end);
+        let size = token.split('/').next().unwrap_or_default();
+        let digits = size.trim_end_matches(|c: char| c.is_ascii_alphabetic() || c == '%');
+        let length =
+            digits.len() < size.len() && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit() || c == '.');
+        if length || SIZES.iter().any(|k| k.eq_ignore_ascii_case(size)) {
+            return after.trim_start();
+        }
+        rest = after.trim_start();
+    }
+    font
 }
 
 #[cfg(test)]
@@ -574,6 +755,61 @@ mod tests {
             render_default_og_card(&meta, &dark).unwrap(),
             "the colors come from the style"
         );
+    }
+
+    #[test]
+    fn a_card_loads_only_the_faces_of_families_it_names() {
+        let face = |family: &'static str| CustomFont {
+            family: Some(family),
+            weight: None,
+            style: None,
+            bytes: INTER_REGULAR,
+        };
+        let fonts = [face("Brand"), face("Brand"), face("Code"), face("Display")];
+        let style = crate::style::Config::from_json(&serde_json::json!({
+            "fonts": { "sans": "Brand, 'Brand Fallback', sans-serif", "heading": "Display, serif" }
+        }))
+        .unwrap()
+        .resolve();
+        let source = r#"export default function Image(meta, style) {
+  return <div style={{ display: "flex", fontFamily: style.fonts.sans }}><span style={{ fontFamily: "'Code', monospace" }}>{meta.title}</span><p style={{ font: "700 64px Display" }}>!</p></div>;
+}"#;
+        let tree = opengraph_tree(source, &Meta::default(), &style).unwrap();
+        let mut stacks = Vec::new();
+        font_families(&tree, &mut stacks);
+        fn families(chosen: Vec<CustomFont<'static>>) -> Vec<&'static str> {
+            chosen.iter().map(|f| f.family.unwrap()).collect()
+        }
+        assert_eq!(families(named(&fonts, &stacks)), ["Brand", "Brand", "Code", "Display"]);
+        // The default card sets text in the sans and heading stacks only.
+        assert_eq!(
+            families(named(&fonts, &[style.sans.as_str(), style.heading.as_str()])),
+            ["Brand", "Brand", "Display"]
+        );
+        assert!(named(&fonts, &["Inter"]).is_empty());
+        // Whole names only: `Brand Display` is not `Brand` or `Display`.
+        assert!(named(&fonts, &["'Brand Display', serif"]).is_empty());
+        assert_eq!(
+            shorthand_families("italic 700 64px/1.2 'Code', monospace"),
+            "'Code', monospace"
+        );
+        assert_eq!(shorthand_families("bold large Brand 2 Display"), "Brand 2 Display");
+        // A digit in a family name isn't a size.
+        assert!(named(&fonts, &["'Brand 2 Display', serif"]).is_empty());
+        // A stack naming a fallback face the renderer doesn't have still draws.
+        let card = card_with_fonts(
+            &Meta {
+                title: Some("Fonts".into()),
+                ..Meta::default()
+            },
+            &style,
+            "sp",
+            &fonts,
+            |_| None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(size(&card), (WIDTH, HEIGHT));
     }
 
     #[test]

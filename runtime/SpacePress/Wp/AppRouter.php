@@ -41,8 +41,8 @@ use SpacePress\Viewer;
  * WordPress resolves a query.
  *
  * When `sp/app/` exists, SpacePress owns the front end: a URL no route matches renders
- * `not-found.tsx` (or WordPress's own 404 page when there is none). Kind URLs WordPress itself
- * resolves (a post, a term archive) keep rendering with the theme until an app route matches them.
+ * `not-found.tsx` or the built-in 404. Singular posts WordPress resolves use the app layout.
+ * WordPress still handles archives and feeds.
  *
  * An anonymous visitor's render of a page without a guard is cacheable (Batcache and
  * the edge, `SpacePress\Render\Cache::policy`); everything else is `private, no-store`. Each cacheable
@@ -51,6 +51,12 @@ use SpacePress\Viewer;
 final class AppRouter {
 
 	private static ?self $instance = null;
+	/** A classic script's loading strategies, least strict first. */
+	private const STRATEGY_RANK = array(
+		'async'    => 0,
+		'defer'    => 1,
+		'blocking' => 2,
+	);
 	/** @var array<string, mixed> */
 	private array $app;
 
@@ -63,11 +69,10 @@ final class AppRouter {
 		}
 		self::$instance = new self( $plugin, $app );
 		if ( isset( $app['imageRevision'] ) ) {
-			Images::register( $app['imagePaths'] ?? array() );
+			Images::register();
 		}
 		add_filter( 'do_parse_request', array( self::$instance, 'handlers' ), 0 );
-		// wp-login.php's sign-in view, once wp-login.php has decided what it shows: `login.tsx`, or
-		// the sign-in block template an owner edited in the Site Editor.
+		// Let login.tsx supply wp-login.php's sign-in view.
 		add_filter( 'wp_login_errors', array( self::$instance, 'login' ), PHP_INT_MAX, 2 );
 		// After the frontend-mode gate (-1) and a kind URL's old-slug redirect (0).
 		add_action( 'template_redirect', array( self::$instance, 'claim' ), 1 );
@@ -93,17 +98,13 @@ final class AppRouter {
 		return true;
 	}
 
-	/**
-	 * The block template document() renders in (a slug, BlockTemplates): SpacePress's page template
-	 * until a route chooses another. Null only with a classic theme, where SpacePress prints the document.
-	 */
-	private ?string $template = BlockTemplates::PAGE;
-	/** @var array<string, ?string> templateFor() by path, for this request */
-	private array $templates = array();
-	/** The wp_head callback that prints the head's description, canonical and social tags in a block template. */
-	private ?\Closure $headTags = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Preserve the existing PHP property name.
-	/** The wp_head callback that prints a block template's viewport meta tag ({@see viewport()}). */
-	private ?\Closure $viewportTag = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Matches the headTags property.
+	/** Whether the current render is the login view (links out use full browser navigation). */
+	private bool $is_login = false;
+	/** Only the document that declares a replacement feed may hide the posts feed. */
+	private ?\Closure $hide_posts_feed = null;
+
+	/** Whether the page's own icon links replaced WordPress's site icon. */
+	private bool $own_icons = false;
 	/** The wp_head callback that prints `metadata.scripts`' blocking classic scripts, when there are any. */
 	private ?\Closure $headScripts = null; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.PropertyNotSnakeCase -- Matches the headTags property.
 	/** @var list<string> the stylesheets of the route being rendered, linked by document() */
@@ -229,6 +230,11 @@ final class AppRouter {
 	 * so no two of them take the same request for different pages. `$uri` is a request URI other
 	 * than this request's (the page cache's read index names a URL by it).
 	 */
+	/** The home URL's path without its trailing slash: '' at the domain root, `/blog` in a subdirectory install. */
+	public static function homePath(): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Matches requestPath().
+		return rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
+	}
+
 	public static function requestPath( ?string $uri = null ): string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
 		return (string) ( wp_parse_url( '/' . ltrim( $uri ?? (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), '/' ), PHP_URL_PATH ) ?? '/' );
 	}
@@ -282,7 +288,7 @@ final class AppRouter {
 				$path                 = $unwrapped;
 			}
 		}
-		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
+		$base = self::homePath();
 		if ( '' !== $base ) {
 			if ( $path !== $base && ! str_starts_with( $path, $base . '/' ) ) {
 				return null;
@@ -324,21 +330,13 @@ final class AppRouter {
 	}
 
 	/**
-	 * A route's layouts, root first, each with its file's spec and `path`. Under SpacePress's default
-	 * template the theme's header and footer replace the root layout's chrome: `app/layout.tsx`
-	 * keeps its metadata and guard and doesn't render (`chrome` false), unless it chose a template
-	 * itself or the route renders in another template (docs/pages.md "Block templates").
+	 * A route's layouts, root first, each with its file's spec and `path`.
 	 *
 	 * @param array<string, mixed> $route
 	 * @return list<array<string, mixed>>
 	 */
 	private function layouts( array $route ): array {
-		$layouts = array_map( fn ( string $l ): array => $this->file( $l ) + array( 'path' => $l ), $route['layouts'] ?? array() );
-		if ( array() !== $layouts && self::rootLayout( $layouts[0]['path'] ) && ( $layouts[0]['template'] ?? null ) === null
-			&& 'theme' === $route['template'] && self::themed() ) {
-			$layouts[0]['chrome'] = false;
-		}
-		return $layouts;
+		return array_map( fn ( string $l ): array => $this->file( $l ) + array( 'path' => $l ), $route['layouts'] ?? array() );
 	}
 
 	/** Whether a layout is a root layout: `app/layout.tsx`, or one below route groups only (`app/(site)/layout.tsx`). */
@@ -396,6 +394,10 @@ final class AppRouter {
 			$id = ContentPages::pageId( $key );
 			return null === $id ? null : array( $id, null );
 		}
+		if ( 'tsx' === $owner && $this->can_edit_tsx( $route['id'] ) ) {
+			$id = EditableTsx::post_id( $route['id'] );
+			return null === $id ? null : array( $id, null );
+		}
 		$kind = $route['kind'] ?? null;
 		if ( 'item' !== $owner || null === $kind || ! $this->plugin->schema->hasCollection( $kind['name'] ) ) {
 			return null;
@@ -437,13 +439,55 @@ final class AppRouter {
 			&& \SpacePress\Commerce\Module::routePath( $this->plugin, $path ) === $path;
 	}
 
+	/** Compiled layout route for a native WordPress Page or singular post. */
+	private function native_page_route( \WP_Post $post ): array {
+		$source = $this->page_layout_path( $post->ID );
+		$layout = null !== $source ? $this->link_page( $source ) : ( $this->app['pageLayout'] ?? array() );
+		return array(
+			'id'       => 'native-page:' . $post->ID,
+			'pattern'  => '',
+			'page'     => null,
+			'handler'  => null,
+			'layouts'  => $layout['layouts'] ?? array(),
+			'error'    => $layout['error'] ?? null,
+			'styles'   => $layout['styles'] ?? array(),
+			'preloads' => $layout['preloads'] ?? array(),
+			'guards'   => $layout['guards'] ?? array(),
+			'plan'     => array( 'class' => 'request-private' ),
+		);
+	}
+
+	/** Native pages use the same layout in an auto-draft, a published editor and a visitor request. */
+	public function native_page_canvas( \WP_Post $post ): ?array {
+		$viewer = CoreAccess::viewer();
+		if ( null === $viewer?->user || 'page' !== $post->post_type || ! current_user_can( 'edit_post', $post->ID )
+			|| metadata_exists( 'post', $post->ID, ContentPages::META ) || null !== $this->plugin->unavailable() ) {
+			return null;
+		}
+		$route = $this->native_page_route( $post );
+		if ( ! $this->page_allowed( $route['guards'], $viewer ) ) {
+			return null;
+		}
+		$this->plugin->app();
+		return array(
+			'styles' => $this->canvas_styles( $route ),
+			'layout' => $this->canvas_layout( $route, array(), $viewer ),
+		);
+	}
+
 	/** Compiled styles for the editor canvas, after the caller has resolved the editable record. */
 	public function editing_styles( string $path, ?int $post_id = null ): array {
-		if ( null === $this->link_page( $path ) ) {
-			$path = $this->page_layout_path( $post_id ?? url_to_postid( home_url( $path ) ) ) ?? $path;
+		$route = $this->link_page( $path );
+		if ( null === $route ) {
+			$post  = get_post( $post_id ?? url_to_postid( home_url( $path ) ) );
+			$route = $post instanceof \WP_Post ? $this->native_page_route( $post ) : array();
 		}
+		return $this->canvas_styles( $route );
+	}
+
+	private function canvas_styles( array $route ): array {
 		// The editor can insert a block absent from the current page.
-		$files = array_unique( array_merge( $this->link_page( $path )['styles'] ?? array(), Blocks::styles( $this->plugin->schema->contentBlocks() ) ) );
+		$files = array_unique( array_merge( $route['styles'] ?? array(), Blocks::styles( $this->plugin->schema->contentBlocks() ) ) );
 		$urls  = array();
 		foreach ( $files as $file ) {
 			$urls[] = str_starts_with( $file, '/' )
@@ -471,37 +515,18 @@ final class AppRouter {
 	}
 
 	/**
-	 * The block template a path renders in (a template slug), or `document` when pages print their
-	 * own document (a classic theme), or null when no app page serves it. `<Link>` carries it, so a
-	 * click to a page in another template loads the whole page instead of swapping the region.
+	 * `document` when an app page serves `$path`, or null when no app page serves it.
 	 */
 	public function templateFor( string $path ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		if ( array_key_exists( $path, $this->templates ) ) {
-			return $this->templates[ $path ];
-		}
 		$route = $this->link_page( $path );
 		// A kind served at the site root (`/:path`) answers only its own items, and claim() leaves
 		// every other path to WordPress: which one a path is, only that request knows.
-		$template = match ( true ) {
-			null === $route || $this->root_kind( $route ) => null,
-			! self::themed() => 'document',
-			default => BlockTemplates::slug( $route['template'] ),
-		};
-		return $this->templates[ $path ] = $template; // phpcs:ignore Squiz.PHP.DisallowMultipleAssignments.Found -- Keep the assignment and its test together.
+		return null === $route || $this->root_kind( $route ) ? null : 'document';
 	}
 
-	/** wp-login.php has its own template. Links that leave it use full browser navigation. */
+	/** wp-login.php uses full browser navigation when leaving the login screen. */
 	public function linkTemplateFor( string $path ): ?string { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$target = $this->templateFor( $path );
-		if ( $this->template === BlockTemplates::LOGIN && $target !== ( self::themed() ? BlockTemplates::LOGIN : 'document' ) ) { // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-			return null;
-		}
-		return $target;
-	}
-
-	/** Whether pages render in block templates: the active theme is a block theme. */
-	public static function themed(): bool {
-		return function_exists( 'wp_is_block_theme' ) && wp_is_block_theme();
+		return $this->is_login ? null : $this->templateFor( $path );
 	}
 
 	// ------------------------------------------------------------------ HTTP handlers
@@ -517,7 +542,7 @@ final class AppRouter {
 			return $parse;
 		}
 		$path = $this->path( false );
-		if ( isset( $this->app['imageRevision'] ) && null !== $path && ( str_starts_with( $path, '/__sp/og/' ) || null !== Images::source( $path ) ) ) {
+		if ( isset( $this->app['imageRevision'] ) && null !== $path && str_starts_with( $path, '/__sp/og/' ) ) {
 			$this->image( $path );
 		}
 		// A root catch-all never answers WordPress's, SpacePress's or the host's own paths (the host's
@@ -550,15 +575,7 @@ final class AppRouter {
 					'Content-Type' => 'application/problem+json',
 					'Allow'        => implode( ', ', array_keys( $methods + ( $page ? array( 'GET' => true ) : array() ) ) ),
 				),
-				(string) Js::jsonStringify(
-					array(
-						'type'   => 'about:blank',
-						'title'  => 'Method not allowed',
-						'status' => 405,
-						'code'   => 'method_not_allowed',
-						'detail' => "$method is not allowed on $path",
-					)
-				)
+				(string) Js::jsonStringify( \SpacePress\App::problem( new \SpacePress\HttpError( 405, 'method_not_allowed', "$method is not allowed on $path" ) ) )
 			);
 		}
 		if ( $this->plugin->unavailable() !== null ) {
@@ -579,20 +596,7 @@ final class AppRouter {
 				)
 			);
 		}
-		$headers = array();
-		foreach ( $_SERVER as $key => $value ) {
-			if ( is_string( $value ) && str_starts_with( (string) $key, 'HTTP_' ) ) {
-				$headers[ strtolower( str_replace( '_', '-', substr( (string) $key, 5 ) ) ) ] = $value;
-			}
-		}
-		foreach ( array(
-			'CONTENT_TYPE'   => 'content-type',
-			'CONTENT_LENGTH' => 'content-length',
-		) as $key => $name ) {
-			if ( isset( $_SERVER[ $key ] ) && is_string( $_SERVER[ $key ] ) ) {
-				$headers[ $name ] = $_SERVER[ $key ];
-			}
-		}
+		$headers = Facade::headers();
 		if ( isset( $headers['if-range'] ) ) {
 			$headers['if-range'] = wp_unslash( $headers['if-range'] );
 		}
@@ -661,26 +665,35 @@ final class AppRouter {
 				$wp_query->is_feed = false;
 			}
 		}
-		// WordPress resolved the native Page, including visibility and preview checks.
-		// Borrow only the layout. Never run the source page's component or metadata.
-		if ( is_page() && ! is_404() && ( null === $page || ( '/' === $match['route']['pattern'] && ! is_front_page() ) ) ) {
+		// WordPress resolved a native Page or singular post without a matching `sp/app/` route:
+		// wrap its content in the app's React layout (`_sp_page_layout` or `pageLayout`).
+		$unrouted_singular = is_singular() && ! is_404() && (
+			null === $page
+			|| ( '/' === $match['route']['pattern'] && ! ( is_front_page() || is_home() ) )
+			|| ( $this->root_kind( $match['route'] ) && ! $this->root_item_queried( $match['route'] ) )
+		);
+		if ( $unrouted_singular ) {
 			$post = get_queried_object();
-			if ( $post instanceof \WP_Post && '' === $post->post_password && metadata_exists( 'post', $post->ID, self::PAGE_LAYOUT ) ) {
-				$layout = $this->page_layout_path( $post->ID );
-				$viewer = CoreAccess::viewer();
-				if ( null !== $layout && null !== $viewer && null === $this->plugin->unavailable() ) {
-					$route         = $this->link_page( $layout );
-					$route['id']   = 'native-page:' . $post->ID;
-					$route['plan'] = array( 'class' => 'request-private' );
-					$this->serve( $route, array(), $viewer, 200, null, $post );
+			if ( $post instanceof \WP_Post ) {
+				if ( null !== $this->plugin->unavailable() ) {
+					$this->document( 503, array( 'title' => get_bloginfo( 'name' ) ), '<p>' . esc_html__( 'This page is temporarily unavailable.' ) . '</p>' );
 				}
+				$viewer = CoreAccess::viewer();
+				if ( null === $viewer ) {
+					$this->notFound();
+				}
+				// Core normally canonicalizes these requests later on template_redirect.
+				$moved = redirect_canonical( null, false );
+				$this->serve( $this->native_page_route( $post ), array(), $viewer, 200, is_string( $moved ) ? $moved : null, $post );
 			}
 		}
 		if ( null === $page ) {
-			// A URL WordPress resolved itself (a post, an archive, search) keeps its theme
-			// template; anything else is the app's 404.
-			if ( is_404() ) {
+			// A site layout with no front page should not expose WordPress's starter posts.
+			if ( '/' === $path && is_home() && is_front_page() && isset( $this->app['pageLayout'] ) ) {
 				$this->notFound();
+			}
+			if ( is_404() ) {
+				$this->notFound( $this->shareable_unrouted_miss( $path ) );
 			}
 			return;
 		}
@@ -740,11 +753,7 @@ final class AppRouter {
 	 * goes on, and the router answers it).
 	 */
 	public function moveTo( string $url ): ?bool { // phpcs:ignore WordPress.NamingConventions.ValidFunctionName.MethodNameInvalid -- Preserve the existing PHP method name.
-		$path = (string) ( wp_parse_url( $url, PHP_URL_PATH ) ?? '/' );
-		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
-		if ( '' !== $base && str_starts_with( $path, $base ) ) {
-			$path = substr( $path, strlen( $base ) ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-		}
+		$path  = MarkdownTwins::relative( (string) ( wp_parse_url( $url, PHP_URL_PATH ) ?? '/' ) );
 		$match = $this->reserved( $path ) ? null : $this->match_path( $path );
 		if ( null === $match || ( $match['route']['page'] ?? null ) === null ) {
 			return null;
@@ -752,10 +761,8 @@ final class AppRouter {
 		// A form's result is read once, by the page it came back to: never by a probe.
 		$viewer = \SpacePress\Render\Forms::marked() ? null : CoreAccess::viewer();
 		if ( null !== $viewer && $this->renders( $match['route'], $match['params'], $path, $viewer ) ) {
-			if ( array() !== $match['route']['guards'] ) {
-				self::private_response();
-			}
-			wp_safe_redirect( $url, 301 );
+			// Old-slug redirects always depend on DB slug history, which Purges does not track.
+			self::send_filtered_redirect( $url, 301, true, false );
 			exit;
 		}
 		return true;
@@ -821,12 +828,15 @@ final class AppRouter {
 		MarkdownTwins::anonymous();
 		$viewer = new Viewer( null );
 		$params = $match['params'];
-		$base   = rtrim( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ), '/' );
-		$page   = self::address( $source );
+		$base     = self::homePath();
+		$page     = self::address( $source );
+		$fonts    = ImageAssets::fonts( $this->plugin );
+		$ttl      = isset( $route['imageMaxAge'] ) ? (int) $route['imageMaxAge'] : DAY_IN_SECONDS;
+		$revision = ! empty( $route['uncachedImage'] ) ? '' : $this->plugin->buildHash() . ImageAssets::fonts_revision( $fonts );
 		Images::serve(
 			$base . $path,
 			$base . $page,
-			! empty( $route['uncachedImage'] ) ? '' : $this->plugin->buildHash(),
+			$revision,
 			function () use ( $route, $params, $source, $viewer ): bool {
 				if ( isset( $route['contentKey'] ) ) {
 					$id   = ContentPages::pageId( $route['contentKey'] );
@@ -850,7 +860,7 @@ final class AppRouter {
 				}
 				return true;
 			},
-			function () use ( $route, $page, $params, $source, $viewer ): ?array {
+			function () use ( $route, $page, $params, $source, $viewer, $fonts ): ?array {
 				$head = $this->page_head( $route, $params, $source, $viewer );
 				if ( null === $head ) {
 					return null;
@@ -869,8 +879,9 @@ final class AppRouter {
 				\SpacePress\App::ensureFunction( $name );
 				$fn   = '\\SpacePressApp\\' . $name;
 				$html = Seam::asViewer( $viewer, static fn (): string => Html::component( $fn( ... ), $props )->html() );
-				return ImageAssets::spec( $this->plugin, $html );
-			}
+				return ImageAssets::spec( $this->plugin, $html, $fonts );
+			},
+			$ttl
 		);
 	}
 
@@ -955,21 +966,35 @@ final class AppRouter {
 		$route  = $this->app['notFound'] ?? null;
 		$viewer = CoreAccess::viewer() ?? new Viewer( null );
 		if ( ! is_array( $route ) ) {
-			// The theme's own 404 template, as WordPress renders it, with core's title.
-			$this->template = BlockTemplates::NOT_FOUND;
-			if ( $sharedItemMiss && null === $viewer->user ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
-				$this->cacheControl = 'public, max-age=0, s-maxage=60, must-revalidate'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+			if ( $sharedItemMiss ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
+				$uri                = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
+				$this->cacheControl = \SpacePress\Render\Cache::not_found_policy( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+					! $this->rewritten_miss && null === $viewer->user && RoutePlan::requestAllowsSharing( $this->plugin )
+						&& ! \SpacePress\Render\Cache::visitorPrivate()
+						&& \SpacePress\Render\Cache::shareable( $uri, array() ),
+					false
+				);
 			}
-			$this->document(
-				404,
-				array(
-					'title'     => __( 'Page not found' ),
-					'coreTitle' => true,
-				),
-				'<h1>' . esc_html__( 'Page not found' ) . '</h1>'
-			);
+			$body = '<h1>' . esc_html__( 'Page not found' ) . '</h1>';
+			$head = array( 'title' => __( 'Page not found' ) );
+			$pl   = $this->app['pageLayout'] ?? null;
+			if ( is_array( $pl ) && array() === ( $pl['guards'] ?? array() ) && null === $this->plugin->unavailable() ) {
+				try {
+					$this->plugin->app();
+					$layouts        = $this->layouts( $pl );
+					$props          = self::page_props( array(), $viewer );
+					$this->styles   = $pl['styles'] ?? array();
+					$this->preloads = $pl['preloads'] ?? array();
+					$wrapped        = Seam::asViewer( $viewer, fn () => Html::child( $this->wrap_layouts( Html::raw( $body ), $layouts, $props ) ) );
+					$body           = $wrapped;
+				} catch ( \Throwable ) {
+					$this->styles   = array();
+					$this->preloads = array();
+				}
+			}
+			$this->document( 404, $head, $body );
 		}
-		$this->serve( $route, array(), $viewer, 404 );
+		$this->serve( $route, array(), $viewer, 404, null, null, $sharedItemMiss ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 	}
 
 	/**
@@ -983,6 +1008,9 @@ final class AppRouter {
 		if ( $wp_query instanceof \WP_Query && $wp_query->is_404() ) {
 			$wp_query->is_404 = false;
 			status_header( 200 );
+			if ( ! headers_sent() ) {
+				header_remove( 'Expires' );
+			}
 		}
 	}
 
@@ -1005,8 +1033,8 @@ final class AppRouter {
 			return $errors;
 		}
 		$route = $this->app['login'] ?? null;
-		// Without login.tsx, WordPress's own page stays until the owner edits the sign-in template.
-		if ( ! is_array( $route ) && ! BlockTemplates::loginCustomized() ) {
+		// Without login.tsx, WordPress's own sign-in page renders.
+		if ( ! is_array( $route ) ) {
 			return $errors;
 		}
 		$login = '';
@@ -1019,16 +1047,11 @@ final class AppRouter {
 			$this->plugin->app();
 			\SpacePress\Render\LoginView::capture( $errors, is_string( $redirectTo ) ? $redirectTo : '', $login ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.VariableNotSnakeCase -- Preserve the existing PHP variable name.
 			$viewer         = CoreAccess::viewer() ?? new Viewer( null );
-			$this->template = BlockTemplates::LOGIN;
-			if ( is_array( $route ) ) {
-				$page = $this->file( $route['page'] );
-				// The root layouts wrap the page; their `guard` doesn't apply to the page that signs people in.
-				$layouts       = $this->layouts( $route );
-				[$head, $body] = Seam::asViewer( $viewer, fn (): array => $this->render( $page, $layouts, \SpacePress\Render\LoginView::props() ) );
-			} else {
-				// The owner's sign-in template, with the `sp/login-form` block in it.
-				[$head, $body] = array( array( 'title' => __( 'Log In' ) ), '' );
-			}
+			$this->is_login = true;
+			$page           = $this->file( $route['page'] );
+			// The root layouts wrap the page; their `guard` doesn't apply to the page that signs people in.
+			$layouts       = $this->layouts( $route );
+			[$head, $body] = Seam::asViewer( $viewer, fn (): array => $this->render( $page, $layouts, \SpacePress\Render\LoginView::props() ) );
 		} catch ( Halt $halt ) {
 			if ( null === $halt->location ) {
 				return $errors;
@@ -1084,26 +1107,25 @@ final class AppRouter {
 
 	/**
 	 * @param array<string, string|list<string>> $params
-	 * @param ?string $moved the page's one address, when the request spelled it otherwise: a page
-	 *   that renders for this visitor redirects there instead
+	 * @param ?string                            $moved          The page's one address, when the request spelled it otherwise: a page
+	 *                                                           that renders for this visitor redirects there instead.
+	 * @param bool                               $shareable_miss Whether a 404 render may use the short shared edge cache.
 	 */
-	private function serve( array $route, array $params, Viewer $viewer, int $status, ?string $moved = null, ?\WP_Post $native = null ): never {
+	private function serve( array $route, array $params, Viewer $viewer, int $status, ?string $moved = null, ?\WP_Post $native = null, bool $shareable_miss = false ): never {
 		$this->styles   = $route['styles'] ?? array();
 		$this->preloads = $route['preloads'] ?? array();
 		if ( 404 !== $status ) {
 			self::found();
 		}
-		$this->template = 404 === $status ? BlockTemplates::NOT_FOUND : BlockTemplates::slug( $route['template'] );
-		$guards         = $route['guards'];
+		$guards   = $route['guards'];
 		$plan           = $route['plan'] ?? array();
-		$uri            = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
-		if ( null !== $moved && ! $this->rewritten_miss && ( $plan['class'] ?? null ) === 'immutable'
-			&& null === $viewer->user
-			&& RoutePlan::requestAllowsSharing( $this->plugin ) && \SpacePress\Render\Cache::shareable( $uri, array() ) ) {
+		$raw_uri        = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
+		$uri            = $raw_uri;
+		$declared       = array();
+		if ( null !== $moved && 'immutable' === ( $plan['class'] ?? null )
+			&& $this->shareable_redirect( $route, $viewer, $raw_uri, $moved ) ) {
 			// This fixed page cannot reject the request or choose another response while rendering.
-			if ( wp_safe_redirect( $moved, 301 ) ) {
-				[$control] = \SpacePress\Render\Cache::policy( 200, true, false, (int) $plan['window'] );
-				\SpacePress\Render\Cache::send( $control );
+			if ( self::send_filtered_redirect( $moved, 301, true, true, (int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ), false ) ) {
 				exit;
 			}
 		}
@@ -1124,7 +1146,7 @@ final class AppRouter {
 				'native'   => $native,
 				'metadata' => array(
 					'title'       => $native->post_title,
-					'description' => $native->post_excerpt,
+					'description' => '' === $native->post_password ? $native->post_excerpt : '',
 					'canonical'   => get_permalink( $native ),
 				),
 			);
@@ -1164,12 +1186,23 @@ final class AppRouter {
 			);
 		} catch ( Halt | \SpacePress\HttpError $error ) {
 			if ( $error instanceof Halt && null !== $error->location ) {
-				self::private_response();
-				wp_redirect( str_starts_with( $error->location, '/' ) && ! str_starts_with( $error->location, '//' ) ? home_url( self::href( $error->location ) ) : $error->location, $error->status );
+				$location  = str_starts_with( $error->location, '/' ) && ! str_starts_with( $error->location, '//' )
+					? home_url( self::href( $error->location ) )
+					: $error->location;
+				$has_reads = array() !== ( $reads ?? array() ) || array() !== ( $also ?? array() );
+				$shareable = 200 === $status
+					&& in_array( $error->status, array( 301, 308 ), true )
+					&& ! str_contains( $error->location, '?' )
+					&& $this->shareable_redirect( $route, $viewer, $raw_uri, $location )
+					&& ( null === $moved || ( ! $has_reads && ! isset( $route['kind'] ) ) );
+				if ( $shareable && $has_reads ) {
+					$shareable = \SpacePress\Render\Cache::record( $raw_uri, $reads ?? array(), $also ?? array(), array() );
+				}
+				self::send_filtered_redirect( $location, $error->status, false, $shareable, (int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ) );
 				exit;
 			}
 			if ( $error instanceof \SpacePress\HttpError && ! in_array( $error->status, array( 401, 403, 404 ), true ) ) {
-				$this->failed( $route, $error, $viewer );
+				$this->failed( $route, $error, $viewer, $params );
 			}
 			// A denied read acts like notFound(). The 404 layout can make the same read, so never retry it.
 			if ( 404 === $status ) {
@@ -1180,12 +1213,14 @@ final class AppRouter {
 				&& $this->shareable_item_miss( $route, $params, $viewer, $uri )
 			);
 		} catch ( \Throwable $error ) {
-			$this->failed( $route, $error, $viewer );
+			$this->failed( $route, $error, $viewer, $params );
 		}
 		if ( null !== $moved ) {
-			// Only public pages share their canonical redirect. A guard may have admitted this visitor alone.
-			\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
-			wp_safe_redirect( $moved, 301 );
+			// Purges only emit canonical URLs: share non-canonical trailing-slash redirects only when
+			// the render read no dynamic DB/global state (so unpublishing an item never leaves a cached 301).
+			$static    = ! isset( $route['kind'] ) && array() === ( $reads ?? array() ) && array() === ( $also ?? array() );
+			$shareable = $static && $this->shareable_redirect( $route, $viewer, $raw_uri, $moved );
+			self::send_filtered_redirect( $moved, 301, true, $shareable, (int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ) );
 			exit;
 		}
 		// Cache policy and purges (rendering.md §6.1, §6.2): an anonymous visitor's render of a
@@ -1194,29 +1229,88 @@ final class AppRouter {
 		// purge its URL.
 		// A page a form came back to (`?_flash=`), or one that ran a search, shows that visitor's
 		// result: never shared, never recorded for purges.
-		$anonymous                     = ! $this->rewritten_miss && null === $viewer->user && RoutePlan::requestAllowsSharing( $this->plugin )
-			&& ! \SpacePress\Render\Forms::marked() && ! \SpacePress\Render\SearchView::marked() && ! \SpacePress\Render\LoginView::private()
+		$anonymous = ! $this->rewritten_miss && null === $viewer->user && RoutePlan::requestAllowsSharing( $this->plugin )
+			&& ! \SpacePress\Render\Cache::visitorPrivate()
 			&& \SpacePress\Render\Cache::shareable( $uri, $declared );
-		[$this->cacheControl, $shared] = \SpacePress\Render\Cache::policy( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			$status,
-			$anonymous,
-			array() !== $guards || ( $plan['class'] ?? null ) === 'request-private',
-			(int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ),
-		);
-		if ( $shared && ! RoutePlan::covers( $plan, (string) $route['pattern'], $uri, $reads, $also ) ) {
-			$shared = \SpacePress\Render\Cache::record( $uri, $reads, $also, $declared );
-		}
-		// A URL the read index can't hold (a query parameter the page doesn't declare, one query
-		// variant too many) can't be purged, so its response is this visitor's alone.
-		if ( ! $shared ) {
-			$this->cacheControl = \SpacePress\Render\Cache::PRIVATE; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			// Nor may it become a prebuilt file, which no write would know to rebuild.
-			if ( 200 === $status ) {
-				\SpacePress\Render\Prebuilt::unrecorded();
+		$guarded   = array() !== $guards || 'request-private' === ( $plan['class'] ?? null );
+		if ( 404 === $status && $shareable_miss ) {
+			// Shareable 404s use a short edge TTL and skip the read index; document() cancels Batcache.
+			$this->cacheControl = \SpacePress\Render\Cache::not_found_policy( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				$anonymous && \SpacePress\Render\Cache::shareable( $uri, array() ),
+				$guarded,
+			);
+		} else {
+			[$this->cacheControl, $shared] = \SpacePress\Render\Cache::policy( // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				$status,
+				$anonymous,
+				$guarded,
+				(int) ( $plan['window'] ?? \SpacePress\Render\Cache::WINDOW ),
+			);
+			if ( $shared && ! RoutePlan::covers( $plan, (string) $route['pattern'], $uri, $reads, $also ) ) {
+				$shared = \SpacePress\Render\Cache::record( $uri, $reads, $also, $declared );
+			}
+			// A URL the read index can't hold (a query parameter the page doesn't declare, one query
+			// variant too many) can't be purged, so its response is this visitor's alone.
+			if ( ! $shared ) {
+				$this->cacheControl = \SpacePress\Render\Cache::PRIVATE; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+				// Nor may it become a prebuilt file, which no write would know to rebuild.
+				if ( 200 === $status ) {
+					\SpacePress\Render\Prebuilt::unrecorded();
+				}
 			}
 		}
 		do_action( 'sp_app_rendered', (string) $route['id'], (string) ( $_SERVER['REQUEST_URI'] ?? '/' ), $reads );
 		$this->document( $status, $head, $body );
+	}
+
+	/**
+	 * Whether a permanent redirect to `$location` may be shared at the edge (anonymous, unguarded,
+	 * non-private route, and query-free on both request and destination).
+	 *
+	 * @param array<string, mixed> $route
+	 */
+	private function shareable_redirect( array $route, Viewer $viewer, string $raw_uri, string $location ): bool {
+		$plan = $route['plan'] ?? array();
+		return ! $this->rewritten_miss
+			&& array() === $route['guards']
+			&& 'request-private' !== ( $plan['class'] ?? null )
+			&& null === $viewer->user
+			&& RoutePlan::requestAllowsSharing( $this->plugin )
+			&& ! \SpacePress\Render\Cache::visitorPrivate()
+			&& ! \SpacePress\Render\Prebuilt::prerendering()
+			&& \SpacePress\Render\Cache::shareable( $raw_uri, array() )
+			&& ! str_contains( $location, '?' );
+	}
+
+	/** Whether an unrouted 404 at `$path` may use the short shared edge cache. */
+	private function shareable_unrouted_miss( string $path ): bool {
+		$uri = (string) ( $_SERVER['REQUEST_URI'] ?? '/' );
+		if ( $this->rewritten_miss
+			|| null !== $this->plugin->schema->locales()
+			|| ! RoutePlan::requestAllowsSharing( $this->plugin )
+			|| \SpacePress\Render\Forms::marked()
+			|| \SpacePress\Render\Prebuilt::prerendering()
+			|| ! \SpacePress\Render\Cache::shareable( $uri, array() ) ) {
+			return false;
+		}
+		$viewer = CoreAccess::viewer();
+		if ( null === $viewer || null !== $viewer->user ) {
+			return false;
+		}
+		foreach ( $this->app['files'] ?? array() as $file_path => $spec ) {
+			if ( self::rootLayout( (string) $file_path ) && isset( $spec['guard'] ) ) {
+				return false;
+			}
+		}
+		$trimmed = trim( $path, '/' );
+		if ( '' === $trimmed || 1 !== preg_match( '#\A[a-z0-9-]+(?:/[a-z0-9-]+)*\z#', $trimmed ) ) {
+			return false;
+		}
+		if ( wp_parse_url( home_url( self::address( $path ) ), PHP_URL_PATH ) !== $uri ) {
+			return false;
+		}
+		$types = array_values( array_diff( get_post_types( array( 'public' => true ) ), array( 'attachment' ) ) );
+		return array() === $types || null === get_page_by_path( $trimmed, OBJECT, $types );
 	}
 
 	/** Core purges the canonical address when a public post is published or moves here. */
@@ -1392,11 +1486,7 @@ final class AppRouter {
 
 	/** @return ?array{route: array, params: array} */
 	private function twin_route( string $url ): ?array {
-		$path = (string) ( wp_parse_url( $url, PHP_URL_PATH ) ?? '/' );
-		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
-		if ( '' !== $base && str_starts_with( $path, $base ) ) {
-			$path = substr( $path, strlen( $base ) ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
-		}
+		$path = MarkdownTwins::relative( (string) ( wp_parse_url( $url, PHP_URL_PATH ) ?? '/' ) );
 		if ( $this->reserved( $path ) || \SpacePress\Commerce\Module::privatePath( $this->plugin, $path ) ) {
 			return null;
 		}
@@ -1440,12 +1530,7 @@ final class AppRouter {
 		try {
 			$rendered = Reads::during(
 				function () use ( $match, $route, $page, $layouts, $viewer ): ?array {
-					$props = new JsObject(
-						array(
-							'params' => new JsObject( array_map( static fn ( $v ) => is_array( $v ) ? new \SpacePress\JsArray( $v ) : $v, $match['params'] ) ),
-							'user'   => self::user_prop( $viewer ),
-						)
-					);
+					$props = self::page_props( $match['params'], $viewer );
 					if ( ( $page['search'] ?? null ) !== null ) {
 						$props->p['search'] = $this->search( $page['search'] );
 					}
@@ -1498,7 +1583,7 @@ final class AppRouter {
 		$path  = (string) ( wp_parse_url( $url, PHP_URL_PATH ) ?? '/' );
 		$query = (string) ( wp_parse_url( $url, PHP_URL_QUERY ) ?? '' );
 		// Below a home URL in a subdirectory, the route is the path after it, as for a GET.
-		$base = rtrim( (string) ( wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ?? '/' ), '/' );
+		$base = self::homePath();
 		if ( '' !== $base && str_starts_with( $path, $base . '/' ) ) {
 			$path = substr( $path, strlen( $base ) ) ?: '/'; // phpcs:ignore Universal.Operators.DisallowShortTernary.Found -- Keep the existing falsey fallback.
 		}
@@ -1524,12 +1609,7 @@ final class AppRouter {
 			$captured = \SpacePress\Render\Live::capture(
 				$region,
 				function () use ( $page, $layouts, $match, $viewer ): void {
-					$props = new JsObject(
-						array(
-							'params' => new JsObject( array_map( static fn ( $v ) => is_array( $v ) ? new \SpacePress\JsArray( $v ) : $v, $match['params'] ) ),
-							'user'   => self::user_prop( $viewer ),
-						)
-					);
+					$props = self::page_props( $match['params'], $viewer );
 					if ( ( $page['search'] ?? null ) !== null ) {
 						$props->p['search'] = $this->search( $page['search'] );
 					}
@@ -1572,23 +1652,48 @@ final class AppRouter {
 		);
 	}
 
-	/** A render error: logged, and the nearest `error.tsx` (or a plain message) with a 500. */
-	private function failed( array $route, \Throwable $error, Viewer $viewer ): never {
+	/**
+	 * A render error: logged, and the nearest `error.tsx` (or a plain message) with a 500.
+	 *
+	 * @param array<string, mixed>               $route
+	 * @param array<string, string|list<string>> $params
+	 */
+	private function failed( array $route, \Throwable $error, Viewer $viewer, array $params = array() ): never {
+		$this->cacheControl = \SpacePress\Render\Cache::PRIVATE; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 		error_log( 'SpacePress page ' . ( $route['id'] ?? '?' ) . ' failed: ' . $error::class . ': ' . $error->getMessage() );
 		$file = $this->file( $route['error'] ?? null );
 		if ( null !== $file ) {
-			try {
-				$layouts       = $this->layouts( $route );
-				$props         = new JsObject(
-					array(
-						'params' => new JsObject(),
-						'user'   => self::user_prop( $viewer ),
-					)
-				);
-				[$head, $body] = Seam::asViewer( $viewer, fn (): array => $this->render( $file, $layouts, $props ) );
-				$this->document( 500, $head, $body );
-			} catch ( \Throwable $again ) {
-				error_log( 'SpacePress error page failed too: ' . $again->getMessage() );
+			$layouts  = $this->layouts( $route );
+			$props    = self::page_props( $params, $viewer );
+			$attempts = array( $layouts );
+			if ( count( $layouts ) > 1 ) {
+				$attempts[] = self::rootLayout( $layouts[0]['path'] ) ? array( $layouts[0] ) : array();
+			} elseif ( 1 === count( $layouts ) && ! self::rootLayout( $layouts[0]['path'] ) ) {
+				$attempts[] = array();
+			}
+			$last = count( $attempts ) - 1;
+			foreach ( $attempts as $index => $try_layouts ) {
+				$restore_preloads = \SpacePress\Assets::preload_checkpoint();
+				try {
+					[$head, $body] = Seam::asViewer( $viewer, fn (): array => $this->render( $file, $try_layouts, $props ) );
+					$this->document( 500, $head, $body );
+				} catch ( \Throwable $again ) {
+					// Each fallback attempt (and the generic document) shares this request, but has its own metadata.
+					$restore_preloads();
+					if ( null !== $this->hide_posts_feed ) {
+						remove_filter( 'feed_links_show_posts_feed', $this->hide_posts_feed );
+						$this->hide_posts_feed = null;
+					}
+					if ( $this->own_icons ) {
+						add_action( 'wp_head', 'wp_site_icon', 99 );
+						$this->own_icons = false;
+					}
+					if ( $index < $last ) {
+						error_log( 'SpacePress error layout failed, falling back to root layout: ' . $again->getMessage() );
+					} else {
+						error_log( 'SpacePress error page failed too: ' . $again->getMessage() );
+					}
+				}
 			}
 		}
 		$this->document( 500, array( 'title' => __( 'Something went wrong' ) ), '<h1>' . esc_html__( 'Something went wrong.' ) . '</h1>' );
@@ -1662,9 +1767,12 @@ final class AppRouter {
 					$meta = self::metadata_value( $fn( $props ) );
 				}
 				$metadata[] = is_array( $meta ) ? $meta : array();
+				foreach ( $file['browser'] ?? array() as $entry ) {
+					$metadata[] = $entry;
+				}
 			}
 			if ( isset( $page['native'] ) ) {
-				$html = ContentPages::page_html( $page['native'] );
+				$html = ContentPages::native_html( $page['native'] );
 			} else {
 				\SpacePress\App::ensureFunction( (string) $page['component'] );
 				$fn   = '\\SpacePressApp\\' . $page['component'];
@@ -1742,33 +1850,63 @@ final class AppRouter {
 		);
 	}
 
+	/** Resolve the active build again, including when a client reuses an older editor URL. */
+	public function editable_tsx_route( string $path ): ?string {
+		$route = $this->link_page( $path );
+		return 'tsx' === ( $route['editing'] ?? null ) && $this->can_edit_tsx( $route['id'] ) ? $route['id'] : null;
+	}
+
+	public function can_edit_tsx( string $route_id ): bool {
+		$path = $this->app['editableTsx'][ $route_id ]['path'] ?? null;
+		if ( null === $path || null !== $this->plugin->unavailable() || null !== $this->plugin->schema->frontend()
+			|| ! current_user_can( 'edit_pages' ) || ! current_user_can( 'edit_private_pages' )
+			|| ! current_user_can( 'read_private_pages' ) || ! current_user_can( 'publish_pages' ) || Feeds::owns_path( $path ) ) {
+			return false;
+		}
+		$route = $this->link_page( $path );
+		return ( $route['id'] ?? null ) === $route_id && 'tsx' === $route['editing'] && empty( $route['prerender'] ) && empty( $route['guards'] );
+	}
+
+	/** Render the page body only. The canvas supplies the same surrounding layout as the public route. */
+	public function render_tsx_preview( string $route_id ): string {
+		$viewer = CoreAccess::viewer();
+		if ( null === $viewer?->user || ! $this->can_edit_tsx( $route_id ) ) {
+			return '';
+		}
+		$route = $this->link_page( $this->app['editableTsx'][ $route_id ]['path'] );
+		$file  = $this->file( $route['page'] ?? null );
+		if ( null === $file || ! is_string( $file['component'] ?? null ) ) {
+			return '';
+		}
+		$this->plugin->app();
+		\SpacePress\App::ensureFunction( $file['component'] );
+		$fn    = '\\SpacePressApp\\' . $file['component'];
+		$props = self::page_props( array(), $viewer );
+		if ( isset( $file['search'] ) ) {
+			$props->p['search'] = $this->search( $file['search'] );
+		}
+		return Seam::asViewer( $viewer, static fn (): string => Html::child( Html::component( $fn( ... ), $props ) ) );
+	}
+
 	/** Render the surrounding layout as the editor, without running the page or its metadata. */
 	public function editing_layout( string $path ): ?string {
 		$route  = $this->link_page( $path );
+		$params = null !== $route ? $this->match_path( $path )['params'] : array();
+		if ( null === $route && is_array( $this->app['pageLayout'] ?? null ) ) {
+			$route = $this->app['pageLayout'];
+		}
 		$viewer = CoreAccess::viewer();
-		if ( null === $route || null === $viewer?->user || ! $this->page_allowed( $route['guards'], $viewer ) ) {
+		if ( null === $route || null === $viewer?->user || ! $this->page_allowed( $route['guards'] ?? array(), $viewer ) ) {
 			return null;
 		}
 		$this->plugin->app();
-		return $this->canvas_layout( $route, $this->match_path( $path )['params'], $viewer );
+		return $this->canvas_layout( $route, $params, $viewer );
 	}
 
 	private function canvas_layout( array $route, array $params, Viewer $viewer ): string {
-		$props = new JsObject(
-			array(
-				'params' => new JsObject( array_map( static fn ( $v ) => is_array( $v ) ? new JsArray( $v ) : $v, $params ) ),
-				'user'   => self::user_prop( $viewer ),
-			)
-		);
+		$props = self::page_props( $params, $viewer );
 		$slot  = Html::raw( '<div data-sp-page-slot></div>' );
-		$body  = Seam::asViewer( $viewer, fn () => Html::child( $this->wrap_layouts( $slot, $this->layouts( $route ), $props ) ) );
-		if ( self::themed() ) {
-			$template = BlockTemplates::resolve( BlockTemplates::slug( $route['template'] ) );
-			if ( null !== $template ) {
-				$body = BlockTemplates::html( $template, $body ) ?? $body;
-			}
-		}
-		return $body;
+		return Seam::asViewer( $viewer, fn () => Html::child( $this->wrap_layouts( $slot, $this->layouts( $route ), $props ) ) );
 	}
 
 	/**
@@ -2154,6 +2292,7 @@ final class AppRouter {
 	 */
 	private function scripts( array $head ): void {
 		$classic = array();
+		$client  = null;
 		foreach ( is_array( $head['scripts'] ?? null ) ? $head['scripts'] : array() as $entry ) {
 			if ( is_array( $entry ) ) {
 				$entry = self::classic_entry( $entry );
@@ -2162,9 +2301,8 @@ final class AppRouter {
 				}
 				// One tag per script: named twice (a layout and its page), the stricter strategy
 				// wins, blocking over defer over async, at the place it was first named.
-				$key  = isset( $entry['inline'] ) ? 'inline:' . $entry['inline'] : 'src:' . $entry['src'];
-				$rank = array_flip( array( 'async', 'defer', 'blocking' ) );
-				if ( ! isset( $classic[ $key ] ) || $rank[ $entry['strategy'] ] > $rank[ $classic[ $key ]['strategy'] ] ) {
+				$key = isset( $entry['inline'] ) ? 'inline:' . $entry['inline'] : 'src:' . $entry['src'];
+				if ( ! isset( $classic[ $key ] ) || self::STRATEGY_RANK[ $entry['strategy'] ] > self::STRATEGY_RANK[ $classic[ $key ]['strategy'] ] ) {
 					$classic[ $key ] = isset( $classic[ $key ] ) ? array( 'strategy' => $entry['strategy'] ) + $classic[ $key ] : $entry;
 				}
 				continue;
@@ -2175,7 +2313,7 @@ final class AppRouter {
 			$src    = $entry;
 			$handle = 'spacepress-app-script-' . substr( md5( $src ), 0, 12 );
 			$url    = $this->script_url( $src );
-			$client = Plugin::instance()?->schema->commerce() !== null && \SpacePress\Islands::registerClient();
+			$client ??= Plugin::instance()?->schema->commerce() !== null && \SpacePress\Islands::registerClient();
 			wp_register_script_module( $handle, $url, $client ? array( \SpacePress\Islands::CLIENT ) : array(), null );
 			wp_enqueue_script_module( $handle );
 			// A <Link> that swaps the router region onto a page naming this module loads it then,
@@ -2396,6 +2534,7 @@ final class AppRouter {
 		$cc          = null;
 		$has_edge    = false;
 		$has_etag    = false;
+		$has_expires = false;
 		$sets_cookie = false;
 		foreach ( $headers as $name => $value ) {
 			$lower = strtolower( (string) $name );
@@ -2405,6 +2544,8 @@ final class AppRouter {
 				$has_edge = true;
 			} elseif ( 'etag' === $lower ) {
 				$has_etag = true;
+			} elseif ( 'expires' === $lower ) {
+				$has_expires = true;
 			} elseif ( 'set-cookie' === $lower ) {
 				$sets_cookie = true;
 			}
@@ -2430,7 +2571,7 @@ final class AppRouter {
 			&& ! isset( $_COOKIE['wp_lang'] )
 			&& ! \SpacePress\Render\Cache::viewerCookie()
 			&& ! ( function_exists( 'get_option' )
-				&& ( (int) get_option( 'blog_public', 1 ) < 0 || get_option( 'wpcom_public_coming_soon' ) || get_option( 'wpcom_coming_soon' ) ) );
+				&& ! RoutePlan::sitePublic() );
 		if ( $body instanceof \Closure ) {
 			// A verified attachment already has a digest. Never buffer it in Batcache
 			// or advertise a private request as a publicly reusable download.
@@ -2463,6 +2604,9 @@ final class AppRouter {
 			$headers['ETag'] = $etag;
 		}
 		status_header( $status );
+		if ( $is_public && ! $has_expires ) {
+			header_remove( 'Expires' );
+		}
 		foreach ( $headers as $name => $value ) {
 			header( $name . ': ' . $value, true );
 		}
@@ -2480,68 +2624,6 @@ final class AppRouter {
 		exit;
 	}
 
-	/**
-	 * The page inside a block template, as `template-canvas.php` prints one: the template's blocks
-	 * render first (so their styles reach `wp_head`), then the document around them. WordPress
-	 * writes the `<title>` from the page's metadata (`pre_get_document_title`); SpacePress adds the
-	 * description, canonical and social tags to `wp_head`. The router region holds the page only,
-	 * so `<Link>` navigation swaps it and the theme's header and footer stay.
-	 *
-	 * @param array<string, mixed> $head
-	 */
-	private function templated( \WP_Block_Template $template, array $head, string $body, int $status ): never {
-		// A non-empty pre_get_document_title is printed as it is, without core's escaping. The
-		// router's own fallback pages (WordPress's 404) keep core's title ("Page not found – Site").
-		if ( ! ( $head['coreTitle'] ?? false ) ) {
-			add_filter( 'pre_get_document_title', static fn (): string => esc_html( (string) $head['title'] ), PHP_INT_MAX );
-		}
-		$this->viewportTag = static fn () => self::viewport( $head ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
-		add_action( 'wp_head', $this->viewportTag, 0 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
-		add_action( 'wp_head', '_block_template_render_title_tag', 1 );
-		add_action(
-			'wp_head',
-			$this->headTags = static function () use ( $head ): void { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-				if ( is_string( $head['description'] ?? null ) && '' !== $head['description'] ) {
-					echo '<meta name="description" content="' . esc_attr( $head['description'] ) . "\">\n";
-				}
-				if ( is_string( $head['canonical'] ?? null ) && '' !== $head['canonical'] ) {
-					echo '<link rel="canonical" href="' . esc_url( self::absolute( self::href( $head['canonical'] ) ) ) . "\">\n";
-				}
-				echo self::social( $head );
-			},
-			2
-		);
-		$queued = self::queued();
-		$html   = BlockTemplates::html( $template, Navigation::region( 'sp-page' ) . $body . Navigation::END );
-		if ( null === $html ) {
-			// The template didn't place the page: the default template, else First's own document,
-			// without the styles and scripts the failed render's blocks enqueued.
-			self::dequeue_since( $queued );
-			$fallback = $template->slug === BlockTemplates::PAGE ? null : BlockTemplates::resolve( BlockTemplates::PAGE ); // phpcs:ignore WordPress.PHP.YodaConditions.NotYoda -- Preserve the existing comparison order.
-			$html     = null === $fallback ? null : BlockTemplates::html( $fallback, Navigation::region( 'sp-page' ) . $body . Navigation::END );
-			if ( null === $html ) {
-				self::dequeue_since( $queued );
-			}
-			if ( null === $html ) {
-				$this->template = null;
-				$this->plain( $head, $body, $status );
-			}
-			$template = $fallback;
-		}
-		// The template's blocks ran after the cache policy was set: a sign-in form in a part or
-		// template (the Login form block) carries per-request fields, so the page is never shared.
-		$this->private_if_login_fields();
-		echo "<!DOCTYPE html>\n<html " . get_language_attributes() . ">\n<head>\n<meta charset=\"" . esc_attr( (string) get_option( 'blog_charset' ) ) . "\">\n";
-		wp_head();
-		echo "</head>\n<body class=\"" . esc_attr( implode( ' ', get_body_class( 'spacepress-app' ) ) ) . '" data-sp-template="' . esc_attr( $template->slug ) . "\">\n";
-		wp_body_open();
-		echo $html, "\n";
-		wp_footer();
-		echo "</body>\n</html>\n";
-		$this->finishPage( $status );
-		exit;
-	}
-
 	/** @param array<string, mixed> $head */
 	private function document( int $status, array $head, string $body ): never {
 		status_header( $status );
@@ -2549,6 +2631,10 @@ final class AppRouter {
 			self::private_response();
 		}
 		\SpacePress\Render\Cache::send( $this->cacheControl ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
+		// Never store non-200 documents (such as short-TTL public 404s) in origin Batcache.
+		if ( 200 !== $status && function_exists( 'batcache_cancel' ) ) {
+			batcache_cancel();
+		}
 		if ( \SpacePress\Render\Prebuilt::prerendering() ) {
 			// The prebuild writes a file only from an answer the router rendered for it.
 			header( 'X-SpacePress-Prerendered: 1' );
@@ -2569,6 +2655,26 @@ final class AppRouter {
 		}
 		if ( ! $has_native_posts ) {
 			remove_action( 'wp_head', 'feed_links', 2 );
+		}
+		foreach ( is_array( $head['links'] ?? null ) ? $head['links'] : array() as $link ) {
+			if ( ! is_array( $link ) || ! is_string( $link['rel'] ?? null ) || ! is_string( $link['href'] ?? null ) || '' === $link['href'] ) {
+				continue;
+			}
+			$relations = preg_split( '/[\x09\x0a\x0c\x0d ]+/', strtolower( $link['rel'] ), -1, PREG_SPLIT_NO_EMPTY );
+			if ( in_array( 'preload', $relations, true ) && is_string( $link['as'] ?? null ) && 'font' === strtolower( $link['as'] ) ) {
+				\SpacePress\Assets::disable_auto_font_preload();
+			}
+			// A page that declares its own icons owns them: WordPress's site icon would repeat them.
+			if ( array() !== array_intersect( array( 'icon', 'apple-touch-icon', 'apple-touch-icon-precomposed' ), $relations ) ) {
+				// Only what this page took away comes back if it fails (a plugin may have unhooked it).
+				$this->own_icons = remove_action( 'wp_head', 'wp_site_icon', 99 ) || $this->own_icons;
+			}
+			// A declared site feed replaces only core's posts link. Keep comments and contextual feeds.
+			if ( $has_native_posts && in_array( 'alternate', $relations, true ) && is_string( $link['type'] ?? null )
+				&& 0 === strcasecmp( trim( explode( ';', $link['type'], 2 )[0] ), feed_content_type() ) ) {
+				$this->hide_posts_feed ??= static fn (): bool => false;
+				add_filter( 'feed_links_show_posts_feed', $this->hide_posts_feed );
+			}
 		}
 		if ( ! $has_native_posts && ! $has_comments ) {
 			remove_action( 'wp_head', 'feed_links_extra', 3 );
@@ -2609,7 +2715,6 @@ final class AppRouter {
 			);
 		}
 		[$styles, $preloads] = $head['block_assets'] ?? array( array(), array() );
-		// Assets::enqueue deduplicates preloads by URL, including fonts shared with the route.
 		\SpacePress\Assets::enqueue( array_values( array_unique( array_merge( $this->styles, $styles ) ) ), array_merge( $this->preloads, $preloads ) );
 		\SpacePress\Render\Live::enqueue();
 		Navigation::enqueue( plugins_url( 'sp/Render/client/router.js', Runtime::file() ) );
@@ -2623,11 +2728,7 @@ final class AppRouter {
 		if ( str_starts_with( $this->cacheControl, 'public' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
 			ob_start();
 		}
-		$template = null !== $this->template && self::themed() ? BlockTemplates::resolve( $this->template ) : null;
-		\SpacePress\Render\Forms::expire( $template?->slug ?? 'document' );
-		if ( null !== $template ) {
-			$this->templated( $template, $head, $body, $status );
-		}
+		\SpacePress\Render\Forms::expire( 'document' );
 		$this->plain( $head, $body, $status );
 	}
 
@@ -2664,6 +2765,57 @@ final class AppRouter {
 		}
 	}
 
+	/**
+	 * Issue a WordPress redirect and validate the final post-filter `wp_redirect` location and
+	 * `wp_redirect_status` before emitting shared edge cache headers.
+	 */
+	private static function send_filtered_redirect( string $location, int $status, bool $safe, bool $shareable, int $window = \SpacePress\Render\Cache::WINDOW, bool $private_on_cancel = true ): bool {
+		$final_location = $location;
+		$final_status   = $status;
+		$observe_loc    = static function ( mixed $loc ) use ( &$final_location ): mixed {
+			$final_location = is_string( $loc ) ? $loc : '';
+			return $loc;
+		};
+		$observe_status = static function ( mixed $code ) use ( &$final_status ): mixed {
+			$final_status = (int) $code;
+			return $code;
+		};
+		add_filter( 'wp_redirect', $observe_loc, PHP_INT_MAX, 1 );
+		add_filter( 'wp_redirect_status', $observe_status, PHP_INT_MAX, 1 );
+		try {
+			$sent = $safe ? wp_safe_redirect( $location, $status ) : wp_redirect( $location, $status );
+		} finally {
+			remove_filter( 'wp_redirect', $observe_loc, PHP_INT_MAX );
+			remove_filter( 'wp_redirect_status', $observe_status, PHP_INT_MAX );
+		}
+		if ( ! $sent ) {
+			if ( $private_on_cancel ) {
+				self::send_redirect_cache( false, $window );
+			}
+			return false;
+		}
+		$final_shareable = $shareable
+			&& '' !== $final_location
+			&& ! str_contains( $final_location, '?' )
+			&& in_array( $final_status, array( 301, 308 ), true );
+		self::send_redirect_cache( $final_shareable, $window );
+		return true;
+	}
+
+	private static function send_redirect_cache( bool $shareable, int $window = \SpacePress\Render\Cache::WINDOW ): void {
+		if ( $shareable ) {
+			[$control] = \SpacePress\Render\Cache::policy( 200, true, false, $window );
+			\SpacePress\Render\Cache::send( $control );
+			// Batcache's redirect hit path drops response headers and mishandles 308: keep redirects on the edge cache only.
+			if ( function_exists( 'batcache_cancel' ) ) {
+				batcache_cancel();
+			}
+			return;
+		}
+		self::private_response();
+		\SpacePress\Render\Cache::send( \SpacePress\Render\Cache::PRIVATE );
+	}
+
 	private static function private_response(): void {
 		nocache_headers();
 		if ( function_exists( 'batcache_cancel' ) ) {
@@ -2672,64 +2824,11 @@ final class AppRouter {
 	}
 
 	/**
-	 * A page with a block template rendered, or one the router found private after the template's
-	 * blocks ran: the Cache-Control header is still unsent, so it can change.
-	 */
-	private function private_if_login_fields(): void {
-		if ( ! \SpacePress\Render\LoginView::private() || str_starts_with( $this->cacheControl, 'private' ) ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			return;
-		}
-		if ( headers_sent( $file, $line ) ) {
-			error_log( "SpacePress: a Login form block made this page private, but output started at $file:$line, so its Cache-Control could not change" );
-			return;
-		}
-		$this->cacheControl = 'private, no-store, max-age=0'; // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		nocache_headers();
-		\SpacePress\Render\Cache::send( $this->cacheControl ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		if ( function_exists( 'batcache_cancel' ) ) {
-			batcache_cancel();
-		}
-		// A prebuilt file would serve one visitor's form fields to everyone.
-		\SpacePress\Render\Prebuilt::viewerCall( 'login_form' );
-	}
-
-	/**
-	 * What is enqueued now (styles, scripts, script modules), to take back what a render adds.
-	 *
-	 * @return array{0: list<string>, 1: list<string>, 2: list<string>}
-	 */
-	private static function queued(): array {
-		return array( wp_styles()->queue, wp_scripts()->queue, function_exists( 'wp_script_modules' ) ? wp_script_modules()->get_queue() : array() );
-	}
-
-	/** @param array{0: list<string>, 1: list<string>, 2: list<string>} $before */
-	private static function dequeue_since( array $before ): void {
-		[$styles, $scripts, $modules] = self::queued();
-		foreach ( array_diff( $styles, $before[0] ) as $handle ) {
-			wp_dequeue_style( $handle );
-		}
-		foreach ( array_diff( $scripts, $before[1] ) as $handle ) {
-			wp_dequeue_script( $handle );
-		}
-		foreach ( array_diff( $modules, $before[2] ) as $id ) {
-			wp_dequeue_script_module( $id );
-		}
-	}
-
-	/**
-	 * SpacePress's own document: under a classic theme, or when a block template can't place the page.
+	 * Print the HTML document for a SpacePress page.
 	 *
 	 * @param array<string, mixed> $head
 	 */
 	private function plain( array $head, string $body, int $status ): never {
-		// A block template that couldn't place the page may have hooked its title and head tags.
-		remove_action( 'wp_head', '_block_template_render_title_tag', 1 );
-		if ( null !== $this->viewportTag ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
-			remove_action( 'wp_head', $this->viewportTag, 0 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Matches the headTags property.
-		}
-		if ( null !== $this->headTags ) { // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-			remove_action( 'wp_head', $this->headTags, 2 ); // phpcs:ignore WordPress.NamingConventions.ValidVariableName.UsedPropertyNotSnakeCase -- Preserve the existing PHP property name.
-		}
 		echo "<!DOCTYPE html>\n<html " . get_language_attributes() . ">\n<head>\n<meta charset=\"" . esc_attr( (string) get_option( 'blog_charset' ) ) . "\">\n";
 		self::viewport( $head );
 		echo '<title>' . esc_html( (string) $head['title'] ) . "</title>\n";
@@ -2750,7 +2849,15 @@ final class AppRouter {
 		if ( is_string( $head['canonical'] ?? null ) && '' !== $head['canonical'] ) {
 			echo '<link rel="canonical" href="' . esc_url( self::absolute( self::href( $head['canonical'] ) ) ) . "\">\n";
 		}
-		echo self::social( $head );
+		// Print metadata links, Open Graph, and JSON-LD at wp_head priority 3, right after
+		// bundled font preloads (priority 2) and before stylesheets (priority 8).
+		add_action(
+			'wp_head',
+			static function () use ( $head ): void {
+				echo self::social( $head );
+			},
+			3
+		);
 		wp_head();
 		echo "</head>\n<body class=\"" . esc_attr( implode( ' ', get_body_class( 'spacepress-app' ) ) ) . "\" data-sp-template=\"document\">\n";
 		wp_body_open();

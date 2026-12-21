@@ -8,17 +8,9 @@
  * @package SpacePress_Admin
  */
 
-/**
- * Whether WordPress Pages should appear in the Content section.
- *
- * Shown when the app declares `page.md` routes, when the site already has non-auto-draft Pages,
- * or when the site has no `sp/app/` frontend (traditional WordPress theme site).
- *
- * @return bool
- */
+/** Show the Pages list once the site uses native pages. */
 function sp_admin_pages_relevant() {
-	$plugin = class_exists( '\\SpacePress\\Wp\\Runtime' ) ? \SpacePress\Wp\Runtime::plugin() : null;
-	return ! $plugin || \SpacePress\Wp\Editing::pages_relevant( $plugin );
+	return \SpacePress\Wp\Editing::pages_relevant( \SpacePress\Wp\Runtime::plugin() );
 }
 
 /**
@@ -38,89 +30,31 @@ function sp_admin_reading_relevant(): bool {
 	return null === \SpacePress\Wp\Runtime::plugin()?->schema->frontend() && null === sp_admin_home_route();
 }
 
-/** Even a page with a code-owned header loads global styles. Raw HTTP handlers do not. */
-function sp_admin_styles_relevant(): bool {
-	return null === \SpacePress\Wp\Runtime::plugin()?->schema->frontend()
-		&& wp_is_block_theme() && ! isset( sp_admin_home_route()['handler'] );
-}
-
-/** Inspect the blocks, including nested groups and patterns, without rendering a menu or creating a fallback. */
-function sp_admin_layout_contains( string $content, string $name, ?string $slug = null ): bool {
-	$blocks = resolve_pattern_blocks( parse_blocks( $content ) );
-	while ( $blocks ) {
-		$block = array_pop( $blocks );
-		array_push( $blocks, ...$block['innerBlocks'] );
-		if ( $name !== $block['blockName'] ) {
-			continue;
-		}
-		if ( null === $slug ) {
-			return true;
-		}
-		$attrs = $block['attrs'];
-		if ( ( $attrs['slug'] ?? null ) === $slug && ( ! isset( $attrs['theme'] ) || get_stylesheet() === $attrs['theme'] ) ) {
-			return true;
-		}
-	}
-	return false;
-}
-
-/** The Navigation editor opens the active //header part, never links written in an app layout. */
-function sp_admin_navigation_relevant(): bool {
-	if ( ! sp_admin_styles_relevant() ) {
-		return false;
-	}
-	$header = get_block_template( get_stylesheet() . '//header', 'wp_template_part' );
-	if ( ! $header || 'publish' !== $header->status || 'header' !== $header->area
-		|| ! sp_admin_layout_contains( $header->content, 'core/navigation' ) ) {
-		return false;
-	}
-	$route = sp_admin_home_route();
-	if ( null !== $route ) {
-		$template = \SpacePress\Wp\BlockTemplates::resolve( \SpacePress\Wp\BlockTemplates::slug( $route['template'] ) );
-	} else {
-		$hierarchy = get_template_hierarchy( 'front-page' );
-		$front     = (int) get_option( 'page_on_front' );
-		if ( $front && 'page' === get_option( 'show_on_front' ) ) {
-			$hierarchy = array_filter(
-				array(
-					'front-page',
-					get_page_template_slug( $front ),
-					'page-' . get_post_field( 'post_name', $front ),
-					"page-$front",
-					'page',
-					'singular',
-					'index',
-				)
-			);
-		}
-		$template = resolve_block_template( 'front-page', $hierarchy, '' );
-	}
-	return $template && sp_admin_layout_contains( $template->content, 'core/template-part', 'header' );
-}
-
 /**
  * Whether Discussion settings are relevant (comments enabled on a collection, existing comments, or pings on).
  *
  * @return bool
  */
 function sp_admin_discussion_relevant() {
-	if ( function_exists( 'sp_admin_comments_relevant' ) && sp_admin_comments_relevant() ) {
-		return true;
-	}
-	$plugin = class_exists( '\\SpacePress\\Wp\\Runtime' ) ? \SpacePress\Wp\Runtime::plugin() : null;
-	if ( $plugin && method_exists( $plugin->schema, 'pings' ) && $plugin->schema->pings() ) {
-		return true;
-	}
-	return false;
+	return sp_admin_comments_relevant() || \SpacePress\Wp\Runtime::plugin()->schema->pings();
+}
+
+/** Native editors available to this viewer, including empty post types. */
+function sp_admin_native_post_types(): array {
+	$query = array(
+		'show_ui'      => true,
+		'show_in_menu' => true,
+		'show_in_rest' => true,
+	);
+	return apply_filters( 'sp_admin_native_post_types', get_post_types( $query, 'objects' ) );
 }
 
 /**
  * Register core WordPress menu items for SpacePress Admin.
  */
 function sp_admin_register_menu_items() {
-	$plugin   = class_exists( '\\SpacePress\\Wp\\Runtime' ) ? \SpacePress\Wp\Runtime::plugin() : null;
-	$managed  = class_exists( '\\SpacePress\\Wp\\Runtime' ) && \SpacePress\Wp\Runtime::managed();
-	$sealed   = $plugin !== null && $plugin->schema->sealed() !== null;
+	$managed  = \SpacePress\Wp\Runtime::managed();
+	$sealed   = sp_admin_sealed();
 	$identity = class_exists( '\\SpacePress\\Identity\\Plugin' );
 
 	sp_admin_register_menu_item(
@@ -134,20 +68,9 @@ function sp_admin_register_menu_items() {
 		)
 	);
 
-	// Register existing public WordPress post types not owned by SpacePress collections.
-	$query             = array(
-		'show_ui'      => true,
-		'show_in_menu' => true,
-		'show_in_rest' => true,
-	);
-	$public_post_types = apply_filters( 'sp_admin_native_post_types', get_post_types( $query, 'objects' ) );
-	$native_pos        = 200;
-	$commerce_pos      = 310;
-	foreach ( $public_post_types as $post_type ) {
-		// Old template URLs remain routable, but templates are not SpacePress content.
-		if ( in_array( $post_type->name, array( 'wp_template', 'wp_template_part' ), true ) ) {
-			continue;
-		}
+	$native_pos   = 200;
+	$commerce_pos = 310;
+	foreach ( sp_admin_native_post_types() as $post_type ) {
 		if ( 'page' === $post_type->name && ! sp_admin_pages_relevant() ) {
 			continue;
 		}
@@ -207,42 +130,6 @@ function sp_admin_register_menu_items() {
 					)
 				);
 			}
-		}
-	}
-
-	// Offer only the design tools supported by the frontend.
-	if ( current_user_can( 'edit_theme_options' ) && sp_admin_styles_relevant() ) {
-		sp_admin_register_menu_item(
-			'design',
-			array(
-				'label'       => __( 'Design', 'spacepress-admin' ),
-				'icon'        => 'brush',
-				'parent_type' => 'drilldown',
-				'section'     => 'site',
-				'position'    => 500,
-			)
-		);
-
-		sp_admin_register_menu_item(
-			'design-styles',
-			array(
-				'to'       => '/design/styles',
-				'label'    => __( 'Styles', 'spacepress-admin' ),
-				'parent'   => 'design',
-				'position' => 10,
-			)
-		);
-
-		if ( sp_admin_navigation_relevant() ) {
-			sp_admin_register_menu_item(
-				'design-navigation',
-				array(
-					'to'       => '/design/navigation',
-					'label'    => __( 'Navigation', 'spacepress-admin' ),
-					'parent'   => 'design',
-					'position' => 20,
-				)
-			);
 		}
 	}
 
@@ -369,9 +256,8 @@ function sp_admin_register_settings_menu_items() {
 		return;
 	}
 
-	$plugin  = class_exists( '\\SpacePress\\Wp\\Runtime' ) ? \SpacePress\Wp\Runtime::plugin() : null;
-	$managed = class_exists( '\\SpacePress\\Wp\\Runtime' ) && \SpacePress\Wp\Runtime::managed();
-	$sealed  = $plugin !== null && $plugin->schema->sealed() !== null;
+	$managed = \SpacePress\Wp\Runtime::managed();
+	$sealed  = sp_admin_sealed();
 
 	if ( $can_manage_options ) {
 		sp_admin_register_menu_item(
@@ -407,7 +293,12 @@ function sp_admin_register_settings_menu_items() {
 			);
 		}
 
-		$skip_settings = array( 'options-general.php', 'options-reading.php' );
+		$skip_settings = array( 'options-general.php', 'options-reading.php', 'options-permalink.php' );
+		if ( ! sp_admin_developer_mode() ) {
+			$skip_settings[] = 'options-writing.php';
+			$skip_settings[] = 'options-media.php';
+			$skip_settings[] = 'options-privacy.php';
+		}
 		if ( sp_admin_spacefast_hosted() && defined( 'JETPACK__VERSION' ) ) {
 			$skip_settings[] = 'sharing';
 		}
@@ -430,10 +321,11 @@ function sp_admin_register_settings_menu_items() {
 			);
 		}
 
-		// Fold wp-admin's Tools (Site Health, Import, Export, Personal Data) cleanly inside Settings
-		// instead of taking a top-level root sidebar slot.
-		sp_admin_register_classic_children( 'settings', null, null, 'tools.php', array( 'tools.php' ) );
-	} else {
+		// Classic wp-admin Tools (Site Health, Import, Export, Personal Data) stay behind Developer Mode.
+		if ( sp_admin_developer_mode() ) {
+			sp_admin_register_classic_children( 'settings', null, null, 'tools.php', array( 'tools.php' ) );
+		}
+	} elseif ( sp_admin_developer_mode() ) {
 		$first_tool_slug = (string) ( $permitted_tools[0][2] ?? 'export.php' );
 		sp_admin_register_menu_item(
 			'tools',
@@ -581,7 +473,7 @@ function sp_admin_register_classic_menu_items() {
 			$menu_id   = 'classic-' . sanitize_key( $menu_slug );
 			$menu_args = array(
 				'to'       => sp_admin_get_menu_to_from_slug( $menu_slug ),
-				'label'    => trim( wp_strip_all_tags( preg_replace( '/<span.*/s', '', $menu_title ) ) ),
+				'label'    => sp_admin_classic_menu_label( $menu_title ),
 				'icon'     => $menu_icon ?: ( $is_commerce ? 'store' : 'plugins' ),
 				'section'  => $is_commerce ? 'commerce' : 'extensions',
 				'position' => $is_commerce ? 350 : ++$ext_pos,
@@ -594,24 +486,12 @@ function sp_admin_register_classic_menu_items() {
 			sp_admin_register_menu_item( $menu_id, $menu_args );
 
 			if ( $has_submenus ) {
-				foreach ( $submenu[ $menu_slug ] as $submenu_item ) {
-					if ( empty( $submenu_item[0] ) ) {
-						continue;
-					}
-
-					if ( ! empty( $submenu_item[1] ) && ! current_user_can( $submenu_item[1] ) ) {
-						continue;
-					}
-
-					if ( in_array( $submenu_item[2], $core_menu_items, true ) || sp_admin_hosted_jetpack_item( $submenu_item[2] ) ) {
-						continue;
-					}
-
+				foreach ( sp_admin_visible_classic_submenu( $menu_slug, $core_menu_items ) as $submenu_item ) {
 					sp_admin_register_menu_item(
 						'classic-submenu-' . sanitize_key( $menu_slug . '-' . $submenu_item[2] ),
 						array(
 							'to'     => sp_admin_get_menu_to_from_slug( $submenu_item[2], $menu_slug ),
-							'label'  => trim( wp_strip_all_tags( preg_replace( '/<span.*/s', '', $submenu_item[0] ) ) ),
+							'label'  => sp_admin_classic_menu_label( $submenu_item[0] ),
 							'parent' => $menu_id,
 						)
 					);

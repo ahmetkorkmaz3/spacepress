@@ -6,13 +6,16 @@
  */
 
 /**
- * Register default view arguments for post types.
+ * The admin's view settings for a registered post type (`default_view`, `default_layouts`,
+ * `quick_edit_form`, `views`, `import_handler`), on top of its own properties. Settings the
+ * post type was registered with win.
  *
- * @param array  $args      Post type arguments.
- * @param string $post_type Post type name.
- * @return array Modified post type arguments.
+ * @param WP_Post_Type $type Registered post type.
+ * @return array Post type properties with the view settings.
  */
-function sp_admin_register_default_view_arg_for_post_type( $args, $post_type ) {
+function sp_admin_post_type_view_settings( WP_Post_Type $type ) {
+	$args         = get_object_vars( $type );
+	$post_type    = $type->name;
 	$default_view = array(
 		'type'       => 'table',
 		'perPage'    => 20,
@@ -34,7 +37,7 @@ function sp_admin_register_default_view_arg_for_post_type( $args, $post_type ) {
 	);
 
 	$quick_edit_form = (object) array();
-	if ( in_array( $post_type, array( 'post', 'page', 'wp_template' ), true ) ) {
+	if ( in_array( $post_type, array( 'post', 'page' ), true ) ) {
 		$quick_edit_form = array(
 			'layout' => array( 'type' => 'panel' ),
 			'fields' => array(
@@ -103,18 +106,6 @@ function sp_admin_register_default_view_arg_for_post_type( $args, $post_type ) {
 			);
 			break;
 
-		case 'wp_template':
-			$default_view['mediaField']       = 'content-preview';
-			$default_view['descriptionField'] = 'description';
-			$default_view['showMedia']        = false;
-			$default_view['fields']           = array();
-			$default_layouts                  = array(
-				'table' => array( 'showMedia' => false ),
-				'grid'  => array( 'showMedia' => true ),
-				'list'  => array( 'showMedia' => false ),
-			);
-			break;
-
 		case 'attachment':
 			$default_view['type']       = 'grid';
 			$default_view['mediaField'] = 'media_thumbnail';
@@ -137,6 +128,27 @@ function sp_admin_register_default_view_arg_for_post_type( $args, $post_type ) {
 			break;
 	}
 
+	// The default view narrowed to one field value.
+	$filtered = static fn ( $slug, $label, $field, $value ) => array(
+		'slug'  => $slug,
+		'label' => $label,
+		'view'  => $default_view + array(
+			'filters' => array(
+				array(
+					'field'    => $field,
+					'operator' => 'is',
+					'value'    => $value,
+				),
+			),
+		),
+	);
+	$all_view = array(
+		'slug'  => 'all',
+		/* translators: Label for showing all posts regardless of status */
+		'label' => __( 'All', 'spacepress-admin' ),
+		'view'  => $default_view,
+	);
+
 	if ( 'attachment' === $post_type ) {
 		$args['default_view']    = $default_view;
 		$args['default_layouts'] = $default_layouts;
@@ -146,107 +158,31 @@ function sp_admin_register_default_view_arg_for_post_type( $args, $post_type ) {
 			'layout' => array(
 				'type' => 'panel',
 			),
-			'fields' => array(
-				'date',
-				'filename',
-				'mime_type',
-				'filesize',
-				'media_dimensions',
-				'attached_to',
-				array(
-					'id'     => 'title',
-					'layout' => array(
-						'type'          => 'regular',
-						'labelPosition' => 'top',
+			'fields' => array_merge(
+				array( 'date', 'filename', 'mime_type', 'filesize', 'media_dimensions', 'attached_to' ),
+				array_map(
+					static fn ( $id ) => array(
+						'id'     => $id,
+						'layout' => array(
+							'type'          => 'regular',
+							'labelPosition' => 'top',
+						),
 					),
-				),
-				array(
-					'id'     => 'alt_text',
-					'layout' => array(
-						'type'          => 'regular',
-						'labelPosition' => 'top',
-					),
-				),
-				array(
-					'id'     => 'caption',
-					'layout' => array(
-						'type'          => 'regular',
-						'labelPosition' => 'top',
-					),
-				),
-				array(
-					'id'     => 'description',
-					'layout' => array(
-						'type'          => 'regular',
-						'labelPosition' => 'top',
-					),
-				),
+					array( 'title', 'alt_text', 'caption', 'description' )
+				)
 			),
 		);
 
 		if ( ! isset( $args['views'] ) ) {
-			$tabs = array(
-				array(
-					'media_type' => 'image',
-					'label'      => __( 'Images', 'spacepress-admin' ),
-				),
-				array(
-					'media_type' => 'video',
-					'label'      => __( 'Videos', 'spacepress-admin' ),
-				),
-				array(
-					'media_type' => 'audio',
-					'label'      => __( 'Audio', 'spacepress-admin' ),
-				),
-				array(
-					'media_type' => 'application',
-					'label'      => __( 'Files', 'spacepress-admin' ),
-				),
-			);
-
-			$args['views'] = array_merge(
-				array(
-					array(
-						'slug'  => 'all',
-						/* translators: Label for showing all posts regardless of status */
-						'label' => __( 'All', 'spacepress-admin' ),
-						'view'  => $default_view,
-					),
-				),
-				array_map(
-					function ( $tab ) use ( $default_view ) {
-						return array(
-							'slug'  => $tab['media_type'],
-							'label' => $tab['label'],
-							'view'  => array_merge(
-								$default_view,
-								array(
-									'filters' => array_merge(
-										$default_view['filters'] ?? array(),
-										array(
-											array(
-												'field'    => 'media_type',
-												'operator' => 'is',
-												'value'    => $tab['media_type'],
-											),
-										)
-									),
-								)
-							),
-						);
-					},
-					$tabs
-				)
+			$args['views'] = array(
+				$all_view,
+				$filtered( 'image', __( 'Images', 'spacepress-admin' ), 'media_type', 'image' ),
+				$filtered( 'video', __( 'Videos', 'spacepress-admin' ), 'media_type', 'video' ),
+				$filtered( 'audio', __( 'Audio', 'spacepress-admin' ), 'media_type', 'audio' ),
+				$filtered( 'application', __( 'Files', 'spacepress-admin' ), 'media_type', 'application' ),
 			);
 		}
-	} elseif (
-		// wp_template is registered without a UI (sp_admin_enable_template_show_ui() adds it after this
-		// ran at registration); it keeps its own settings below.
-		'wp_template' !== $post_type && (
-			( isset( $args['show_ui'] ) && true === $args['show_ui'] ) ||
-			( ! isset( $args['show_ui'] ) && isset( $args['public'] ) && true === $args['public'] )
-		)
-	) {
+	} elseif ( true === $type->show_ui ) {
 		if ( ! isset( $args['default_view'] ) ) {
 			$args['default_view'] = $default_view;
 		}
@@ -257,14 +193,7 @@ function sp_admin_register_default_view_arg_for_post_type( $args, $post_type ) {
 			$args['quick_edit_form'] = $quick_edit_form;
 		}
 		if ( ! isset( $args['views'] ) ) {
-			$args['views'] = array(
-				array(
-					'slug'  => 'all',
-					/* translators: Label for showing all posts regardless of status */
-					'label' => __( 'All', 'spacepress-admin' ),
-					'view'  => $default_view,
-				),
-			);
+			$args['views'] = array( $all_view );
 
 			// Mapped from Gutenberg's STATUSES object at
 			// packages/fields/src/fields/status/status-elements.tsx
@@ -285,23 +214,15 @@ function sp_admin_register_default_view_arg_for_post_type( $args, $post_type ) {
 			if ( $trash_status ) {
 				$statuses['trash'] = $trash_status;
 			}
+			$can_edit = null;
 			foreach ( $statuses as $status ) {
 				// Check permissions. This closely mirrors `check_read_permission` from
 				// `WP_REST_Post_Statuses_Controller`, except only the relevant post type
 				// is checked.
 				$can_read_status = true;
 				if ( ! $status->public && ( false === $status->internal || 'trash' === $status->name ) ) {
-					if ( ! isset( $args['capabilities'] ) ) {
-						$args['capabilities'] = array();
-					}
-					if ( ! isset( $args['capability_type'] ) ) {
-						$args['capability_type'] = 'post';
-					}
-					if ( ! isset( $args['map_meta_cap'] ) || null === $args['map_meta_cap'] ) {
-						$args['map_meta_cap'] = empty( $args['capabilities'] ) && in_array( $args['capability_type'], array( 'post', 'page' ), true );
-					}
-					$post_type_cap   = get_post_type_capabilities( (object) $args );
-					$can_read_status = current_user_can( $post_type_cap->edit_posts );
+					$can_edit      ??= current_user_can( $type->cap->edit_posts );
+					$can_read_status = $can_edit;
 				}
 
 				if (
@@ -309,32 +230,10 @@ function sp_admin_register_default_view_arg_for_post_type( $args, $post_type ) {
 					in_array( $status->name, $allowed_status_slugs, true ) &&
 					( $status->show_in_admin_all_list || 'trash' === $status->name )
 				) {
-					$args['views'][] = array(
-						'slug'  => $status->name,
-						'label' => $status->label,
-						'view'  => array_merge(
-							$default_view,
-							array(
-								'filters' => array_merge(
-									$default_view['filters'] ?? array(),
-									array(
-										array(
-											'field'    => 'status',
-											'operator' => 'is',
-											'value'    => $status->name,
-										),
-									)
-								),
-							)
-						),
-					);
+					$args['views'][] = $filtered( $status->name, $status->label, 'status', $status->name );
 				}
 			}
 		}
-	} elseif ( 'wp_template' === $post_type ) {
-		$args['default_view']    = $default_view;
-		$args['default_layouts'] = $default_layouts;
-		$args['quick_edit_form'] = $quick_edit_form;
 	} else {
 		$args['default_view']    = array();
 		$args['default_layouts'] = array();
@@ -347,21 +246,6 @@ function sp_admin_register_default_view_arg_for_post_type( $args, $post_type ) {
 
 	return $args;
 }
-// Only the REST post type response reads these settings (rest-api/core-rest-api-overrides.php), so they
-// are built there, for the post types it returns, instead of for every post type on every request.
-
-/**
- * Enable show_ui for wp_template so that the templates route is available..
- *
- * @param array $args Post type arguments.
- * @return array Modified post type arguments.
- */
-function sp_admin_enable_template_show_ui( $args ) {
-	$args['show_ui'] = true;
-	return $args;
-}
-add_filter( 'register_wp_template_post_type_args', 'sp_admin_enable_template_show_ui', 10, 1 );
-
 
 /**
  * Add explicit support for the duplicate-post DataViews action for post types.

@@ -10,8 +10,8 @@ namespace SpacePress;
  *
  * Small stylesheets (<= {@see INLINE_LIMIT} bytes) are inlined into `<head>` with relative sibling
  * `url(./...)` references resolved to full `wp-content/` asset URLs; larger stylesheets link
- * externally with 1-year immutable caching. `@font-face` fonts and priority images emit
- * `<link rel="preload">` tags in `<head>`.
+ * externally with 1-year immutable caching. Priority images, bundled fonts set to `preload: true`,
+ * and otherwise a single unambiguous font can emit `<link rel="preload">` tags in `<head>`.
  */
 final class Assets {
 
@@ -20,8 +20,10 @@ final class Assets {
 	/** Stylesheets at or below this byte size are inlined (Astro's `inlineStylesheets: "auto"` threshold). */
 	public const INLINE_LIMIT = 4096;
 
-	/** @var list<array{href: string, as: string, type?: string, crossorigin?: bool, fetchpriority?: string, imagesrcset?: string, imagesizes?: string}> */
+	/** @var array<int|string, array{href: string, as: string, type?: string, crossorigin?: bool, fetchpriority?: string, imagesrcset?: string, imagesizes?: string}> */
 	private static array $preloads = array();
+
+	private static bool $auto_fonts = true;
 
 	private static bool $preload_hooked = false;
 
@@ -93,15 +95,42 @@ final class Assets {
 		self::hook_preloads();
 	}
 
+	/** Restore the page's preload hints and font selection if a template render is discarded. */
+	public static function preload_checkpoint(): \Closure {
+		$preloads   = self::$preloads;
+		$auto_fonts = self::$auto_fonts;
+		return static function () use ( $preloads, $auto_fonts ): void {
+			self::$preloads   = $preloads;
+			self::$auto_fonts = $auto_fonts;
+		};
+	}
+
+	/** Leave font selection to the stylesheet or an explicit metadata link, including later template blocks. */
+	public static function disable_auto_font_preload(): void {
+		self::$auto_fonts = false;
+		unset( self::$preloads['font'] );
+	}
+
 	/**
-	 * Links (or inlines when <= {@see INLINE_LIMIT} bytes) a page's stylesheets in import order,
-	 * and registers `<link rel="preload">` hints for any `@font-face` fonts they reference.
+	 * Links (or inlines when <= {@see INLINE_LIMIT} bytes) a page's stylesheets in import order.
+	 * A preload bypasses CSS font selection, including unicode-range. Only infer one when all
+	 * the page and block styles agree on a single file and metadata hasn't chosen one.
+	 *
+	 * Bundled fonts set to `preload: true` are the project's choice: every app page preloads them,
+	 * and no font is inferred beside them.
 	 *
 	 * @param list<string> $files
 	 * @param list<array{file: string, type: string}> $preloads
 	 */
 	public static function enqueue( array $files, array $preloads = array() ): void {
+		if ( array() !== Wp\ThemeStyles::preloads() ) {
+			self::disable_auto_font_preload();
+			self::hook_preloads();
+		}
 		foreach ( $preloads as $font ) {
+			if ( ! self::$auto_fonts ) {
+				break;
+			}
 			$file = $font['file'] ?? '';
 			$type = $font['type'] ?? '';
 			if ( ! is_string( $file ) || '' === $file || ! is_string( $type ) || '' === $type ) {
@@ -111,23 +140,18 @@ final class Assets {
 			if ( '' === $href ) {
 				continue;
 			}
-			$seen = false;
-			foreach ( self::$preloads as $existing ) {
-				if ( 'font' === $existing['as'] && $existing['href'] === $href ) {
-					$seen = true;
-					break;
-				}
+			if ( isset( self::$preloads['font'] ) && self::$preloads['font']['href'] !== $href ) {
+				self::disable_auto_font_preload();
+				break;
 			}
-			if ( ! $seen ) {
-				self::$preloads[] = array(
-					'href'        => $href,
-					'as'          => 'font',
-					'type'        => $type,
-					'crossorigin' => true,
-				);
-			}
+			self::$preloads['font'] = array(
+				'href'        => $href,
+				'as'          => 'font',
+				'type'        => $type,
+				'crossorigin' => true,
+			);
 		}
-		if ( array() !== self::$preloads ) {
+		if ( isset( self::$preloads['font'] ) ) {
 			self::hook_preloads();
 		}
 		self::hook_style_boundary();
@@ -162,25 +186,26 @@ final class Assets {
 				continue;
 			}
 			if ( $limit > 0 && null !== $inline_map && isset( $inline_map[ $file ] ) && strlen( (string) $inline_map[ $file ] ) <= $limit ) {
-				$css = self::resolve_inline_urls( (string) $inline_map[ $file ] );
-				wp_register_style( $handle, false, array(), null );
-				wp_enqueue_style( $handle );
-				wp_add_inline_style( $handle, $css );
+				self::inline_style( $handle, (string) $inline_map[ $file ] );
 				continue;
 			}
 			$disk = null !== $plugin ? $plugin->dir . '/' . self::DIR . $file : null;
 			if ( $limit > 0 && null !== $disk && is_file( $disk ) && ( $size = @filesize( $disk ) ) !== false && $size <= $limit ) { // phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.Found, Squiz.PHP.DisallowMultipleAssignments.FoundInControlStructure -- Keep the assignment and its test together.
 				$css = (string) @file_get_contents( $disk );
 				if ( stripos( $css, '@import' ) === false ) {
-					$css = self::resolve_inline_urls( $css );
-					wp_register_style( $handle, false, array(), null );
-					wp_enqueue_style( $handle );
-					wp_add_inline_style( $handle, $css );
+					self::inline_style( $handle, $css );
 					continue;
 				}
 			}
 			wp_enqueue_style( $handle, self::url( $file ), array(), null );
 		}
+	}
+
+	/** A stylesheet printed inline under $handle, its relative URLs resolved. */
+	private static function inline_style( string $handle, string $css ): void {
+		wp_register_style( $handle, false, array(), null );
+		wp_enqueue_style( $handle );
+		wp_add_inline_style( $handle, self::resolve_inline_urls( $css ) );
 	}
 
 	/** Rewrite sibling `url(./<file>)` references inside inlined CSS to full `wp-content/` asset URLs. */
@@ -230,6 +255,9 @@ final class Assets {
 		add_action(
 			'wp_head',
 			static function (): void {
+				foreach ( Wp\ThemeStyles::preloads() as $font ) {
+					echo '<link rel="preload" href="' . esc_url( $font['href'] ) . '" as="font" type="' . esc_attr( $font['type'] ) . "\" crossorigin=\"anonymous\">\n";
+				}
 				foreach ( self::$preloads as $p ) {
 					$attrs = 'rel="preload" href="' . esc_url( $p['href'] ) . '" as="' . esc_attr( $p['as'] ) . '"';
 					if ( isset( $p['type'] ) ) {

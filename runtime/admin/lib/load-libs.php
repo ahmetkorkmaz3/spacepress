@@ -30,9 +30,7 @@ spl_autoload_register(
 			'spacepress_admin_rest_field_collections_controller' => 'class-spacepress-admin-rest-field-collections-controller.php',
 			'spacepress_admin_rest_view_config_controller' => 'class-spacepress-admin-rest-view-config-controller.php',
 			'spacepress_admin_rest_editor_controller'      => 'class-spacepress-admin-rest-editor-controller.php',
-			'spacepress_admin_rest_themes_controller'      => 'class-wp-rest-themes-controller.php',
 			'spacepress_admin_rest_plugins_controller'     => 'class-spacepress-admin-rest-plugins-controller.php',
-			'spacepress_admin_rest_resolved_template_controller' => 'class-spacepress-admin-rest-resolved-template-controller.php',
 		);
 		$key          = strtolower( $class );
 		if ( isset( $files[ $key ] ) ) {
@@ -54,9 +52,7 @@ require_once __DIR__ . '/rest-api/core-rest-api-overrides.php';
 add_action(
 	'rest_api_init',
 	static function () {
-		( new SpacePress_Admin_REST_Themes_Controller() )->register_routes();
 		( new SpacePress_Admin_REST_Plugins_Controller() )->register_routes();
-		( new SpacePress_Admin_REST_Resolved_Template_Controller() )->register_routes();
 	}
 );
 require_once __DIR__ . '/rest-api/plugins-rest-api-overrides.php';
@@ -111,3 +107,19 @@ function sp_admin_load_build_index() {
 	}
 }
 add_action( 'sp_admin_init', 'sp_admin_load_build_index', 1 );
+
+/**
+ * The boot module's asset file from the committed module build: the classic scripts it needs
+ * and its version.
+ *
+ * @return array{dependencies: string[], version: string}
+ */
+function sp_admin_boot_asset() {
+	$file = SP_ADMIN_PLUGIN_DIR . 'build/packages/boot/index.asset.php';
+	return is_file( $file )
+		? include $file
+		: array(
+			'dependencies' => array(),
+			'version'      => SP_ADMIN_VERSION,
+		);
+}
