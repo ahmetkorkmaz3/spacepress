@@ -1028,7 +1028,7 @@ test('dir "." ignores root _generated and dist while tracking root app page.md a
 });
 
 test('a rebuild waits for a build lock held by another build', async () => {
-  const locked = () => new Error('Failed (1): build\nerror: couldn\'t write wp-content: cannot acquire build lock /app/sp/.wp-plugins.build.lock: File exists (os error 17)');
+  const locked = () => new Error('Failed (1): build\nerror: cannot acquire build lock /app/sp/.wp-plugins.build.lock: held by another build (File exists (os error 17))');
   let calls = 0;
   const revision = await retryWhileBuildLocked(async () => {
     calls += 1;
@@ -1039,17 +1039,32 @@ test('a rebuild waits for a build lock held by another build', async () => {
   assert.equal(calls, 3);
 
   calls = 0;
-  await assert.rejects(retryWhileBuildLocked(async () => { calls += 1; throw locked(); }, { wait: 5, limit: 20 }), /cannot acquire build lock/);
-  assert.ok(calls >= 2 && calls <= 5, `${calls} attempts in 20 ms`);
+  await retryWhileBuildLocked(async () => {
+    calls += 1;
+    if (calls < 2) throw new Error('Failed (1): build\nerror: can\'t lock frontend assets for this build: held by another build');
+  }, { wait: 1 });
+  assert.equal(calls, 2, 'a held frontend lock is waited for too');
 
   calls = 0;
-  await assert.rejects(retryWhileBuildLocked(async () => { calls += 1; throw locked(); }, { wait: 1, stopped: () => true }), /cannot acquire build lock/);
+  await assert.rejects(retryWhileBuildLocked(async () => { calls += 1; throw locked(); }, { wait: 5, limit: 20 }), /held by another build/);
+  // A slow worker can pass the deadline after one attempt. The first case shows the repeats.
+  assert.ok(calls >= 1 && calls <= 5, `${calls} attempts in 20 ms`);
+
+  calls = 0;
+  await assert.rejects(retryWhileBuildLocked(async () => { calls += 1; throw locked(); }, { wait: 1, stopped: () => true }), /held by another build/);
   assert.equal(calls, 1, 'a stopping watcher does not wait');
 
   calls = 0;
   let checks = 0;
-  await assert.rejects(retryWhileBuildLocked(async () => { calls += 1; throw locked(); }, { wait: 1, stopped: () => (checks += 1) > 1 }), /cannot acquire build lock/);
+  await assert.rejects(retryWhileBuildLocked(async () => { calls += 1; throw locked(); }, { wait: 1, stopped: async () => (checks += 1) > 1 }), /held by another build/);
   assert.equal(calls, 1, 'a stop that arrives during the wait admits no further attempt');
+
+  calls = 0;
+  await assert.rejects(retryWhileBuildLocked(async () => {
+    calls += 1;
+    throw new Error('Failed (1): build\nerror: cannot acquire build lock /app/sp/.wp-plugins.build.lock: Permission denied (os error 13)');
+  }, { wait: 1 }), /Permission denied/);
+  assert.equal(calls, 1, 'a lock that no build holds is not waited for');
 
   calls = 0;
   await assert.rejects(retryWhileBuildLocked(async () => { calls += 1; throw new Error('Failed (1): build\nerror[SP0001]: unknown field'); }, { wait: 1 }), /unknown field/);

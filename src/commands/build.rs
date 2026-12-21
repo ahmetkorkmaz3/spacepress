@@ -422,12 +422,26 @@ impl Drop for BuildLock {
     }
 }
 
+/// The text that marks a lock another build holds. `spacepress dev` waits for a lock with this
+/// text and fails at once on any other lock error.
+pub(crate) const HELD_BY_ANOTHER_BUILD: &str = "held by another build";
+
 fn build_lock(path: PathBuf) -> std::io::Result<BuildLock> {
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)
-        .map_err(|e| std::io::Error::other(format!("cannot acquire build lock {}: {e}", path.display())))?;
+        .map_err(|e| {
+            let message = if e.kind() == std::io::ErrorKind::AlreadyExists {
+                format!(
+                    "cannot acquire build lock {}: {HELD_BY_ANOTHER_BUILD} ({e})",
+                    path.display()
+                )
+            } else {
+                format!("cannot acquire build lock {}: {e}", path.display())
+            };
+            std::io::Error::new(e.kind(), message)
+        })?;
     Ok(BuildLock(path, file))
 }
 
@@ -440,19 +454,8 @@ pub(super) fn lock_project(project: &Path, layout: &layout::Layout) -> std::io::
     build_lock(root.join(".wp-plugins.build.lock"))
 }
 
-/// Publishes wp-content. The caller holds the project's build lock (`lock_project`).
-pub(super) fn emit_wp_content(
-    project: &Path,
-    root: &Path,
-    built: &Built,
-    _project_lock: &BuildLock,
-) -> std::io::Result<PathBuf> {
-    let empty = wp_plugins::Config { plugins: Vec::new() };
-    let config = built.plugins.as_ref().unwrap_or(&empty);
-    let plan = wp_plugins::resolve(
-        config,
-        &platform::app_plugins(built.schema.locales.is_some(), built.schema.store.is_some()),
-    )?;
+/// The canonical parent of an output root, made if it is missing, and the root in that parent.
+fn output_paths(root: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
     let parent = root
         .parent()
         .ok_or_else(|| std::io::Error::other("output needs a parent directory"))?;
@@ -467,6 +470,36 @@ pub(super) fn emit_wp_content(
         root.file_name()
             .ok_or_else(|| std::io::Error::other("output needs a directory name"))?,
     );
+    Ok((parent, root))
+}
+
+/// Takes the lock of an output root, which other projects can share. Take it after the project's
+/// build lock (`lock_project`) and before the build writes migrations, so a build that finds it
+/// held changes nothing.
+pub(super) fn lock_output(root: &Path) -> std::io::Result<BuildLock> {
+    let (parent, root) = output_paths(root)?;
+    build_lock(parent.join(format!(
+        ".{}.spacepress-build.lock",
+        root.file_name().unwrap().to_string_lossy()
+    )))
+}
+
+/// Publishes wp-content. The caller holds the project's build lock (`lock_project`) and the lock
+/// of the output root (`lock_output`).
+pub(super) fn emit_wp_content(
+    project: &Path,
+    root: &Path,
+    built: &Built,
+    _project_lock: &BuildLock,
+    _output_lock: &BuildLock,
+) -> std::io::Result<PathBuf> {
+    let empty = wp_plugins::Config { plugins: Vec::new() };
+    let config = built.plugins.as_ref().unwrap_or(&empty);
+    let plan = wp_plugins::resolve(
+        config,
+        &platform::app_plugins(built.schema.locales.is_some(), built.schema.store.is_some()),
+    )?;
+    let (parent, root) = output_paths(root)?;
     if project.starts_with(&root) || built.layout.root_path(project).starts_with(&root) {
         return Err(std::io::Error::other(
             "wp-content output cannot contain the project or its dependency lock",
@@ -474,12 +507,6 @@ pub(super) fn emit_wp_content(
     }
     let lock = project.join(built.layout.wp_plugins_lock());
     std::fs::create_dir_all(lock.parent().unwrap())?;
-    // The project lock serializes the project lockfile. This one serializes publication to an
-    // output root that other projects can share.
-    let _output_guard = build_lock(parent.join(format!(
-        ".{}.spacepress-build.lock",
-        root.file_name().unwrap().to_string_lossy()
-    )))?;
     let mut prepared = wp_plugins::Prepared::acquire(&plan, &lock, &platform::cache(project))?;
     let temp = tempfile::tempdir_in(&parent)?;
     let stage = temp.path().join("wp-content");
@@ -960,7 +987,19 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         }
     }
 
+    let root = args
+        .out
+        .clone()
+        .unwrap_or_else(|| project.join(built.layout.wp_content()));
+    // Both locks before the migration ledger: a build denied either one changes nothing.
     let project_lock = match lock_project(&project, &built.layout) {
+        Ok(lock) => lock,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let output_lock = match lock_output(&root) {
         Ok(lock) => lock,
         Err(e) => {
             eprintln!("error: {e}");
@@ -982,11 +1021,7 @@ pub(super) fn run(args: &crate::cli::Args) -> ExitCode {
         eprintln!("error: {e}");
         return ExitCode::from(1);
     }
-    let root = args
-        .out
-        .clone()
-        .unwrap_or_else(|| project.join(built.layout.wp_content()));
-    let out = match emit_wp_content(&project, &root, &built, &project_lock) {
+    let out = match emit_wp_content(&project, &root, &built, &project_lock, &output_lock) {
         Ok(directory) => directory,
         Err(error) => {
             // Some I/O errors display as an empty string; their debug form still names the cause.

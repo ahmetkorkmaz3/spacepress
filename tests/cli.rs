@@ -4055,27 +4055,41 @@ fn dev_status_reports_the_failed_build_of_the_process_that_is_watching() {
     );
 }
 
-/// A build that finds the project's build lock held fails before it writes the migration ledger.
-/// A retry after the lock clears then starts from the same history as the denied attempt.
+/// A build that finds the project's build lock or its output root's lock held fails before it
+/// writes the migration ledger. A retry after the lock clears then starts from the same history as
+/// the denied attempt. The error says that another build holds the lock, which `spacepress dev`
+/// reads to wait for it.
 #[test]
 fn a_build_denied_the_build_lock_writes_no_migration() {
     let tmp = tempfile::tempdir().unwrap();
     let project = scaffold(tmp.path());
     let ledger = project.join("sp/_generated/migrations");
     assert!(!ledger.exists());
-    let held = project.join("sp/.wp-plugins.build.lock");
-    std::fs::write(&held, "").unwrap();
-    let denied = first().arg("build").arg(&project).output().unwrap();
-    assert_ne!(denied.status.code(), Some(0));
-    assert!(
-        text(&denied.stderr).contains("cannot acquire build lock"),
-        "{}",
-        text(&denied.stderr)
-    );
-    assert!(!ledger.exists(), "a denied build wrote the migration ledger");
+    std::fs::create_dir_all(project.join("sp/dist")).unwrap();
+    for held in [
+        project.join("sp/.wp-plugins.build.lock"),
+        project.join("sp/dist/.wp-content.spacepress-build.lock"),
+    ] {
+        std::fs::write(&held, "").unwrap();
+        let denied = first().arg("build").arg(&project).output().unwrap();
+        assert_ne!(denied.status.code(), Some(0));
+        let stderr = text(&denied.stderr);
+        assert!(
+            stderr.contains("cannot acquire build lock") && stderr.contains("held by another build"),
+            "{}: {stderr}",
+            held.display()
+        );
+        assert!(
+            !ledger.exists(),
+            "a build denied {} wrote the migration ledger",
+            held.display()
+        );
+        std::fs::remove_file(&held).unwrap();
+    }
 
-    std::fs::remove_file(&held).unwrap();
     let built = first().arg("build").arg(&project).output().unwrap();
     assert_eq!(built.status.code(), Some(0), "{}", text(&built.stderr));
-    assert!(ledger.is_dir() && !held.exists());
+    assert!(ledger.is_dir());
+    assert!(!project.join("sp/.wp-plugins.build.lock").exists());
+    assert!(!project.join("sp/dist/.wp-content.spacepress-build.lock").exists());
 }

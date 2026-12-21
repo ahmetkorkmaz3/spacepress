@@ -589,7 +589,13 @@ impl FrontendLock {
             .create(true)
             .truncate(false)
             .open(state.join("frontend.lock"))?;
-        lock.try_lock().map_err(std::io::Error::other)?;
+        lock.try_lock().map_err(|e| match e {
+            std::fs::TryLockError::WouldBlock => std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                crate::commands::build::HELD_BY_ANOTHER_BUILD,
+            ),
+            std::fs::TryLockError::Error(e) => e,
+        })?;
         Ok(Self(lock))
     }
 }

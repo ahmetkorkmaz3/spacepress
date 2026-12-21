@@ -963,17 +963,19 @@ async function exportSite(content, seed) {
 }
 
 // Node schedules an overflowing timer after one millisecond.
-// A `spacepress build` run by hand writes to the same output and holds the project's build lock
-// meanwhile. A rebuild that finds the lock held waits for it, up to `limit` ms, instead of failing.
+// A `spacepress build` run by hand writes to the same output and holds the build locks meanwhile.
+// A rebuild that finds a lock held by another build waits for it, up to `limit` ms, instead of
+// failing. Any other lock error, a permission error for example, fails at once.
+const HELD_BY_ANOTHER_BUILD = /(?:cannot acquire build lock .*|can't lock frontend assets for this build): held by another build/;
 export async function retryWhileBuildLocked(run, { wait = 250, limit = 60000, stopped = () => false } = {}) {
   const deadline = Date.now() + limit;
   for (;;) {
     try { return await run(); }
     catch (error) {
-      if (!/cannot acquire build lock/.test(error.message) || stopped() || Date.now() + wait > deadline) throw error;
+      if (!HELD_BY_ANOTHER_BUILD.test(error.message) || await stopped() || Date.now() + wait > deadline) throw error;
       await new Promise((resolveWait) => setTimeout(resolveWait, wait));
       // A stop that arrives during the wait admits no further attempt.
-      if (stopped()) throw error;
+      if (await stopped()) throw error;
     }
   }
 }
@@ -1131,13 +1133,17 @@ async function main() {
       throw new Error(`${oldLedger}/ moved to ${newLedger}/; move it with \`mkdir -p ${generated} && rmdir ${newLedger} 2>/dev/null; git mv ${oldLedger} ${newLedger}\`, then start again.`);
     }
     const args = ['build', project, '--out', content, '--diagnostics-file', diagnosticPath];
-    if (managed.owner.snapshot && !allowDestructive) {
-      // A prebuilt/edited migration can hide an intermediate destructive step even if the final
-      // snapshot looks unchanged. Only the dev-owned build may extend the accepted history.
+    const checked = managed.owner.snapshot && !allowDestructive;
+    // A prebuilt/edited migration can hide an intermediate destructive step even if the final
+    // snapshot looks unchanged. Only the dev-owned build may extend the accepted history.
+    const checkHistory = async () => {
       const history = JSON.stringify(await migrationHistory(project));
       if (history !== JSON.stringify(managed.owner.migrations) && history !== JSON.stringify(managed.owner.pending?.migrations)) {
         throw new Error('Migration history changed outside spacepress dev. Inspect it, then restart once with --allow-destructive to apply deliberately.');
       }
+    };
+    if (checked) {
+      await checkHistory();
       const snapshot = join(managed.state, 'preserve.json');
       await atomicJson(snapshot, managed.owner.pending?.snapshot ?? managed.owner.snapshot);
       args.push('--preserve-data', snapshot);
@@ -1145,11 +1151,17 @@ async function main() {
     await rm(diagnosticPath, { force: true });
     try {
       // While Vite serves the browser entries, the compiler leaves their built bundle alone.
-      // Retry only the compiler call. A build denied the lock writes no migration, so the history
-      // check above stays valid for each attempt.
+      // Retry only the compiler call. A build denied a lock writes no migration. But the build
+      // that held the lock can write one while this one waits, so each retry checks the history
+      // again. A build that starts between that check and the compiler's lock is not detected.
+      let attempts = 0;
       await retryWhileBuildLocked(
-        () => execute(first, args, { timeout, log: true, env: frontend?.serving ? { ...studioEnv, SP_DEV_SERVES_FRONTEND: '1' } : studioEnv }),
-        { stopped: () => stopping },
+        async () => {
+          if (checked && attempts++ > 0) await checkHistory();
+          return execute(first, args, { timeout, log: true, env: frontend?.serving ? { ...studioEnv, SP_DEV_SERVES_FRONTEND: '1' } : studioEnv });
+        },
+        // Before the watcher starts, `spacepress dev stop` only writes the stop file.
+        { stopped: async () => stopping || await exists(join(managed.state, 'stop')) },
       );
     } catch (error) {
       error.diagnostics = (await json(diagnosticPath).catch(() => null))?.diagnostics;
